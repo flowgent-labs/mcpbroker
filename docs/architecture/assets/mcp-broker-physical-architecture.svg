@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="448" viewBox="0 0 1440 448" role="img" aria-labelledby="title desc">
+  <title id="title">MCPBroker · Kubernetes deployment</title>
+  <desc id="desc">The controller watches VirtualMCPServer resources and calls the management API. The API persists desired state, then provisions one Deployment, Service and optional HTTPRoute per VirtualMCPServer. Agents connect through Envoy or directly to the Service.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#3b566a"/></marker>
+  </defs>
+  <style>
+    text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #182c3e; }
+    .title { font-size: 32px; font-weight: 700; }
+    .label { font-size: 18px; font-weight: 700; }
+    .body { font-size: 15px; fill: #334e62; }
+    .small { font-size: 13px; fill: #476276; }
+    .card { stroke-width: 1.4; }
+    .flow, .optional { fill: none; stroke: #3b566a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
+    .optional { stroke-dasharray: 6 5; }
+  </style>
+  <rect width="1440" height="448" fill="#fff"/>
+  <text x="28" y="53" class="title">MCPBroker · Kubernetes deployment</text>
+  <text x="30" y="82" class="body">The controller reconciles resource changes through the management API.</text>
+
+  <rect x="252" y="110" width="1160" height="304" rx="16" fill="#edf7f2" stroke="#77a68a" stroke-width="1.5" stroke-dasharray="7 6"/>
+  <text x="273" y="139" class="label">Kubernetes namespace</text>
+
+  <rect x="28" y="170" width="192" height="80" rx="11" class="card" fill="#e7f1fb" stroke="#7d9ec3"/>
+  <text x="45" y="204" class="label">GitOps</text>
+  <text x="45" y="229" class="body">Helm / kubectl apply</text>
+
+  <rect x="273" y="170" width="217" height="80" rx="11" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="289" y="204" class="label">VirtualMCPServer</text>
+  <text x="289" y="229" class="body">Desired manifest</text>
+
+  <rect x="542" y="170" width="199" height="80" rx="11" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="558" y="204" class="label">Controller</text>
+  <text x="558" y="229" class="body">Watch and reconcile</text>
+
+  <rect x="795" y="170" width="210" height="80" rx="11" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="811" y="204" class="label">Management API</text>
+  <text x="811" y="229" class="body">Persist desired state</text>
+
+  <rect x="1060" y="170" width="331" height="202" rx="11" class="card" fill="#e1f0e8" stroke="#77a68a"/>
+  <text x="1079" y="204" class="label">One workload per VirtualMCPServer</text>
+  <text x="1079" y="229" class="body">Deployment · Service · instance Secret</text>
+  <rect x="1080" y="270" width="291" height="79" rx="9" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="1095" y="303" class="label">MCPBroker pods</text>
+  <text x="1095" y="328" class="body">Replica count from deployment config</text>
+
+  <rect x="28" y="282" width="192" height="68" rx="11" class="card" fill="#e7f1fb" stroke="#7d9ec3"/>
+  <text x="45" y="311" class="label">Agents</text>
+  <text x="45" y="334" class="body">MCP requests</text>
+
+  <rect x="273" y="282" width="467" height="68" rx="11" class="card" fill="#e7f1fb" stroke="#7d9ec3"/>
+  <text x="290" y="310" class="label">Envoy Gateway / HTTPRoute (optional)</text>
+  <text x="290" y="334" class="body">/mcp/&lt;name&gt; → /mcp</text>
+
+  <path class="flow" d="M220 210H273"/>
+  <path class="flow" d="M490 210H542"/>
+  <text x="497" y="199" class="small">watch</text>
+  <path class="flow" d="M741 210H795"/>
+  <path class="flow" d="M1005 210H1060"/>
+  <text x="1012" y="199" class="small">apply</text>
+  <path class="flow" d="M220 315H273"/>
+  <path class="flow" d="M740 315H1060"/>
+  <path class="optional" d="M124 350V383H1225V372"/>
+  <text x="562" y="403" class="small">Direct access for clients that can reach the cluster Service</text>
+</svg>

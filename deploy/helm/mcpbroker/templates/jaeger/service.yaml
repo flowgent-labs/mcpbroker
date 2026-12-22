@@ -1,0 +1,16 @@
+{{- if .Values.jaeger.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-jaeger
+spec:
+  selector:
+    {{- include "mcpbroker.selector" (dict "root" . "role" "jaeger") | nindent 4 }}
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: query
+      port: 16686
+      targetPort: query
+{{- end }}

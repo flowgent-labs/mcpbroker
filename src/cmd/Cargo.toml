@@ -1,0 +1,22 @@
+[package]
+name = "mcp-broker-cmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mcp-broker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dotenvy.workspace = true
+mcp-broker-api.workspace = true
+mcp-broker-common.workspace = true
+mcp-broker-controller.workspace = true
+mcp-broker-relay.workspace = true
+mcp-broker-runtime.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

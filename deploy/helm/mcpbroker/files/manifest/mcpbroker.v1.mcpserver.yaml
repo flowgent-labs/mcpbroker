@@ -1,0 +1,57 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: httpbin-mcp
+  annotations:
+    mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
+spec:
+  upstream:
+    default:
+      endpoint: https://httpbin.org
+  nativeTools:
+    - name: GetUuid
+      description: Generate a UUID through HTTPBin.
+      inputSchema:
+        type: object
+        additionalProperties: false
+      method: GET
+      path: /uuid
+    - name: EchoGet
+      description: Inspect the query parameters and URL of a GET request.
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          request_id: {type: string, description: Correlation ID for the request}
+          tag: {type: string, description: Label to echo in the response}
+      method: GET
+      path: /get
+      parameters:
+        - {name: request_id, in: query}
+        - {name: tag, in: query}
+  virtualTools:
+    - name: inspect_http_request
+      description: Generate a request ID, echo it with a tag, and return a compact request summary.
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          tag: {type: string, default: mcp-broker, minLength: 1, maxLength: 64}
+      pipeline:
+        - id: trace
+          kind: call
+          spec:
+            tool: GetUuid
+            parse: json
+          require: {field: uuid}
+        - id: echoed
+          kind: call
+          spec:
+            tool: EchoGet
+            args: {request_id: $trace.uuid, tag: $input.tag}
+            parse: json
+        - id: result
+          kind: return
+          spec:
+            from: $echoed
+            expr: '{request_id: .args.request_id, tag: .args.tag, url}'

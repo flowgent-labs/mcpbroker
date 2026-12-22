@@ -1,0 +1,14 @@
+{{- if .Values.certs.enabled }}
+{{- $managedIssuer := or .Values.certs.selfSigned.enabled .Values.certs.acme.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-gateway
+spec:
+  secretName: {{ include "mcpbroker.gatewayTLSSecret" . }}
+  dnsNames:
+    - {{ .Values.gateway.hostname | quote }}
+  issuerRef:
+    name: {{ if $managedIssuer }}{{ include "mcpbroker.issuerName" . }}{{ else }}{{ required "certs.issuerRef.name is required" .Values.certs.issuerRef.name }}{{ end }}
+    kind: {{ ternary "Issuer" .Values.certs.issuerRef.kind $managedIssuer }}
+{{- end }}

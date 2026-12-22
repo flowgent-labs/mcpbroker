@@ -1,0 +1,78 @@
+name: gcp-logging-mcp
+
+x-image-build: &image-build
+  context: ../..
+  dockerfile: deploy/docker/Dockerfile
+  args:
+    RUST_IMAGE: ${MCP_BROKER_RUST_IMAGE:-rust:1.99.1-bookworm}
+    NODE_IMAGE: ${MCP_BROKER_NODE_IMAGE:-node:22-bookworm-slim}
+    RUNTIME_IMAGE: ${MCP_BROKER_RUNTIME_IMAGE:-debian:bookworm-slim}
+
+x-broker: &broker
+  image: ${MCP_BROKER_IMAGE:-mcp-broker:local}
+  build:
+    <<: *image-build
+    target: runtime
+  pull_policy: never
+
+x-fixtures: &fixtures
+  image: ${MCP_BROKER_FIXTURE_IMAGE:-mcp-broker-fixtures:local}
+  build:
+    <<: *image-build
+    target: fixtures
+  pull_policy: never
+
+services:
+  gcp-logging-mcp:
+    <<: *broker
+    command: ["-c", "/config.yaml", "broker"]
+    environment:
+      SONAR_OIDC_SECRET: fixture
+    volumes:
+      - ./deploy/gcp-logging-mcp/config.yaml:/config.yaml:ro
+      - ./deploy/gcp-logging-mcp/manifest.yaml:/fixtures/gcp-logging-mcp.yaml:ro
+    depends_on: [mock-idp, mock-upstream, relay-proxy]
+  mcp-broker-api:
+    <<: *broker
+    command: ["-c", "/config.yaml", "api"]
+    volumes:
+      - ./deploy/mcp-broker-api/config.yaml:/config.yaml:ro
+    depends_on: [mock-idp, mock-upstream]
+  relay-proxy:
+    <<: *broker
+    command: ["-c", "/config.yaml", "relay", "--proxy"]
+    volumes:
+      - ./deploy/relay-proxy/config.yaml:/config.yaml:ro
+      - relay-workspace:/workspace
+  relay-server:
+    <<: *fixtures
+    command: ["-c", "/fixtures/config.yaml", "relay", "--server"]
+    volumes:
+      - ./deploy/relay-server:/fixtures:ro
+      - relay-workspace:/sandboxes/gcp-logging-mcp
+  mock-idp:
+    <<: *fixtures
+    entrypoint: ["python3", "/fixtures/mock.py", "idp"]
+    volumes:
+      - ../mock.py:/fixtures/mock.py:ro
+  mock-upstream:
+    <<: *fixtures
+    entrypoint: ["python3", "/fixtures/mock.py", "upstream"]
+    volumes:
+      - ../mock.py:/fixtures/mock.py:ro
+  verifier:
+    <<: *fixtures
+    user: "0:0" # The harness writes reports to the host checkout.
+    profiles: [verify]
+    network_mode: "service:mcp-broker-api"
+    working_dir: /use-cases/gcp-logging-mcp
+    entrypoint: ["python3", "/use-cases/runner.py"]
+    command: ["--inside-compose", "--case", "gcp-logging-mcp"]
+    environment:
+      BROKER_API: http://127.0.0.1:8081/api
+    volumes:
+      - ../:/use-cases
+      - relay-workspace:/workspace:ro
+    depends_on: [gcp-logging-mcp, mcp-broker-api, relay-server]
+volumes:
+  relay-workspace:

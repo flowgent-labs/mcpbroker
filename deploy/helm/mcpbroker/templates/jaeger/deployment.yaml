@@ -1,0 +1,45 @@
+{{- if .Values.jaeger.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-jaeger
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: jaeger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "mcpbroker.selector" (dict "root" . "role" "jaeger") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcpbroker.selector" (dict "root" . "role" "jaeger") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: jaeger
+          image: {{ printf "%s:%s" .Values.jaeger.image.repository .Values.jaeger.image.tag | quote }}
+          imagePullPolicy: {{ .Values.jaeger.image.pullPolicy }}
+          securityContext:
+            {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
+          env:
+            - name: COLLECTOR_OTLP_ENABLED
+              value: "true"
+            - name: SPAN_STORAGE_TYPE
+              value: memory
+            - name: MEMORY_MAX_TRACES
+              value: {{ .Values.jaeger.memoryMaxTraces | quote }}
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: query
+              containerPort: 16686
+          resources:
+            {{- toYaml .Values.jaeger.resources | nindent 12 }}
+{{- end }}

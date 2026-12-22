@@ -1,0 +1,42 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: gcp-logging-mcp
+spec:
+  description: Query fixture Cloud Logging with scoped workload and time filters.
+  commandRelayEndpoint: http://relay-proxy:8080/
+  virtualTools:
+    - name: gcp_log_query
+      description: Query Cloud Logging and return a VM-readable JSON artifact.
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          namespace: {type: string, default: demo, pattern: '^[a-z0-9-]+$', maxLength: 63}
+          start_time: {type: string, default: '2026-12-20T08:00:00Z'}
+          end_time: {type: string, default: '2026-12-20T09:00:00Z'}
+          limit: {type: integer, enum: [100], default: 100}
+      pipeline:
+        - id: query
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              (.start_time | fromdateiso8601) as $start
+              | (.end_time | fromdateiso8601) as $end
+              | if $start >= $end then error("start_time must be before end_time")
+                else "resource.type = \"k8s_container\" AND resource.labels.namespace_name = " + (.namespace | @json)
+                + " AND timestamp >= " + ($start | todateiso8601 | @json)
+                + " AND timestamp < " + ($end | todateiso8601 | @json) end
+        - id: logs
+          kind: command
+          spec:
+            mode: jsonrpc2
+            shell: bash
+            command: gcloud
+            args: ["logging", "read", "--project=fixture", "--limit=100", "--format=json", "--quiet", "--", "{{.query}}"]
+            timeout: 8s
+            output: {mode: file, path: "gcp-logs/{{.request_id}}.json", max_bytes: 262144}
+        - id: result
+          kind: return
+          spec: {from: $logs}

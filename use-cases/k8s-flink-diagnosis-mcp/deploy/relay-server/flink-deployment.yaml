@@ -1,0 +1,7 @@
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: demo
+  namespace: flink
+spec:
+  flinkVersion: v1_20

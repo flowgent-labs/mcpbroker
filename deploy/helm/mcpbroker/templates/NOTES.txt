@@ -1,0 +1,12 @@
+{{- if .Values.mcpbroker.api.enabled }}
+Management API and console
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "mcpbroker.fullname" . }}-api {{ .Values.mcpbroker.api.port }}:{{ .Values.mcpbroker.api.port }}
+{{- end }}
+{{- if .Values.mcpbroker.controller.enabled }}
+VirtualMCPServer readiness
+  kubectl -n {{ .Release.Namespace }} get virtualmcpservers
+{{- end }}
+{{- if .Values.gateway.enabled }}
+MCP endpoint pattern
+  {{ ternary "https" "http" .Values.gateway.tls.enabled }}://{{ .Values.gateway.hostname }}{{ with .Values.gateway.publicPort }}:{{ . }}{{ end }}/mcp/<name>
+{{- end }}

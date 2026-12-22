@@ -1,0 +1,8 @@
+[
+  {"id":"mcp-initialize-list","probe":"mcp.protocol"},
+  {"id":"oidc-management","probe":"auth.management_oidc"},
+  {"id":"relay-named-mcp","probe":"relay.forwarding"},
+  {"id":"command-allowlist-write-denied","probe":"command.allowlist.denied"},
+  {"id":"pipeline-lifecycle-diagnostics","probe":"pipeline.lifecycle"},
+  {"id":"gitops-resource-lifecycle","probe":"gitops.lifecycle","deployer":"kubernetes"}
+]

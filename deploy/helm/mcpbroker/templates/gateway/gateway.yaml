@@ -1,0 +1,34 @@
+{{- if and .Values.gateway.enabled .Values.gateway.create }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ include "mcpbroker.gatewayName" . }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  listeners:
+    - name: {{ .Values.gateway.listener }}
+      port: {{ .Values.gateway.port }}
+      protocol: {{ ternary "HTTPS" "HTTP" .Values.gateway.tls.enabled }}
+      hostname: {{ .Values.gateway.hostname | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+      {{- if .Values.gateway.tls.enabled }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ include "mcpbroker.gatewayTLSSecret" . }}
+      {{- end }}
+    {{- if .Values.gateway.redirect.enabled }}
+    - name: http-redirect
+      port: {{ .Values.gateway.redirect.port }}
+      protocol: HTTP
+      hostname: {{ .Values.gateway.hostname | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+{{- end }}

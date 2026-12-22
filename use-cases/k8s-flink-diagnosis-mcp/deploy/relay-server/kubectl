@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+import sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+assert argv[0] == "--namespace=flink"
+verb = argv[1]
+state = Path(".fixture-flink-deployment")
+if verb == "apply":
+    assert Path(argv[2].split("=", 1)[1]).is_file()
+    state.write_text("demo\n")
+    print("flinkdeployment/demo configured")
+elif verb == "delete":
+    state.unlink(missing_ok=True)
+    print("flinkdeployment/demo deleted")
+elif verb == "describe":
+    print("FlinkDeployment " + argv[2].split("/", 1)[1])
+    print("Status: RUNNING" if state.exists() else "Status: ABSENT")
+elif verb == "logs":
+    print("Flink operator reconciliation complete")
+elif verb == "get" and argv[2] == "events":
+    print("Warning FixtureRestart")
+else:
+    sys.exit(2)

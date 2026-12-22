@@ -1,0 +1,163 @@
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{ensure, Result};
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use mcp_broker_common::{
+    auth::oidc::Identity,
+    config::ServerConfig,
+    model::{
+        rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+        Manifest,
+    },
+    route::request::{origin_allowed, read_body},
+};
+use serde_json::{json, Value};
+use tokio::sync::Semaphore;
+
+use crate::handler::tools::ToolService;
+
+const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub(crate) struct McpState {
+    tools: ToolService,
+    permits: Semaphore,
+    server: ServerConfig,
+}
+
+impl McpState {
+    pub(super) fn response_limit(&self) -> usize {
+        self.server.response.max_message_bytes
+    }
+
+    pub(crate) fn new(manifest: Manifest, server: ServerConfig) -> Result<Arc<Self>> {
+        ensure!(
+            server.performance.max_in_flight_requests > 0
+                && server.performance.max_in_flight_requests <= Semaphore::MAX_PERMITS,
+            "invalid server.performance.max_in_flight_requests"
+        );
+        Ok(Arc::new(Self {
+            tools: ToolService::new(manifest, &server)?,
+            permits: Semaphore::new(server.performance.max_in_flight_requests),
+            server,
+        }))
+    }
+}
+
+pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request) -> Response {
+    if !origin_allowed(request.headers(), &service.server.allowed_origins) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if request
+        .headers()
+        .get("mcp-protocol-version")
+        .is_some_and(|value| value.to_str().map_or(true, |v| !VERSIONS.contains(&v)))
+    {
+        return json_rpc(
+            StatusCode::BAD_REQUEST,
+            Value::Null,
+            Err(RpcError::new(-32600, "unsupported MCP protocol version")),
+        );
+    }
+    let Ok(_permit) = service.permits.try_acquire() else {
+        return json_rpc(
+            StatusCode::TOO_MANY_REQUESTS,
+            Value::Null,
+            Err(RpcError::new(-32000, "concurrency limit reached")),
+        );
+    };
+    let identity = request
+        .extensions()
+        .get::<Identity>()
+        .cloned()
+        .unwrap_or_default();
+    let bytes = read_body(
+        request.into_body(),
+        service.server.request.max_message_bytes,
+        service.server.request.timeout,
+    )
+    .await;
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(status) => {
+            return json_rpc(
+                status,
+                Value::Null,
+                Err(RpcError::new(-32700, "unreadable request body")),
+            )
+        }
+    };
+    let request = match JsonRpcRequest::parse(&bytes) {
+        Ok(request) => request,
+        Err(error) => return json_rpc(StatusCode::BAD_REQUEST, Value::Null, Err(error)),
+    };
+    let Some(id) = request.id.clone() else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let call = dispatch(&service.tools, &request, identity);
+    let seconds = service.server.write_timeout_seconds;
+    let outcome = if seconds > 0 {
+        match tokio::time::timeout(Duration::from_secs(seconds), call).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                return json_rpc(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    id,
+                    Err(RpcError::new(-32000, "MCP request timed out")),
+                )
+            }
+        }
+    } else {
+        call.await
+    };
+    json_rpc(StatusCode::OK, id, outcome)
+}
+
+pub(super) async fn get(State(service): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {
+    if origin_allowed(&headers, &service.server.allowed_origins) {
+        StatusCode::METHOD_NOT_ALLOWED
+    } else {
+        StatusCode::FORBIDDEN
+    }
+}
+
+async fn dispatch(
+    tools: &ToolService,
+    request: &JsonRpcRequest,
+    identity: Identity,
+) -> std::result::Result<Value, RpcError> {
+    match request.method.as_str() {
+        "initialize" => {
+            let requested = request.params["protocolVersion"]
+                .as_str()
+                .unwrap_or_default();
+            let version = VERSIONS
+                .iter()
+                .copied()
+                .find(|version| *version == requested)
+                .unwrap_or(VERSIONS[0]);
+            Ok(
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":tools.name(),"version":env!("CARGO_PKG_VERSION")}}),
+            )
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => {
+            let tools: Vec<_> = tools.exposed().collect();
+            Ok(json!({"tools":tools}))
+        }
+        "tools/call" => tools.call(request, identity).await,
+        _ => Err(RpcError::new(-32601, "method not found")),
+    }
+}
+
+fn json_rpc(
+    status: StatusCode,
+    id: Value,
+    result: std::result::Result<Value, RpcError>,
+) -> Response {
+    (status, Json(JsonRpcResponse::new(id, result))).into_response()
+}

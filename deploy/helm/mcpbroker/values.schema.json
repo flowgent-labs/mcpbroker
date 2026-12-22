@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["mcpbroker"],
+  "properties": {
+    "mcpbroker": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "port": {"$ref": "#/definitions/port"}
+          }
+        },
+        "controller": {"$ref": "#/definitions/toggle"},
+        "persistence": {"$ref": "#/definitions/toggle"},
+        "networkPolicy": {"$ref": "#/definitions/toggle"},
+        "example": {"$ref": "#/definitions/toggle"},
+        "config": {"type": "object"}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "create": {"type": "boolean"},
+        "createClass": {"type": "boolean"},
+        "port": {"$ref": "#/definitions/port"},
+        "publicPort": {"oneOf": [{"$ref": "#/definitions/port"}, {"type": "null"}]},
+        "tls": {"$ref": "#/definitions/toggle"},
+        "redirect": {"$ref": "#/definitions/toggle"},
+        "backendTLS": {"$ref": "#/definitions/toggle"}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "provider": {"enum": ["kubernetes", "gcp", "aws", "azure", "alicloud", "vault"]},
+        "gcp": {
+          "type": "object",
+          "properties": {"providerName": {"enum": ["gcp", "gke"]}}
+        },
+        "vault": {
+          "type": "object",
+          "properties": {
+            "apiKvVersion": {"enum": [1, 2]},
+            "controllerKvVersion": {"enum": [1, 2]}
+          }
+        }
+      }
+    },
+    "certs": {"$ref": "#/definitions/toggle"},
+    "jaeger": {"$ref": "#/definitions/toggle"}
+  },
+  "definitions": {
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "toggle": {
+      "type": "object",
+      "properties": {"enabled": {"type": "boolean"}}
+    }
+  }
+}

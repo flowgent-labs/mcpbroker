@@ -1,0 +1,20 @@
+server:
+  api:
+    service_name: mcp-broker-api
+    api_http_bind: "0.0.0.0:8081"
+  mode: online
+  web_root: /opt/mcp-broker/web/dist
+  allowed_upstream_hosts: [mock-upstream, mock-idp]
+  auth:
+    oidc:
+      enabled: true
+      discovery_url: http://mock-idp:8080/.well-known/openid-configuration
+      audience: mcp-broker
+      required_scope: broker.manage
+  deploy:
+    allowed_modes: [host]
+    state_dir: /tmp/workloads
+storage:
+  provider: SQLite
+  sqlite:
+    url: "sqlite:///tmp/mcp-broker-online.db"

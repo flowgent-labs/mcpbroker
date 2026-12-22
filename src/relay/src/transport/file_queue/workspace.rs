@@ -1,0 +1,291 @@
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{ensure, Context, Result};
+use async_trait::async_trait;
+use mcp_broker_common::config::{FileQueueConfig, ProxyConfig};
+use tokio::sync::OnceCell;
+
+use crate::transport::{Transport, TransportProvider, Workspace};
+
+use super::{key, log::active, FileQueueTransport, Side};
+
+pub(in crate::transport) struct FileQueueProvider<'a> {
+    config: &'a FileQueueConfig,
+    proxy: &'a ProxyConfig,
+    mailbox: OnceCell<HostMailbox>,
+}
+
+struct HostMailbox {
+    root: PathBuf,
+    relative: PathBuf,
+    vm: PathBuf,
+    key: String,
+}
+
+impl<'a> FileQueueProvider<'a> {
+    pub(in crate::transport) fn new(config: &'a FileQueueConfig, proxy: &'a ProxyConfig) -> Self {
+        Self {
+            config,
+            proxy,
+            mailbox: OnceCell::new(),
+        }
+    }
+
+    async fn host_mailbox(&self, host: &Path) -> Result<&HostMailbox> {
+        self.mailbox
+            .get_or_try_init(|| async {
+                let vm = self
+                    .config
+                    .mbox_vm_path
+                    .clone()
+                    .context("mailbox mode requires mbox_vm_path")?;
+                let (_, relative) = vm_mailbox(&vm)?;
+                let root = host_workspace(host, &relative)?;
+                let mailbox = prepare_mailbox(&root, &relative)?;
+                let key = key::provision(&mailbox, &root, &self.config.encrypt_key)?;
+                Ok(HostMailbox {
+                    root,
+                    relative,
+                    vm,
+                    key,
+                })
+            })
+            .await
+    }
+}
+
+#[async_trait]
+impl TransportProvider for FileQueueProvider<'_> {
+    async fn proxy(&self) -> Result<Transport> {
+        let interval = self
+            .proxy
+            .poll_interval
+            .unwrap_or(self.config.poll_interval);
+        ensure!(
+            !interval.is_zero(),
+            "relay proxy poll_interval must be positive"
+        );
+        let (project, queue, mailbox_key) = if let Some(vm) = &self.config.mbox_vm_path {
+            let (root, relative) = vm_mailbox(vm)?;
+            let queue = prepare_mailbox(&root, &relative)?;
+            let mailbox_key = key::wait(
+                &queue,
+                &self.config.encrypt_key,
+                self.proxy.timeout,
+                interval,
+            )
+            .await?;
+            (root, queue, Some(mailbox_key))
+        } else {
+            let queue = absolute(&self.config.outbox_dir_on_vm)?;
+            let project = queue
+                .parent()
+                .context("queue must have a project directory")?
+                .to_owned();
+            (project, queue, None)
+        };
+        Ok(Arc::new(
+            FileQueueTransport::open_with_options(
+                self.config,
+                &project,
+                &queue,
+                Side::Proxy,
+                (self.proxy.timeout, interval),
+                mailbox_key,
+            )
+            .await?,
+        ))
+    }
+
+    async fn servers(&self) -> Result<Vec<Workspace>> {
+        if let Some(host) = &self.config.mbox_host_path {
+            let mailbox = self.host_mailbox(host).await?;
+            return discover_mapped(&mailbox.root, &mailbox.relative, &mailbox.vm, true).await;
+        }
+        ensure!(
+            self.config.mbox_vm_path.is_none(),
+            "server mailbox mode requires mbox_host_path"
+        );
+        discover(
+            &self.config.inbox_root_on_host,
+            &self.config.outbox_dir_on_vm,
+        )
+        .await
+    }
+
+    async fn open(&self, workspace: &Workspace) -> Result<Transport> {
+        let queue = workspace
+            .host_artifacts
+            .parent()
+            .context("workspace queue is missing")?;
+        let mailbox_key = if let Some(host) = &self.config.mbox_host_path {
+            Some(self.host_mailbox(host).await?.key.clone())
+        } else {
+            None
+        };
+        Ok(Arc::new(
+            FileQueueTransport::open_with_options(
+                self.config,
+                &workspace.project,
+                queue,
+                Side::Server,
+                (self.proxy.timeout, self.config.poll_interval),
+                mailbox_key,
+            )
+            .await?,
+        ))
+    }
+
+    fn interval(&self) -> Duration {
+        self.config.poll_interval.max(Duration::from_millis(10))
+    }
+}
+
+fn workspace(project: PathBuf, queue: PathBuf, vm_queue: &Path) -> Workspace {
+    Workspace {
+        project,
+        host_artifacts: queue.join("artifacts"),
+        vm_artifacts: vm_queue.join("artifacts"),
+    }
+}
+
+async fn discover(root: &Path, vm_queue: &Path) -> Result<Vec<Workspace>> {
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .with_context(|| format!("open relay inbox root {}", root.display()))?;
+    let relative = if vm_queue.is_absolute() {
+        vm_queue
+            .file_name()
+            .map(Path::new)
+            .context("VM queue needs a directory name")?
+    } else {
+        vm_queue
+    };
+    let rel: PathBuf = relative
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    anyhow::ensure!(
+        relative.components().all(|part| matches!(
+            part,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )) && !rel.as_os_str().is_empty(),
+        "invalid VM queue path"
+    );
+    let vm_queue = if vm_queue.is_absolute() {
+        vm_queue.to_owned()
+    } else {
+        Path::new("/workspace").join(&rel)
+    };
+    discover_mapped(&root, &rel, &vm_queue, false).await
+}
+
+const VM_ROOT: &str = "/workspace";
+
+fn vm_mailbox(vm: &Path) -> Result<(PathBuf, PathBuf)> {
+    let value = vm
+        .to_str()
+        .context("VM mailbox path must be UTF-8")?
+        .trim_end_matches('/');
+    let relative = value
+        .strip_prefix("/workspace/")
+        .context("VM mailbox must be below /workspace")?;
+    ensure!(
+        !relative.contains(['\\', ':'])
+            && relative
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..")),
+        "invalid VM mailbox path"
+    );
+    Ok((PathBuf::from(VM_ROOT), relative.split('/').collect()))
+}
+
+fn host_workspace(host: &Path, relative: &Path) -> Result<PathBuf> {
+    ensure!(host.is_absolute(), "host mailbox path must be absolute");
+    let root = relative
+        .components()
+        .try_fold(host, |path, _| path.parent())
+        .context("host mailbox path has no workspace")?;
+    ensure!(
+        root.join(relative) == host,
+        "host and VM mailbox suffixes must match"
+    );
+    Ok(root.canonicalize()?)
+}
+
+fn prepare_mailbox(project: &Path, relative: &Path) -> Result<PathBuf> {
+    let mut queue = project.to_owned();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            anyhow::bail!("invalid mailbox component")
+        };
+        queue.push(part);
+        match std::fs::create_dir(&queue) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(
+            regular_directory(&queue),
+            "mailbox path must be a real directory"
+        );
+    }
+    Ok(queue)
+}
+
+async fn discover_mapped(
+    root: &Path,
+    relative: &Path,
+    vm: &Path,
+    mailbox: bool,
+) -> Result<Vec<Workspace>> {
+    let mut workspaces = Vec::new();
+    let mut add = |project: PathBuf| {
+        let queue = project.join(relative);
+        let has_requests = if mailbox {
+            queue
+                .join("app.log")
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.is_file())
+        } else {
+            active(&queue)
+        };
+        if has_requests
+            && regular_directory(&queue)
+            && queue
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .is_some_and(|p| p.starts_with(&project))
+        {
+            workspaces.push(workspace(project, queue, vm));
+        }
+    };
+    add(root.to_owned());
+    let mut dirs = tokio::fs::read_dir(root).await?;
+    while let Some(entry) = dirs.next_entry().await? {
+        if entry.file_type().await?.is_dir() {
+            add(entry.path());
+        }
+    }
+    Ok(workspaces)
+}
+
+fn regular_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn absolute(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_owned())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}

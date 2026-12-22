@@ -1,0 +1,22 @@
+{{- if and .Values.mcpbroker.api.enabled .Values.gateway.enabled .Values.web.route.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-web
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ include "mcpbroker.gatewayName" . }}
+      namespace: {{ include "mcpbroker.gatewayNamespace" . }}
+      sectionName: {{ .Values.gateway.listener }}
+  hostnames: [{{ default .Values.gateway.hostname .Values.web.route.hostname | quote }}]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "mcpbroker.fullname" . }}-api
+          port: {{ .Values.mcpbroker.api.port }}
+{{- end }}

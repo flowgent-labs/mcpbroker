@@ -1,0 +1,11 @@
+{{- if and .Values.mcpbroker.api.enabled .Values.mcpbroker.api.disruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-api
+spec:
+  minAvailable: {{ .Values.mcpbroker.api.disruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "mcpbroker.selector" (dict "root" . "role" "api") | nindent 6 }}
+{{- end }}

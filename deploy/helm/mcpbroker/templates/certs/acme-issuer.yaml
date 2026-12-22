@@ -1,0 +1,23 @@
+{{- if and .Values.certs.enabled .Values.certs.acme.enabled }}
+{{- $acme := .Values.certs.acme }}
+{{- if not $acme.solvers }}
+{{- fail "certs.acme.solvers must configure DNS01" }}
+{{- end }}
+{{- range $solver := $acme.solvers }}
+{{- if not $solver.dns01 }}
+{{- fail "certs.acme.solvers must configure DNS01" }}
+{{- end }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "mcpbroker.issuerName" . }}
+spec:
+  acme:
+    server: {{ $acme.server | quote }}
+    email: {{ required "certs.acme.email is required" $acme.email | quote }}
+    privateKeySecretRef:
+      name: {{ include "mcpbroker.fullname" . }}-acme-account
+    solvers:
+      {{- tpl (toYaml $acme.solvers) . | nindent 6 }}
+{{- end }}

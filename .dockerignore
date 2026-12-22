@@ -1,0 +1,10 @@
+.git
+target
+data
+.sqlite
+.cache
+**/.env
+web/node_modules
+web/dist
+**/reports
+**/__pycache__

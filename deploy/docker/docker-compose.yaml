@@ -1,0 +1,97 @@
+# Shared local stack. Use the existing image built from deploy/docker/Dockerfile.
+x-runtime: &runtime
+  image: ${MCPBROKER_IMAGE:-mcp-broker:local}
+  entrypoint: [/bin/sh, /etc/mcpbroker-entrypoint.sh]
+
+services:
+  api:
+    <<: *runtime
+    command: [--config, /etc/mcpbroker/mcpbroker.yaml, api]
+    env_file:
+      - path: ${MCPBROKER_API_ENV_FILE:-./mcpbroker-api.env}
+        required: false
+    volumes:
+      - ./config/mcpbroker-entrypoint.sh:/etc/mcpbroker-entrypoint.sh:ro
+      - ${MCPBROKER_CONFIG_FILE:-./config/mcpbroker.yaml}:/etc/mcpbroker/mcpbroker.yaml:ro
+      - sqlite:/opt/mcp-broker/.sqlite
+    ports:
+      - 127.0.0.1:${MCPBROKER_API_PORT:-8081}:8081
+    depends_on:
+      redis: {condition: service_healthy, required: false}
+      postgresql: {condition: service_healthy, required: false}
+  broker:
+    <<: *runtime
+    command: [--config, /etc/mcpbroker/mcpbroker.yaml, broker]
+    env_file:
+      - path: ${MCPBROKER_BROKER_ENV_FILE:-./mcpbroker-broker.env}
+        required: false
+    volumes:
+      - ./config/mcpbroker-entrypoint.sh:/etc/mcpbroker-entrypoint.sh:ro
+      - ${MCPBROKER_CONFIG_FILE:-./config/mcpbroker.yaml}:/etc/mcpbroker/mcpbroker.yaml:ro
+    ports:
+      - 127.0.0.1:${MCPBROKER_BROKER_PORT:-8082}:8081
+    depends_on:
+      redis: {condition: service_healthy, required: false}
+  envoy:
+    image: ${MCPBROKER_ENVOY_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4}
+    profiles: [envoy]
+    command: [-c, /etc/envoy/source/envoy.yaml, --log-level, info]
+    ports:
+      - 127.0.0.1:${MCPBROKER_GATEWAY_PORT:-8080}:8080
+    volumes:
+      - ./config/envoy.yaml:/etc/envoy/source/envoy.yaml:ro
+    depends_on: [api, broker]
+  postgresql:
+    image: ${MCPBROKER_POSTGRES_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/bitnami_postgresql:18.3}
+    profiles: [postgresql]
+    entrypoint: [/bin/bash, /etc/postgresql/postgres-tls-entrypoint.sh]
+    command: [-c, hba_file=/etc/postgresql/pg_hba.conf]
+    environment:
+      POSTGRESQL_USERNAME: mcpbroker
+      POSTGRESQL_PASSWORD: ${MCPBROKER_STORAGE_POSTGRES_PASSWORD:-}
+      POSTGRESQL_DATABASE: mcpbroker
+      POSTGRESQL_ENABLE_TLS: 'yes'
+      POSTGRESQL_TLS_CERT_FILE: /etc/postgresql/tls/tls.crt
+    volumes:
+      - ${MCPBROKER_TLS_DIR:-./tls}/postgresql:/etc/postgresql/tls:ro
+      - ./config/postgres-tls-entrypoint.sh:/etc/postgresql/postgres-tls-entrypoint.sh:ro
+      - ./config/postgres-hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - postgres-data:/bitnami/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h "$$(hostname -i)" -U "$$POSTGRESQL_USERNAME" -d "$$POSTGRESQL_DATABASE"
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: ${MCPBROKER_REDIS_IMAGE:-redis:7.2-alpine}
+    profiles: [redis]
+    entrypoint: [/bin/sh, /etc/mcpbroker/redis-entrypoint.sh]
+    environment:
+      REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt
+      REDIS_TLS_CERT_FILE: /etc/redis/tls/tls.crt
+      REDIS_TLS_KEY_FILE: /etc/redis/tls/tls.key
+      REDIS_PASSWORD: ${MCPBROKER_CACHE_REDIS_PASSWORD:-}
+    volumes:
+      - ./config/redis-entrypoint.sh:/etc/mcpbroker/redis-entrypoint.sh:ro
+      - ${MCPBROKER_TLS_DIR:-./tls}/redis:/etc/redis/tls:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli --tls --cacert /etc/redis/tls/ca.crt -h redis --no-auth-warning -a "$$REDIS_PASSWORD" cluster info | grep -q cluster_state:ok
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  jaeger:
+    image: ${MCPBROKER_JAEGER_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0}
+    profiles: [jaeger]
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+      SPAN_STORAGE_TYPE: memory
+      MEMORY_MAX_TRACES: ${MCPBROKER_JAEGER_MAX_TRACES:-10000}
+    ports:
+      - 127.0.0.1:16686:16686
+volumes:
+  sqlite: {}
+  postgres-data: {}

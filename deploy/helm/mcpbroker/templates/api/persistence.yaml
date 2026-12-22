@@ -1,0 +1,16 @@
+{{- if and .Values.mcpbroker.api.enabled (eq .Values.mcpbroker.config.storage.provider "SQLite") .Values.mcpbroker.persistence.enabled (not .Values.mcpbroker.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-sqlite
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.mcpbroker.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.mcpbroker.persistence.size }}
+{{- end }}

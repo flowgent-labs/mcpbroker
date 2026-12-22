@@ -1,0 +1,24 @@
+openapi: 3.0.3
+info:
+  title: SonarQube mock service
+  version: '1'
+  description: Verifies the online manifest import and workload creation.
+servers:
+  - url: http://mock-upstream:8080
+paths:
+  /ping:
+    get:
+      operationId: get_ping
+      parameters:
+        - $ref: '#/components/parameters/Tag'
+      responses:
+        '200':
+          description: Ping result
+components:
+  parameters:
+    Tag:
+      name: tag
+      in: query
+      schema:
+        type: array
+        items: {type: string}

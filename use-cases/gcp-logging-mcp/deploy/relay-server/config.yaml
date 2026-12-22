@@ -1,0 +1,23 @@
+relay:
+  transport:
+    type: file_queue
+    file_queue:
+      poll_interval: 40ms
+      mbox_vm_path: /workspace/.cache
+      mbox_host_path: /sandboxes/gcp-logging-mcp/.cache
+  server:
+    upstream:
+      gcp-logging-mcp:
+        url: http://gcp-logging-mcp:8081/mcp
+    command:
+      timeout: 5s
+      file_max_bytes: 1048576
+      rules:
+        gcloud:
+          program: /fixtures/gcloud
+          argv:
+            - [logging, read, --project=fixture, --limit=100, --format=json, --quiet, --, 'resource.type = "k8s_container" AND resource.labels.namespace_name = "demo" AND timestamp >= "2026-12-20T08:00:00Z" AND timestamp < "2026-12-20T09:00:00Z"']
+        gcloud_fixture:
+          program: /fixtures/gcloud
+          argv:
+            - [version]
