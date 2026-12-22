@@ -1,0 +1,452 @@
+# Keep the manifest fields aligned with etc/manifests/schema/virtualmcpserver.v1.schema.json.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: virtualmcpservers.mcpbroker.io
+spec:
+  group: mcpbroker.io
+  scope: Namespaced
+  names:
+    plural: virtualmcpservers
+    singular: virtualmcpserver
+    kind: VirtualMCPServer
+    shortNames:
+    - vms
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Deployment
+      type: string
+      jsonPath: .spec.deployment
+    - name: Ready
+      type: string
+      jsonPath: .status.conditions[?(@.type=="Ready")].status
+    - name: Endpoint
+      type: string
+      jsonPath: .status.endpoint
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          metadata:
+            type: object
+            properties:
+              name:
+                type: string
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+          spec:
+            type: object
+            properties:
+              description:
+                type: string
+              deployment:
+                type: string
+                enum:
+                - host
+                - docker
+                - k8s_envoy
+              auth:
+                type: object
+                properties:
+                  oidc:
+                    type: object
+                    properties:
+                      enabled:
+                        type: boolean
+                      discovery_url:
+                        type: string
+                      client_id:
+                        type: string
+                      scopes:
+                        type: string
+                      audience:
+                        type: string
+                      required_scope:
+                        type: string
+                      enable_client_token_claim_forward:
+                        type: boolean
+                      additional_client_token_claim_forward:
+                        type: array
+                        items:
+                          type: string
+                nullable: true
+              performance:
+                type: object
+                properties:
+                  read_timeout_seconds:
+                    type: integer
+                    minimum: 0
+                    nullable: true
+                  write_timeout_seconds:
+                    type: integer
+                    minimum: 0
+                    nullable: true
+                  idle_timeout_seconds:
+                    type: integer
+                    minimum: 0
+                    nullable: true
+                  max_concurrency:
+                    type: integer
+                    minimum: 1
+                    nullable: true
+              upstream:
+                type: object
+                additionalProperties:
+                  type: object
+                  required:
+                  - endpoint
+                  properties:
+                    endpoint:
+                      type: string
+                    auth:
+                      type: object
+                      properties:
+                        oidc:
+                          type: object
+                          properties:
+                            enabled:
+                              type: boolean
+                            discovery_url:
+                              type: string
+                            client_id:
+                              type: string
+                            scopes:
+                              type: string
+                            client_secret_env:
+                              type: string
+                              nullable: true
+                            client_secret_file:
+                              type: string
+                              nullable: true
+                        static:
+                          type: object
+                          properties:
+                            web_token_env:
+                              type: string
+                              nullable: true
+                            web_token_file:
+                              type: string
+                              nullable: true
+                            cookie_token_env:
+                              type: string
+                              nullable: true
+                            cookie_token_file:
+                              type: string
+                              nullable: true
+              nativeTools:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - name
+                  - method
+                  - path
+                  properties:
+                    name:
+                      type: string
+                      pattern: ^[A-Za-z0-9_.-]{1,128}$
+                    description:
+                      type: string
+                    inputSchema:
+                      type: object
+                      required:
+                      - type
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                          - object
+                      x-kubernetes-preserve-unknown-fields: true
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        x-kubernetes-preserve-unknown-fields: true
+                      nullable: true
+                    exposed:
+                      type: boolean
+                    upstream:
+                      type: string
+                    method:
+                      type: string
+                    path:
+                      type: string
+                      pattern: ^/([^/]|$)
+                    parameters:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                        - name
+                        - in
+                        properties:
+                          name:
+                            type: string
+                          in:
+                            type: string
+                            enum:
+                            - path
+                            - query
+                            - header
+                            - cookie
+                            - formData
+                          style:
+                            type: string
+                            nullable: true
+                          explode:
+                            type: boolean
+                            nullable: true
+                    bodyContentTypes:
+                      type: array
+                      items:
+                        type: string
+              virtualTools:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - name
+                  - pipeline
+                  properties:
+                    name:
+                      type: string
+                      pattern: ^[A-Za-z0-9_.-]{1,128}$
+                    description:
+                      type: string
+                    inputSchema:
+                      type: object
+                      required:
+                      - type
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                          - object
+                      x-kubernetes-preserve-unknown-fields: true
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        x-kubernetes-preserve-unknown-fields: true
+                      nullable: true
+                    enabled:
+                      type: boolean
+                    pipeline:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                        - id
+                        - kind
+                        - spec
+                        properties:
+                          id:
+                            type: string
+                            minLength: 1
+                            pattern: ^[^.]+$
+                          kind:
+                            type: string
+                            enum:
+                            - call
+                            - http
+                            - jq
+                            - foreach
+                            - emit
+                            - return
+                            - command
+                          require:
+                            type: object
+                            properties:
+                              nonEmpty:
+                                type: boolean
+                              field:
+                                type: string
+                              message:
+                                type: string
+                            nullable: true
+                          spec:
+                            type: object
+                            properties:
+                              tool:
+                                type: string
+                              parse:
+                                type: string
+                              upstream:
+                                type: string
+                              method:
+                                type: string
+                              path:
+                                type: string
+                              from:
+                                type: string
+                              expr:
+                                type: string
+                              in:
+                                type: string
+                              as:
+                                type: string
+                              mode:
+                                type: string
+                              shell:
+                                type: string
+                              command:
+                                type: string
+                              pool:
+                                type: string
+                              retry:
+                                type: string
+                              query:
+                                type: object
+                                additionalProperties:
+                                  x-kubernetes-preserve-unknown-fields: true
+                              headers:
+                                type: object
+                                additionalProperties:
+                                  x-kubernetes-preserve-unknown-fields: true
+                              vars:
+                                type: object
+                                additionalProperties:
+                                  x-kubernetes-preserve-unknown-fields: true
+                              env:
+                                type: object
+                                additionalProperties:
+                                  x-kubernetes-preserve-unknown-fields: true
+                              args:
+                                x-kubernetes-preserve-unknown-fields: true
+                              body:
+                                x-kubernetes-preserve-unknown-fields: true
+                              concurrency:
+                                x-kubernetes-preserve-unknown-fields: true
+                              preserveOrder:
+                                type: boolean
+                              onMissing:
+                                type: string
+                                enum:
+                                - skip
+                                - error
+                              pipeline:
+                                type: array
+                                items:
+                                  type: object
+                                  x-kubernetes-preserve-unknown-fields: true
+                              timeout:
+                                type: string
+                              output:
+                                x-kubernetes-preserve-unknown-fields: true
+              commandRelayEndpoint:
+                type: string
+                nullable: true
+              middleware:
+                type: object
+                properties:
+                  http_client_pool:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        max_idle_conns:
+                          type: integer
+                          minimum: 1
+                        max_idle_conns_per_host:
+                          type: integer
+                          minimum: 1
+                        max_conns_per_host:
+                          type: integer
+                          minimum: 1
+                        idle_conn_timeout:
+                          type: string
+                        dial_timeout:
+                          type: string
+                        keep_alive:
+                          type: string
+                        tls_handshake_timeout:
+                          type: string
+                        response_header_timeout:
+                          type: string
+                        request_timeout:
+                          type: string
+                        force_http2:
+                          type: boolean
+                  retry:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        max_retries:
+                          type: integer
+                          minimum: 0
+                        initial_backoff:
+                          type: string
+                        max_backoff:
+                          type: string
+                        max_elapsed_time:
+                          type: string
+                        multiplier:
+                          type: number
+                          minimum: 1
+                        jitter:
+                          type: number
+                          minimum: 0
+                          maximum: 1
+                        methods:
+                          type: array
+                          items:
+                            type: string
+                        retry_on:
+                          type: object
+                          properties:
+                            network_errors:
+                              type: boolean
+                            status_codes:
+                              type: array
+                              items:
+                                type: integer
+                                minimum: 100
+                                maximum: 599
+                        respect_retry_after:
+                          type: boolean
+          status:
+            type: object
+            properties:
+              observedGeneration:
+                type: integer
+                format: int64
+              endpoint:
+                type: string
+              conditions:
+                type: array
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - type
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  - reason
+                  - message
+                  - lastTransitionTime
+                  properties:
+                    type:
+                      type: string
+                    status:
+                      type: string
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                    reason:
+                      type: string
+                    message:
+                      type: string
+                    lastTransitionTime:
+                      type: string
+                      format: date-time

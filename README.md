@@ -1,0 +1,78 @@
+# MCP Broker
+
+[![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+Enterprise-grade stateless MCP broker. Creates virtual MCP servers from OpenAPI 2 and 3 schemas, exposes native and declarative pipeline tools, and relays MCP requests across network boundaries through pluggable transports.
+
+[简体中文](README_ZH.md)
+
+## Features
+
+- **Runtime OpenAPI import** turns API operations into a Kubernetes-style [manifest](etc/manifests/schema/virtualmcpserver.v1.schema.json) consumed by a single Rust binary.
+- **Virtual tools** compose native calls, named HTTP backends, jq, bounded foreach, emitted values, and allowlisted relay commands.
+- **Control plane** provides an Axum management API, a React console with a creation wizard, and an interactive CLI.
+- **Workloads** run as host processes, Docker containers, or Kubernetes Deployments with optional per-instance Envoy HTTPRoutes.
+- **Relay** carries JSON-RPC across shared project volumes with durable offsets, named MCP upstreams, and shared command artifacts.
+
+## Architecture
+
+[Architecture whitepaper](docs/architecture/architecture.md) · [中文架构白皮书](docs/architecture/architecture_ZH.md)
+
+## Quick start
+
+Use Rust 1.99.1 and run from the repository root.
+
+```sh
+cargo build --locked
+./target/debug/mcp-broker -c etc/mcpbroker.yaml broker
+```
+
+The default local broker scans [etc/manifests/mcpserver](etc/manifests/mcpserver), imports the manifests into `.sqlite/mcp-broker.db`, and serves the configured `httpbin-mcp` instance at `http://127.0.0.1:8081/mcp`.
+
+```sh
+curl -fsS http://127.0.0.1:8081/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspect_http_request","arguments":{"tag":"local-check"}}}'
+```
+
+The `inspect_http_request` tool uses HTTPBin to generate a correlation ID, echo it with the tag, and return the resulting URL. [HTTPBin](https://httpbin.org/)
+
+To run the control plane on the same machine, assign different addresses to `server.api.api_http_bind` and `server.broker.api_http_bind`. Build the UI with Node.js 22.12 or later. The API serves the built UI under its own origin.
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+./target/debug/mcp-broker -c etc/mcpbroker.yaml api
+./target/debug/mcp-broker -c etc/mcpbroker.yaml console
+```
+
+The terminal accepts `list`, `show NAME`, `create FILE`, `delete NAME`, and `quit`. Supply `MCP_BROKER_TOKEN` for an OIDC-protected API. Each subcommand accepts `-E <file>` to load an environment file.
+
+The control plane accepts versioned migration DML, a startup manifest directory, and Kubernetes custom resources watched by `mcp-broker controller`. [Declarative resource inputs](docs/architecture/architecture.md#declarative-resource-inputs)
+
+## Deployment
+
+| Mode | Control-plane dependency | Managed resources |
+| --- | --- | --- |
+| Host | Local executable and writable workload directory | `mcp-broker-<name>` child process |
+| Docker | Docker Engine access and a preloaded runtime image | `mcp-broker-<name>` container |
+| K8S-Envoy | Kubernetes access, with Gateway API and Envoy for optional ingress | Secret, Deployment, Service, and optional HTTPRoute |
+| File relay | Shared project volume and matching queue keys | VM proxy, host worker, request/response logs and offsets |
+
+See the [deployment guide](deploy/README.md), the [federation contract](web/README.md), and the [three isolated end-to-end cases](use-cases/README.md).
+
+## Verification
+
+```sh
+cargo fmt --all --check
+cargo test --workspace --locked
+npm --prefix web run build
+```
+
+Each use case has its own Docker Compose and verifier. See [SonarQube](use-cases/sonarqube-mcp), [GCP Logging](use-cases/gcp-logging-mcp), and [Flink diagnosis](use-cases/k8s-flink-diagnosis-mcp).
+
+## License
+
+[Apache License 2.0](LICENSE)

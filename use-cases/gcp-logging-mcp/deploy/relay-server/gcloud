@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import json
+import sys
+
+if sys.argv[1:] == ["version"]:
+    print("fixture gcloud")
+    print("fixture stderr", file=sys.stderr)
+elif sys.argv[1:3] == ["logging", "read"]:
+    print(json.dumps([{"severity": "ERROR", "message": "fixture log", "filter": sys.argv[-1]}]))
+else:
+    sys.exit(2)

@@ -1,0 +1,702 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcpbroker.io/schema/virtualmcpserver.v1.schema.json",
+  "title": "Virtual MCP Server",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "mcpbroker.io/v1"
+    },
+    "kind": {
+      "const": "VirtualMCPServer"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "namespace": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "deployment": {
+          "enum": [
+            "host",
+            "docker",
+            "k8s_envoy"
+          ]
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "oidc": {
+                  "$ref": "#/$defs/frontOidc"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "performance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read_timeout_seconds": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "write_timeout_seconds": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "idle_timeout_seconds": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_concurrency": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "upstream": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/upstream"
+          }
+        },
+        "nativeTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nativeTool"
+          }
+        },
+        "virtualTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/virtualTool"
+          }
+        },
+        "commandRelayEndpoint": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "middleware": {
+          "type": "object",
+          "properties": {
+            "http_client_pool": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/httpPool"
+              }
+            },
+            "retry": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/httpRetry"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "$defs": {
+    "frontOidc": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "discovery_url": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "required_scope": {
+          "type": "string"
+        },
+        "enable_client_token_claim_forward": {
+          "type": "boolean"
+        },
+        "additional_client_token_claim_forward": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "oidc": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "discovery_url": {
+                  "type": "string"
+                },
+                "client_id": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "string"
+                },
+                "client_secret_env": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "client_secret_file": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "static": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "web_token_env": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "web_token_file": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cookie_token_env": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cookie_token_file": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "nativeTool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "method",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          }
+        },
+        "annotations": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exposed": {
+          "type": "boolean"
+        },
+        "upstream": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/([^/]|$)"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "in"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "in": {
+                "enum": [
+                  "path",
+                  "query",
+                  "header",
+                  "cookie",
+                  "formData"
+                ]
+              },
+              "style": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "explode": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "bodyContentTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "virtualTool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "pipeline"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          }
+        },
+        "annotations": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "pipeline": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "spec"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^.]+$"
+        },
+        "kind": {
+          "enum": [
+            "call",
+            "http",
+            "jq",
+            "foreach",
+            "emit",
+            "return",
+            "command"
+          ]
+        },
+        "require": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "nonEmpty": {
+                  "type": "boolean"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spec": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "parse": {
+              "type": "string"
+            },
+            "upstream": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "expr": {
+              "type": "string"
+            },
+            "in": {
+              "type": "string"
+            },
+            "as": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "shell": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            },
+            "pool": {
+              "type": "string"
+            },
+            "retry": {
+              "type": "string"
+            },
+            "query": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "vars": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "args": {},
+            "body": {},
+            "concurrency": {},
+            "preserveOrder": {
+              "type": "boolean"
+            },
+            "onMissing": {
+              "enum": [
+                "skip",
+                "error"
+              ]
+            },
+            "pipeline": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/step"
+              }
+            },
+            "timeout": {
+              "type": "string",
+              "examples": [
+                "30s"
+              ]
+            },
+            "output": {}
+          }
+        }
+      }
+    },
+    "httpPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_idle_conns": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_idle_conns_per_host": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_conns_per_host": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idle_conn_timeout": {
+          "type": "string"
+        },
+        "dial_timeout": {
+          "type": "string"
+        },
+        "keep_alive": {
+          "type": "string"
+        },
+        "tls_handshake_timeout": {
+          "type": "string"
+        },
+        "response_header_timeout": {
+          "type": "string"
+        },
+        "request_timeout": {
+          "type": "string"
+        },
+        "force_http2": {
+          "type": "boolean"
+        }
+      }
+    },
+    "httpRetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "initial_backoff": {
+          "type": "string"
+        },
+        "max_backoff": {
+          "type": "string"
+        },
+        "max_elapsed_time": {
+          "type": "string"
+        },
+        "multiplier": {
+          "type": "number",
+          "minimum": 1
+        },
+        "jitter": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "retry_on": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "network_errors": {
+              "type": "boolean"
+            },
+            "status_codes": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              }
+            }
+          }
+        },
+        "respect_retry_after": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

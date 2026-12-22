@@ -1,0 +1,18 @@
+{{- if and .Values.gateway.enabled .Values.gateway.create .Values.gateway.tls.enabled .Values.gateway.redirect.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-http-redirect
+spec:
+  parentRefs:
+    - name: {{ include "mcpbroker.gatewayName" . }}
+      sectionName: http-redirect
+  hostnames: [{{ .Values.gateway.hostname | quote }}]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 308
+            port: {{ default .Values.gateway.port .Values.gateway.publicPort }}
+{{- end }}

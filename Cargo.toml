@@ -1,0 +1,80 @@
+[workspace]
+resolver = "2"
+members = ["src/cmd", "src/common", "src/api", "src/broker", "src/relay", "src/controller"]
+default-members = ["src/cmd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+bollard = "0.18"
+cbc = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15"
+fs2 = "0.4"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+hashlink = "0.10"
+humantime-serde = "1"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+humantime = "2"
+ipnet = "2"
+jaq-core = "2"
+jaq-json = { version = "1", features = ["serde_json"] }
+jaq-std = "2"
+jsonschema = { version = "0.26", default-features = false }
+jsonwebtoken = "9"
+k8s-openapi = { version = "0.21", features = ["v1_29"] }
+kube = { version = "0.90", default-features = false, features = ["client", "rustls-tls"] }
+num-bigint = "0.4"
+opentelemetry = "0.32"
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots"] }
+opentelemetry_sdk = "0.32"
+percent-encoding = "2"
+redis = { version = "=1.2.2", default-features = false, features = ["cluster-async", "tokio-rustls-comp"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "any", "sqlite", "postgres", "derive"] }
+tar = "0.4"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tonic = { version = "0.14", default-features = false, features = ["transport", "tls-ring", "tls-native-roots"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "timeout"] }
+tracing = "0.1"
+tracing-opentelemetry = "0.33"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+nix = { version = "0.30", features = ["signal", "process"] }
+
+mcp-broker-api = { path = "src/api" }
+mcp-broker-common = { path = "src/common" }
+mcp-broker-controller = { path = "src/controller" }
+mcp-broker-relay = { path = "src/relay" }
+mcp-broker-runtime = { path = "src/broker" }
+
+[profile.dev]
+debug = 0

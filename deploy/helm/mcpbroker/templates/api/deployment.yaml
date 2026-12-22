@@ -1,0 +1,108 @@
+{{- if .Values.mcpbroker.api.enabled }}
+{{- $role := dict "root" . "role" "api" "container" "mcp-broker-api" }}
+{{- $bundle := include "mcpbroker.roleSecretName" $role }}
+{{- $provider := include "mcpbroker.secretsProvider" . }}
+{{- $config := include "mcpbroker.config" . | fromYaml }}
+{{- $tls := get $config.server "tls" | default dict }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcpbroker.roleName" $role }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "mcpbroker.selector" $role | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcpbroker.selector" $role | nindent 8 }}
+        {{- if and $bundle (eq $provider "azure") }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "mcpbroker.configChecksum" . }}
+        checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
+        {{- if and $bundle (eq $provider "vault") }}
+        {{- include "mcpbroker.vaultAnnotations" $role | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "mcpbroker.serviceAccountName" $role }}
+      automountServiceAccountToken: {{ or (eq (include "mcpbroker.kubernetesEnabled" .) "true") (and (not (empty $bundle)) (eq $provider "vault")) }}
+      securityContext:
+        {{- include "mcpbroker.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: mcp-broker-api
+          image: {{ include "mcpbroker.image" . | quote }}
+          imagePullPolicy: {{ .Values.mcpbroker.image.pullPolicy }}
+          args:
+            - --config
+            - /etc/mcpbroker/mcpbroker.yaml
+            {{- if $bundle }}
+            - --env-file
+            - {{ include "mcpbroker.roleEnvFile" $role }}
+            {{- end }}
+            - api
+          securityContext:
+            {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.secrets.api.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mcpbroker.api.port }}
+            {{- if $config.mgmt.enabled }}
+            - name: mgmt
+              containerPort: {{ default 9090 $config.mgmt.port }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: {{ ternary "HTTPS" "HTTP" (not (empty (get $tls "certificate_base64"))) }}
+          resources:
+            {{- toYaml .Values.mcpbroker.api.resources | nindent 12 }}
+          volumeMounts:
+            {{- if $bundle }}
+            {{- include "mcpbroker.roleBundleMount" $role | trim | nindent 12 }}
+            {{- end }}
+            - name: config
+              mountPath: /etc/mcpbroker
+              readOnly: true
+            - name: sqlite
+              mountPath: /opt/mcp-broker/.sqlite
+            {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
+            - name: credentials
+              mountPath: /var/run/secrets/mcpbroker-csi
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if $bundle }}
+        {{- include "mcpbroker.roleBundleVolume" $role | trim | nindent 8 }}
+        {{- end }}
+        - name: config
+          configMap:
+            name: {{ include "mcpbroker.fullname" . }}-config
+        - name: sqlite
+          {{- if and (eq .Values.mcpbroker.config.storage.provider "SQLite") .Values.mcpbroker.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-sqlite" (include "mcpbroker.fullname" .)) .Values.mcpbroker.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
+        - name: credentials
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "mcpbroker.roleName" $role }}
+        {{- end }}
+{{- end }}

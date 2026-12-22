@@ -1,0 +1,41 @@
+{{- if and .Values.mcpbroker.controller.enabled (not .Values.mcpbroker.api.enabled) -}}
+{{- fail "the bundled controller requires mcpbroker.api.enabled" -}}
+{{- end -}}
+{{- if and .Values.gateway.enabled (empty .Values.gateway.hostname) -}}
+{{- fail "gateway.hostname is required when gateway.enabled is true" -}}
+{{- end -}}
+{{- if and .Values.gateway.create .Values.gateway.enabled .Values.gateway.namespace (ne .Values.gateway.namespace .Release.Namespace) -}}
+{{- fail "a chart-managed Gateway must be created in the release namespace" -}}
+{{- end -}}
+{{- if and .Values.certs.enabled (not (and .Values.gateway.enabled .Values.gateway.tls.enabled)) -}}
+{{- fail "certs.enabled requires a TLS Gateway" -}}
+{{- end -}}
+{{- if and .Values.certs.enabled (ne (include "mcpbroker.gatewayNamespace" .) .Release.Namespace) -}}
+{{- fail "the TLS Certificate must be in the Gateway namespace" -}}
+{{- end -}}
+{{- if and .Values.gateway.enabled .Values.gateway.create .Values.gateway.redirect.enabled -}}
+{{- if or (not .Values.gateway.tls.enabled) (eq (int .Values.gateway.port) (int .Values.gateway.redirect.port)) -}}
+{{- fail "Gateway redirects require TLS and a separate HTTP listener port" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.certs.selfSigned.enabled .Values.certs.acme.enabled -}}
+{{- fail "choose one chart-managed certificate issuer" -}}
+{{- end -}}
+{{- if and .Values.secrets.store.enabled (empty .Values.secrets.store.provider) -}}
+{{- fail "secrets.store.provider is required when the CSI secret store is enabled" -}}
+{{- end -}}
+{{- if .Values.secrets.store.enabled -}}
+{{- $role := .Values.secrets.store.role -}}
+{{- if not (has $role (list "api" "controller")) -}}
+{{- fail "secrets.store.role must be api or controller" -}}
+{{- end -}}
+{{- if empty (index .Values.secrets $role).existingSecret -}}
+{{- fail "CSI secret sync requires an existingSecret name for its role" -}}
+{{- end -}}
+{{- end -}}
+
+{{- range $role := list "api" "controller" -}}
+{{- if and (index $.Values.mcpbroker $role).enabled (include "mcpbroker.roleSecretName" (dict "root" $ "role" $role)) (index $.Values.secrets $role).existingSecret -}}
+{{- fail (printf "choose an env bundle or secrets.%s.existingSecret for %s" $role $role) -}}
+{{- end -}}
+{{- end -}}

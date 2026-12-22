@@ -1,0 +1,10 @@
+[
+  {"id":"mcp-initialize-list","probe":"mcp.protocol"},
+  {"id":"oidc-management","probe":"auth.management_oidc"},
+  {"id":"oidc-upstream","probe":"auth.upstream_oidc"},
+  {"id":"pipeline-aggregate","probe":"pipeline.aggregate"},
+  {"id":"pipeline-http-retry","probe":"pipeline.retry"},
+  {"id":"relay-named-mcp","probe":"relay.forwarding"},
+  {"id":"openapi2-preview-openapi3-create","probe":"mcp.online_openapi"},
+  {"id":"console-artifacts","probe":"web.console_artifacts"}
+]

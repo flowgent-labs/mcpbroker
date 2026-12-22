@@ -1,0 +1,17 @@
+{{- if and .Values.gateway.enabled .Values.gateway.backendTLS.enabled .Values.web.route.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-api
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ include "mcpbroker.fullname" . }}-api
+  validation:
+    hostname: {{ required "gateway.backendTLS.hostname is required" .Values.gateway.backendTLS.hostname | quote }}
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: {{ required "gateway.backendTLS.caConfigMap is required" .Values.gateway.backendTLS.caConfigMap | quote }}
+{{- end }}

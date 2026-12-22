@@ -1,0 +1,12 @@
+/target/
+/data/
+/.sqlite/
+/.cache/
+/web/node_modules/
+/web/dist/
+.env
+/deploy/**/mcpbroker-*.env
+/deploy/docker/tls/
+**/__pycache__/
+**/reports/*
+!**/reports/.gitkeep

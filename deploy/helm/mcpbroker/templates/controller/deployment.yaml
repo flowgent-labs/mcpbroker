@@ -1,0 +1,95 @@
+{{- if .Values.mcpbroker.controller.enabled }}
+{{- $role := dict "root" . "role" "controller" "container" "controller" }}
+{{- $bundle := include "mcpbroker.roleSecretName" $role }}
+{{- $provider := include "mcpbroker.secretsProvider" . }}
+{{- $tokenSecret := .Values.secrets.controller.existingSecret }}
+{{- $csi := and .Values.secrets.store.enabled (eq .Values.secrets.store.role "controller") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcpbroker.roleName" $role }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "mcpbroker.selector" $role | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcpbroker.selector" $role | nindent 8 }}
+        {{- if and $bundle (eq $provider "azure") }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "mcpbroker.configChecksum" . }}
+        checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
+        {{- if and $bundle (eq $provider "vault") }}
+        {{- include "mcpbroker.vaultAnnotations" $role | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "mcpbroker.serviceAccountName" $role }}
+      securityContext:
+        {{- include "mcpbroker.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: controller
+          image: {{ include "mcpbroker.image" . | quote }}
+          imagePullPolicy: {{ .Values.mcpbroker.image.pullPolicy }}
+          args:
+            - --config
+            - /etc/mcpbroker/mcpbroker.yaml
+            {{- if $bundle }}
+            - --env-file
+            - {{ include "mcpbroker.roleEnvFile" $role }}
+            {{- end }}
+            - controller
+          securityContext:
+            {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.mcpbroker.controller.resources | nindent 12 }}
+          volumeMounts:
+            {{- if $bundle }}
+            {{- include "mcpbroker.roleBundleMount" $role | trim | nindent 12 }}
+            {{- end }}
+            - name: config
+              mountPath: /etc/mcpbroker
+              readOnly: true
+            {{- if $tokenSecret }}
+            - name: api-token
+              mountPath: /var/run/secrets/mcp-broker-controller
+              readOnly: true
+            {{- end }}
+            {{- if $csi }}
+            - name: credentials
+              mountPath: /var/run/secrets/mcpbroker-csi
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if $bundle }}
+        {{- include "mcpbroker.roleBundleVolume" $role | trim | nindent 8 }}
+        {{- end }}
+        - name: config
+          configMap:
+            name: {{ include "mcpbroker.fullname" . }}-config
+        {{- if $tokenSecret }}
+        - name: api-token
+          secret:
+            secretName: {{ $tokenSecret | quote }}
+            optional: {{ $csi }}
+            items:
+              - key: {{ .Values.secrets.controller.tokenKey | quote }}
+                path: api-token
+        {{- end }}
+        {{- if $csi }}
+        - name: credentials
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "mcpbroker.roleName" $role }}
+        {{- end }}
+{{- end }}

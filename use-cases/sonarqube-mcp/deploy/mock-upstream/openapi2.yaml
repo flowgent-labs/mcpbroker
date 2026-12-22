@@ -1,0 +1,12 @@
+swagger: '2.0'
+info: {title: SonarQube mock service, version: '1'}
+host: mock-upstream:8080
+schemes: [http]
+paths:
+  /ping:
+    get:
+      operationId: GetPing
+      parameters:
+        - {name: tag, in: query, type: array, collectionFormat: multi, items: {type: string}}
+      responses:
+        '200': {description: Ping result}

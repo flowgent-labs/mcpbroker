@@ -1,0 +1,102 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: sonarqube-mcp
+spec:
+  description: SonarQube issue search and source snippets.
+  upstream:
+    default:
+      endpoint: http://mock-upstream:8080
+      auth:
+        oidc:
+          enabled: true
+          discovery_url: http://mock-idp:8080/.well-known/openid-configuration
+          client_id: sonar
+          client_secret_env: SONAR_OIDC_SECRET
+          scopes: sonar.read
+  middleware:
+    http_client_pool:
+      sonar:
+        max_idle_conns_per_host: 4
+        max_conns_per_host: 8
+        dial_timeout: 1s
+        request_timeout: 4s
+    retry:
+      sonar:
+        max_retries: 1
+        max_elapsed_time: 5s
+  nativeTools:
+    - name: GetIssuesSearch
+      description: Search issues by project.
+      inputSchema:
+        type: object
+        required: [project]
+        properties:
+          project: {type: string}
+      method: GET
+      path: /api/issues/search
+      parameters:
+        - {name: project, in: query}
+    - name: GetSourcesIssueSnippets
+      description: Fetch the source snippet for an issue.
+      exposed: false
+      inputSchema:
+        type: object
+        required: [key]
+        properties:
+          key: {type: string}
+      method: GET
+      path: /api/sources/{key}
+      parameters:
+        - {name: key, in: path}
+  virtualTools:
+    - name: get_overall_issues
+      description: Aggregate issues and their source snippets.
+      inputSchema:
+        type: object
+        properties:
+          project: {type: string, default: demo}
+          concurrency: {type: integer, minimum: 1, maximum: 8, default: 2}
+      pipeline:
+        - id: search
+          kind: http
+          spec:
+            upstream: default
+            pool: sonar
+            retry: sonar
+            method: GET
+            path: /api/issues/search
+            query: {project: $input.project}
+            parse: json
+          require: {field: body.issues}
+        - id: selected
+          kind: jq
+          spec:
+            from: $search.body.issues
+            expr: '[.[] | select(.severity != "INFO")]'
+        - id: snippets
+          kind: foreach
+          spec:
+            in: $selected
+            as: issue
+            concurrency: $input.concurrency
+            preserveOrder: true
+            pipeline:
+              - id: source
+                kind: call
+                spec:
+                  tool: GetSourcesIssueSnippets
+                  args: {key: $issue.key}
+                  parse: json
+              - id: row
+                kind: emit
+                spec:
+                  from: $issue
+                  vars: {snippet: $source.snippet}
+                  expr: '. + {snippet: $snippet}'
+        - id: result
+          kind: return
+          spec:
+            from: $snippets
+            vars: {project: $input.project}
+            expr: '{project: $project, issues: .}'

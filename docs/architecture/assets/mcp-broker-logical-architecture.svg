@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="710" viewBox="0 0 1440 710" role="img" aria-labelledby="title desc">
+  <title id="title">MCPBroker · Runtime Flow</title>
+  <desc id="desc">Agents use optional Envoy ingress or connect directly. The MCP endpoint validates bearer tokens when OIDC is enabled, then dispatches native or virtual tools. Native tools bind registered OpenAPI parameters. Virtual pipelines use call to invoke native tools, http for direct requests, and command through a relay. Configured upstreams can include cloud, DevSecOps, and business service APIs. Pods export metrics and traces.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#3b566a"/></marker>
+    <marker id="command-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#8d611e"/></marker>
+  </defs>
+  <style>
+    text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #182c3e; }
+    .title { font-size: 32px; font-weight: 700; }
+    .section { font-size: 22px; font-weight: 700; }
+    .label { font-size: 17px; font-weight: 700; }
+    .body { font-size: 15px; fill: #334e62; }
+    .small { font-size: 13px; fill: #476276; }
+    .code { font-family: Consolas, "SFMono-Regular", monospace; font-size: 13px; fill: #244963; }
+    .zone { stroke-width: 1.5; stroke-dasharray: 7 6; }
+    .card { stroke-width: 1.4; }
+    .flow, .optional, .command { fill: none; stroke: #3b566a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
+    .optional { stroke-dasharray: 6 5; }
+    .command { stroke: #8d611e; marker-end: url(#command-arrow); }
+  </style>
+  <rect width="1440" height="710" fill="#fff"/>
+  <text x="28" y="53" class="title">MCPBroker · Runtime Flow</text>
+  <text x="30" y="82" class="body">One MCP endpoint for OpenAPI operations and custom pipelines.</text>
+
+  <rect x="455" y="114" width="666" height="474" rx="16" class="zone" fill="#edf7f2" stroke="#77a68a"/>
+  <text x="477" y="147" class="section">MCPBroker</text>
+  <text x="477" y="173" class="body">One pod group per VirtualMCPServer · provisioned by API on controller request</text>
+  <rect x="1150" y="114" width="262" height="474" rx="16" class="zone" fill="#eef4fb" stroke="#7d9ec3"/>
+  <text x="1170" y="147" class="section">External APIs</text>
+  <text x="1170" y="173" class="body">Configured upstream services</text>
+
+  <rect x="28" y="268" width="162" height="173" rx="12" class="card" fill="#e7f1fb" stroke="#7d9ec3"/>
+  <text x="45" y="297" class="section">Agents</text>
+  <text x="45" y="326" class="body">Claude Code</text>
+  <text x="45" y="349" class="body">Codex</text>
+  <text x="45" y="372" class="body">OpenCode</text>
+  <text x="45" y="409" class="small">MCP Streamable HTTP</text>
+
+  <rect x="217" y="268" width="207" height="173" rx="12" class="card" fill="#e7f1fb" stroke="#7d9ec3"/>
+  <text x="233" y="297" class="label">Envoy Gateway</text>
+  <text x="233" y="322" class="small">Optional ingress</text>
+  <text x="233" y="374" class="body">One HTTPRoute per</text>
+  <text x="233" y="398" class="code">VirtualMCPServer</text>
+
+  <rect x="477" y="268" width="169" height="173" rx="12" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="491" y="297" class="label">MCP endpoint</text>
+  <text x="491" y="322" class="body">OIDC bearer check</text>
+  <text x="491" y="344" class="small">When enabled</text>
+  <text x="491" y="376" class="code">server.auth.oidc</text>
+  <text x="491" y="400" class="code">/mcp</text>
+
+  <rect x="688" y="197" width="246" height="126" rx="12" class="card" fill="#e1f0e8" stroke="#77a68a"/>
+  <text x="704" y="224" class="label">Native tools</text>
+  <text x="704" y="250" class="body">Creates from OpenAPI 2/3</text>
+  <text x="704" y="274" class="body">Look up registered route</text>
+  <text x="704" y="298" class="body">Bind path, query, headers, body</text>
+
+  <rect x="688" y="365" width="246" height="124" rx="12" class="card" fill="#e4f0f8" stroke="#7d9ec3"/>
+  <text x="704" y="393" class="label">Virtual tools</text>
+  <text x="704" y="419" class="body">Custom multi-node pipeline</text>
+  <text x="704" y="445" class="code">jq · foreach · emit</text>
+  <text x="704" y="467" class="code">call · http · command</text>
+
+  <rect x="970" y="225" width="132" height="264" rx="12" class="card" fill="#fff" stroke="#77a68a"/>
+  <text x="981" y="250" class="label">HTTP egress</text>
+  <text x="981" y="311" class="small">Named upstream</text>
+  <text x="981" y="333" class="small">Upstream OIDC</text>
+  <text x="981" y="378" class="small">Timeouts</text>
+  <text x="981" y="399" class="small">Retry policy</text>
+  <text x="981" y="440" class="small">Circuit breaking</text>
+  <text x="981" y="462" class="small">(planned)</text>
+
+  <rect x="688" y="531" width="414" height="38" rx="9" class="card" fill="#fff1db" stroke="#c29a51"/>
+  <text x="703" y="555" class="body">Relay proxy → host relay → approved command</text>
+  <text x="477" y="520" class="small">Per-instance concurrency limit</text>
+  <text x="477" y="541" class="small">Tool registry in process</text>
+  <text x="477" y="562" class="small">OIDC cache in Memory / Redis</text>
+  <text x="477" y="580" class="small">Shared route cache (planned)</text>
+
+  <g id="cloud-apis">
+    <rect x="1171" y="195" width="220" height="88" rx="11" class="card" fill="#fff" stroke="#7d9ec3"/>
+    <text x="1187" y="225" class="label">Cloud provider APIs</text>
+    <text x="1187" y="260" class="small">GCP · AWS · Azure · Aliyun etc.</text>
+  </g>
+  <g id="devsecops-apis">
+    <rect x="1171" y="308" width="220" height="88" rx="11" class="card" fill="#fff" stroke="#7d9ec3"/>
+    <text x="1187" y="338" class="label">DevSecOps APIs</text>
+    <text x="1187" y="362" class="small">SonarQube · SonatypeIQ</text>
+    <text x="1187" y="381" class="small">Sonatype Nexus Repository etc.</text>
+  </g>
+  <g id="business-apis">
+    <rect x="1171" y="419" width="220" height="88" rx="11" class="card" fill="#fff" stroke="#7d9ec3"/>
+    <text x="1187" y="449" class="label">Business service APIs</text>
+    <text x="1187" y="473" class="small">Orders · Inventory data etc.</text>
+    <text x="1187" y="492" class="small">Customer · Payments data etc.</text>
+  </g>
+
+  <path class="flow" d="M190 352H217"/>
+  <path class="flow" d="M424 352H477"/>
+  <path class="optional" d="M109 441V475H460V422H477"/>
+  <text x="193" y="499" class="small">Direct MCP when gateway is disabled</text>
+  <path class="flow" d="M646 352H665V260H688"/>
+  <path class="flow" d="M665 352V424H688"/>
+  <path class="flow" d="M805 365V323"/>
+  <text x="816" y="348" class="code">call native</text>
+  <path class="flow" d="M934 273H970"/>
+  <path class="flow" d="M934 429H970"/>
+  <text x="938" y="418" class="code">http</text>
+  <path class="command" d="M809 489V531"/>
+  <text x="820" y="515" class="code">command</text>
+  <path class="flow" d="M1102 270H1135V239H1171"/>
+  <path class="flow" d="M1102 352H1171"/>
+  <path class="flow" d="M1102 435H1135V463H1171"/>
+  <path class="command optional" d="M1102 550H1169"/>
+  <text x="1179" y="555" class="small">Host CLI access, if configured</text>
+
+  <path class="optional" d="M787 588V608"/>
+  <rect x="455" y="608" width="666" height="75" rx="12" class="card" fill="#f4f7fa" stroke="#9aacb9"/>
+  <text x="477" y="639" class="label">Observability</text>
+  <text x="477" y="661" class="body">/metrics → Prometheus → Grafana</text>
+  <text x="800" y="661" class="body">OpenTelemetry (OTLP/gRPC) → Jaeger</text>
+</svg>

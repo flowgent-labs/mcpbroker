@@ -1,0 +1,28 @@
+{{- if and .Values.mcpbroker.api.enabled .Values.mcpbroker.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mcpbroker.selector" (dict "root" . "role" "api") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "mcpbroker.selector" (dict "root" . "role" "controller") | nindent 14 }}
+        {{- with .Values.mcpbroker.networkPolicy.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.mcpbroker.api.port }}
+          protocol: TCP
+        {{- if .Values.mcpbroker.config.mgmt.enabled }}
+        - port: {{ default 9090 .Values.mcpbroker.config.mgmt.port }}
+          protocol: TCP
+        {{- end }}
+  egress:
+    {{- toYaml .Values.mcpbroker.networkPolicy.egress | nindent 4 }}
+{{- end }}

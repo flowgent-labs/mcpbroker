@@ -1,0 +1,5 @@
+{{- if .Values.mcpbroker.example.enabled -}}
+{{- $resource := .Files.Get "files/manifest/mcpbroker.v1.mcpserver.yaml" | fromYaml -}}
+{{- $_ := set $resource.spec "deployment" "k8s_envoy" -}}
+{{- toYaml $resource -}}
+{{- end -}}
