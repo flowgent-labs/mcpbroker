@@ -1,10 +1,10 @@
-relay:
+relayer:
   transport:
-    type: file_queue
-    file_queue:
+    type: file
+    file:
       encrypt_key: fixture-shared-project-key
       poll_interval: 40ms
-      outbox_dir_on_vm: /workspace/.cache
-  proxy:
+      mbox_vm_path: /workspace/.cache
+  bridge:
     listen: "0.0.0.0:8080"
     timeout: 8s

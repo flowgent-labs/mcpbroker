@@ -13,11 +13,13 @@
 - **虚拟工具** 组合 native call、命名 HTTP 上游、jq、并发受限的 foreach、emit 和 relay 命令。
 - **控制面** 提供 Axum 管理 API、React 创建向导和交互式命令行。
 - **工作负载** 可运行于宿主机进程、Docker 容器或可选独立 Envoy HTTPRoute 的 Kubernetes Deployment。
-- **Relay** 经共享项目目录转发 JSON-RPC，支持持久化 offset、命名 MCP 上游和命令产物。
+- **Relay** 经持久化文件队列或直连 HTTP 转发命名 MCP 请求与宿主机命令。直连代理支持多跳 CONNECT 到获准的 HTTPS 目标。
 
 ## 架构
 
-[中文架构白皮书](docs/architecture/architecture_ZH.md) · [Architecture whitepaper](docs/architecture/architecture.md)
+[中文架构白皮书](docs/architecture/MCPBroker-Whitepaper_ZH.md) · [Architecture whitepaper](docs/architecture/MCPBroker-Whitepaper.md)
+
+[MCPBroker 与 AgentGateway 对比](docs/advantages/VS-AgentGateway_ZH.md) · [配置示例](etc/manifests/mcpserver/README.md)
 
 ## 快速开始
 
@@ -39,7 +41,7 @@ curl -fsS http://127.0.0.1:8081/mcp \
 
 `inspect_http_request` 调用 HTTPBin 生成关联 ID，再发送带该 ID 和标签的 GET 请求，返回关联 ID、标签和 URL。[HTTPBin](https://httpbin.org/)
 
-同机同时运行控制面和数据面时，分别为 `server.api.api_http_bind` 与 `server.broker.api_http_bind` 配置不同监听地址。Web 控制台需要 Node.js 22.12 或更新版本。
+同机同时运行控制面和数据面时，分别为 `server.api.bind` 与 `server.broker.bind` 配置不同监听地址。Web 控制台需要 Node.js 22.12 或更新版本。
 
 ```sh
 npm --prefix web ci
@@ -50,7 +52,7 @@ npm --prefix web run build
 
 命令行支持 `list`、`show NAME`、`create FILE`、`delete NAME` 和 `quit`。访问启用 OIDC 的管理 API 时设置 `MCP_BROKER_TOKEN`。所有子命令均支持 `-E <file>`。
 
-控制面支持版本化 Migration DML、启动时导入 manifest 目录，以及由 `mcp-broker controller` 监听的 Kubernetes 自定义资源。[三种声明式创建和修改方式](docs/architecture/architecture_ZH.md#declarative-resource-inputs)
+控制面支持版本化 Migration DML、启动时导入 manifest 目录，以及由 `mcp-broker controller` 监听的 Kubernetes 自定义资源。[三种声明式创建和修改方式](docs/architecture/MCPBroker-Whitepaper_ZH.md#declarative-resource-inputs)
 
 ## 部署
 

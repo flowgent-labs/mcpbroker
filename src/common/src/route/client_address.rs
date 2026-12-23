@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, net::IpAddr, sync::Arc, time::Duration};
 use axum::http::HeaderMap;
 use tokio::{sync::Mutex, time::Instant};
 
-use crate::config::{RequestConfig, TrustedProxy};
+use crate::config::TrustedProxy;
 
 #[derive(Clone)]
 pub struct ClientAddressResolver {
@@ -20,9 +20,9 @@ struct ProxyPeers {
 
 impl ClientAddressResolver {
     #[must_use]
-    pub fn new(policy: &RequestConfig) -> Self {
+    pub fn new(trusted_proxies: &[TrustedProxy]) -> Self {
         Self {
-            sources: policy.trusted_proxies.clone(),
+            sources: trusted_proxies.to_vec(),
             peers: Arc::new(Mutex::new(None)),
         }
     }

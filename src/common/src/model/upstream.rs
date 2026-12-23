@@ -13,6 +13,10 @@ pub struct Upstream {
 #[serde(default, deny_unknown_fields)]
 pub struct UpstreamAuth {
     pub oidc: UpstreamOidc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
     #[serde(rename = "static")]
     pub static_auth: StaticAuth,
 }

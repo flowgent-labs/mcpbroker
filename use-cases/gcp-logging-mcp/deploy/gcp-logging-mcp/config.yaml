@@ -1,13 +1,17 @@
 server:
   broker:
-    service_name: mcp-broker
-    api_http_bind: "0.0.0.0:8081"
-  mode: local
-  manifests_dir: /fixtures
+    bind: "0.0.0.0:8081"
 storage:
   provider: SQLite
   sqlite:
-    url: "sqlite:///tmp/mcp-broker-local.db"
+    url: "sqlite:///opt/mcp-broker/.sqlite/mcp-broker-local.db"
 broker:
   virtual_mcp_server:
     name: gcp-logging-mcp
+  settings:
+    public_mcp_url: http://gcp-logging-mcp:8081/mcp
+    mode: local
+    manifests_dir: /fixtures
+  artifacts:
+    directory: /workspace/.cache/artifacts
+    signing_key: "${MCPBROKER_ARTIFACT_SIGNING_KEY}"

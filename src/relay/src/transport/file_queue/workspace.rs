@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use mcp_broker_common::config::{FileQueueConfig, ProxyConfig};
+use mcp_broker_common::config::{BridgeConfig, FileQueueConfig};
 use tokio::sync::OnceCell;
 
 use crate::transport::{Transport, TransportProvider, Workspace};
@@ -15,7 +15,7 @@ use super::{key, log::active, FileQueueTransport, Side};
 
 pub(in crate::transport) struct FileQueueProvider<'a> {
     config: &'a FileQueueConfig,
-    proxy: &'a ProxyConfig,
+    bridge: &'a BridgeConfig,
     mailbox: OnceCell<HostMailbox>,
 }
 
@@ -27,10 +27,10 @@ struct HostMailbox {
 }
 
 impl<'a> FileQueueProvider<'a> {
-    pub(in crate::transport) fn new(config: &'a FileQueueConfig, proxy: &'a ProxyConfig) -> Self {
+    pub(in crate::transport) fn new(config: &'a FileQueueConfig, bridge: &'a BridgeConfig) -> Self {
         Self {
             config,
-            proxy,
+            bridge,
             mailbox: OnceCell::new(),
         }
     }
@@ -62,7 +62,7 @@ impl<'a> FileQueueProvider<'a> {
 impl TransportProvider for FileQueueProvider<'_> {
     async fn proxy(&self) -> Result<Transport> {
         let interval = self
-            .proxy
+            .bridge
             .poll_interval
             .unwrap_or(self.config.poll_interval);
         ensure!(
@@ -75,13 +75,13 @@ impl TransportProvider for FileQueueProvider<'_> {
             let mailbox_key = key::wait(
                 &queue,
                 &self.config.encrypt_key,
-                self.proxy.timeout,
+                self.bridge.timeout,
                 interval,
             )
             .await?;
             (root, queue, Some(mailbox_key))
         } else {
-            let queue = absolute(&self.config.outbox_dir_on_vm)?;
+            let queue = absolute(Path::new(".cache"))?;
             let project = queue
                 .parent()
                 .context("queue must have a project directory")?
@@ -94,7 +94,7 @@ impl TransportProvider for FileQueueProvider<'_> {
                 &project,
                 &queue,
                 Side::Proxy,
-                (self.proxy.timeout, interval),
+                (self.bridge.timeout, interval),
                 mailbox_key,
             )
             .await?,
@@ -110,11 +110,7 @@ impl TransportProvider for FileQueueProvider<'_> {
             self.config.mbox_vm_path.is_none(),
             "server mailbox mode requires mbox_host_path"
         );
-        discover(
-            &self.config.inbox_root_on_host,
-            &self.config.outbox_dir_on_vm,
-        )
-        .await
+        discover(Path::new("."), Path::new(".cache")).await
     }
 
     async fn open(&self, workspace: &Workspace) -> Result<Transport> {
@@ -133,7 +129,7 @@ impl TransportProvider for FileQueueProvider<'_> {
                 &workspace.project,
                 queue,
                 Side::Server,
-                (self.proxy.timeout, self.config.poll_interval),
+                (self.bridge.timeout, self.config.poll_interval),
                 mailbox_key,
             )
             .await?,
@@ -288,4 +284,10 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     } else {
         Ok(std::env::current_dir()?.join(path))
     }
+}
+
+pub(crate) fn connect_workspace() -> Result<Workspace> {
+    let project = std::env::current_dir()?;
+    let queue = project.join(".cache");
+    Ok(workspace(project, queue.clone(), &queue))
 }

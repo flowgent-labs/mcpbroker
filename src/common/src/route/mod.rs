@@ -1,4 +1,5 @@
 mod client_address;
+pub mod mcp;
 pub mod request;
 pub mod response;
 pub mod server;

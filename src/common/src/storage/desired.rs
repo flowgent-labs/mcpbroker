@@ -21,9 +21,8 @@ impl DesiredResource {
     pub fn manifest(&self) -> Result<Option<Manifest>> {
         self.document
             .as_deref()
-            .map(serde_json::from_str)
+            .map(|document| Manifest::from_resource(serde_json::from_str(document)?))
             .transpose()
-            .map_err(Into::into)
     }
 }
 

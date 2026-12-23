@@ -1,3 +1,4 @@
+mod artifact;
 mod handler;
 mod input;
 mod native;

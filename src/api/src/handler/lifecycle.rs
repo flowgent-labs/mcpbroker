@@ -26,7 +26,7 @@ pub(crate) struct ControlPlane {
 
 impl ControlPlane {
     pub(crate) fn new(config: Config, store: VirtualServerStore) -> Self {
-        let limit = config.server.performance.max_in_flight_requests;
+        let limit = config.server.api.max_in_flight_requests;
         Self {
             config: Arc::new(config),
             store,

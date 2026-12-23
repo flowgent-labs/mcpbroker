@@ -1,8 +1,11 @@
-from verify import command, forwarding, rpc
+from verify import forwarding, rpc
 
 
 def stdio(context):
-    result = command(context.relay, "gcloud_fixture", ["version"])["result"]
+    def invoke(arguments):
+        return rpc(context.relay, "tools/call", {"name": "command-exec__gcloud", "arguments": arguments})
+
+    result = invoke({"shell": "bash", "command": "gcloud", "args": ["version"]})["result"]["structuredContent"]
     assert result["stdout"].strip() == "fixture gcloud", result
     assert result["stderr"].strip() == "fixture stderr", result
     path = context.workspace / ".cache" / "artifacts" / result["artifact"]["vm_path"].rsplit("/", 1)[1]
@@ -16,13 +19,13 @@ def stdio(context):
     assert (mailbox / ".git/objects/k/relay.queue-key").is_file()
 
     payload = {
-        "shell": "bash", "command": "gcloud_fixture", "args": ["version"],
+        "shell": "bash", "command": "gcloud", "args": ["version"],
         "output": {"mode": "file", "stream": "stdout", "path": "fixture.bin"},
     }
-    stdout = rpc(context.relay, "vtools/cmd/exec", payload)["result"]
+    stdout = invoke(payload)["result"]["structuredContent"]
     assert stdout["stderr"].strip() == "fixture stderr" and stdout["artifact"]["stream"] == "stdout", stdout
     filename = stdout["artifact"]["vm_path"].rsplit("/", 1)[1]
     assert (mailbox / "artifacts" / filename).read_bytes() == b"fixture gcloud\n"
     payload["output"]["max_bytes"] = 2
-    refused = rpc(context.relay, "vtools/cmd/exec", payload)["error"]["data"]
+    refused = invoke(payload)["error"]["data"]
     assert refused["reason"] == "artifact_too_large" and "artifact" not in refused, refused

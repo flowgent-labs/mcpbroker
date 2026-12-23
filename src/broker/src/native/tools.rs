@@ -16,7 +16,7 @@ pub(crate) struct NativeTools {
 
 impl NativeTools {
     pub(crate) fn new(tools: Vec<NativeTool>) -> Result<Self> {
-        let schemas = InputSchemas::new(tools.iter().map(|tool| &tool.tool))?;
+        let schemas = InputSchemas::new(tools.iter().map(|tool| (&tool.tool, false)))?;
         Ok(Self { tools, schemas })
     }
 

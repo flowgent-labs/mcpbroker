@@ -85,10 +85,10 @@ impl Resource {
 impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let client = Client::try_default().await?;
-        let settings = &config.server.deploy;
+        let settings = &config.broker.deploy;
         ensure!(
-            (1..=i32::MAX as usize).contains(&config.server.deployment.replica_count),
-            "invalid server.deployment.replica_count"
+            (1..=i32::MAX as usize).contains(&config.broker.deployment.replica_count),
+            "invalid broker.deployment.replica_count"
         );
         let vms = &manifest.metadata.name;
         let workload = workload_name(vms);
@@ -145,7 +145,7 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         let mut resources = vec![
             (&SECRET, files.as_str(), SECRET.object(&files, vms, json!({"type":"Opaque","data":{"config.yaml":STANDARD.encode(rendered),"manifest.yaml":STANDARD.encode(manifest)}}))),
             (&DEPLOYMENT, workload.as_str(), DEPLOYMENT.object(&workload, vms, json!({
-                "spec":{"replicas":config.server.deployment.replica_count,"selector":{"matchLabels":selector},"template":{"metadata":{"labels":selector},"spec":{
+                "spec":{"replicas":config.broker.deployment.replica_count,"selector":{"matchLabels":selector},"template":{"metadata":{"labels":selector},"spec":{
                     "automountServiceAccountToken":false,
                     "containers":[{"name":"broker","image":settings.image,"imagePullPolicy":"IfNotPresent",
                         "command":["mcp-broker"],"args":["--config","/etc/mcp-broker-instance/config.yaml","broker"],"envFrom":env_from,
@@ -211,7 +211,7 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
 
     async fn stop(&self, name: &str, config: &Config) -> Result<()> {
         let client = Client::try_default().await?;
-        let namespace = &config.server.deploy.namespace;
+        let namespace = &config.broker.deploy.namespace;
         let workload = workload_name(name);
         let service = service_name(&workload);
         let files = format!("{workload}-files");

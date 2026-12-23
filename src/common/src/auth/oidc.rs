@@ -78,10 +78,7 @@ impl Authenticator {
     pub fn new(config: OidcConfig, cache: Cache) -> Result<Arc<Self>> {
         if config.enabled {
             url(&config.discovery_url)?;
-            ensure!(
-                !config.audience.is_empty(),
-                "server.auth.oidc.audience is required"
-            );
+            ensure!(!config.audience.is_empty(), "OIDC audience is required");
         }
         Ok(Arc::new(Self {
             client: reqwest::Client::builder()

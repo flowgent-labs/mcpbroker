@@ -163,6 +163,14 @@ async fn run_step(
                 .await?;
             parse_response(body.as_bytes(), &spec.parse)
         }
+        StepKind::Proxy => {
+            let arguments = spec
+                .vars
+                .iter()
+                .map(|(name, reference)| Ok((name.clone(), scope.resolve(reference)?)))
+                .collect::<Result<Map<_, _>>>()?;
+            service.http.call_mcp(spec, arguments).await
+        }
         StepKind::Http => {
             let query = spec
                 .query
@@ -199,7 +207,7 @@ async fn run_step(
             Ok(json!({"body":parse_response(&reply.body, &spec.parse)?,"headers":reply.headers}))
         }
         StepKind::Foreach => foreach(service, spec, scope, caller).await,
-        StepKind::Command => service.command.call(spec, scope).await,
+        StepKind::Command => service.command.call(spec, scope, &caller.tool_name).await,
     }
 }
 

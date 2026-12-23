@@ -1,7 +1,10 @@
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result};
-use tokio::process::Command;
+use tokio::{
+    io::AsyncWriteExt,
+    process::{ChildStdin, Command},
+};
 
 use super::artifact::Capture;
 
@@ -23,6 +26,7 @@ impl Process {
         program: PathBuf,
         args: &[String],
         environment: BTreeMap<String, String>,
+        input: &[u8],
         artifact: &mut tokio::fs::File,
         output_settings: (usize, bool),
     ) -> Result<(i32, bool, Capture)> {
@@ -54,7 +58,11 @@ impl Process {
                 .any(|allowed| key.eq_ignore_ascii_case(allowed))
             }))
             .envs(environment)
-            .stdin(Stdio::null())
+            .stdin(if input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -66,12 +74,14 @@ impl Process {
         let mut group = ProcessGroup::attach(&child)?;
         let mut stdout = child.stdout.take().context("stdout unavailable")?;
         let mut stderr = child.stderr.take().context("stderr unavailable")?;
+        let stdin = child.stdin.take();
         let mut output = Capture::default();
         let deadline = tokio::time::Instant::now() + self.timeout;
         let result = tokio::time::timeout_at(deadline, async {
-            output
-                .drain(&mut stdout, &mut stderr, artifact, output_settings)
-                .await?;
+            tokio::try_join!(
+                write_stdin(stdin, input),
+                output.drain(&mut stdout, &mut stderr, artifact, output_settings),
+            )?;
             child.wait().await
         })
         .await;
@@ -91,6 +101,17 @@ impl Process {
         };
         group.kill();
         Ok((exit_code, failure, output))
+    }
+}
+
+async fn write_stdin(stdin: Option<ChildStdin>, input: &[u8]) -> std::io::Result<()> {
+    let Some(mut stdin) = stdin else {
+        return Ok(());
+    };
+    // Closing the pipe after the write provides EOF to commands reading a manifest.
+    match stdin.write_all(input).await {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
 

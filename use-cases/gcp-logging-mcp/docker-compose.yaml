@@ -28,9 +28,11 @@ services:
     command: ["-c", "/config.yaml", "broker"]
     environment:
       SONAR_OIDC_SECRET: fixture
+      MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
     volumes:
       - ./deploy/gcp-logging-mcp/config.yaml:/config.yaml:ro
       - ./deploy/gcp-logging-mcp/manifest.yaml:/fixtures/gcp-logging-mcp.yaml:ro
+      - relay-workspace:/workspace:ro
     depends_on: [mock-idp, mock-upstream, relay-proxy]
   mcp-broker-api:
     <<: *broker
@@ -40,13 +42,15 @@ services:
     depends_on: [mock-idp, mock-upstream]
   relay-proxy:
     <<: *broker
-    command: ["-c", "/config.yaml", "relay", "--proxy"]
+    command: ["-c", "/config.yaml", "relay", "--bridge"]
     volumes:
       - ./deploy/relay-proxy/config.yaml:/config.yaml:ro
       - relay-workspace:/workspace
   relay-server:
     <<: *fixtures
     command: ["-c", "/fixtures/config.yaml", "relay", "--server"]
+    environment:
+      PATH: /fixtures:/usr/local/bin:/usr/bin:/bin
     volumes:
       - ./deploy/relay-server:/fixtures:ro
       - relay-workspace:/sandboxes/gcp-logging-mcp

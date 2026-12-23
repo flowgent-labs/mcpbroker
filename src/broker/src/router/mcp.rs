@@ -9,7 +9,7 @@ use axum::{
 };
 use mcp_broker_common::{
     auth::oidc::Identity,
-    config::ServerConfig,
+    config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
         Manifest,
@@ -19,37 +19,46 @@ use mcp_broker_common::{
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use crate::handler::tools::ToolService;
+use crate::{artifact::Artifacts, handler::tools::ToolService};
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub(crate) struct McpState {
     tools: ToolService,
     permits: Semaphore,
-    server: ServerConfig,
+    http: HttpRoleConfig,
+    allowed_origins: Vec<String>,
+    write_timeout_seconds: u64,
 }
 
 impl McpState {
     pub(super) fn response_limit(&self) -> usize {
-        self.server.response.max_message_bytes
+        self.http.response_max_message_bytes
     }
 
-    pub(crate) fn new(manifest: Manifest, server: ServerConfig) -> Result<Arc<Self>> {
+    pub(crate) fn new(
+        manifest: Manifest,
+        http: HttpRoleConfig,
+        config: &BrokerConfig,
+        artifacts: Option<Arc<Artifacts>>,
+    ) -> Result<Arc<Self>> {
         ensure!(
-            server.performance.max_in_flight_requests > 0
-                && server.performance.max_in_flight_requests <= Semaphore::MAX_PERMITS,
-            "invalid server.performance.max_in_flight_requests"
+            http.max_in_flight_requests > 0
+                && http.max_in_flight_requests <= Semaphore::MAX_PERMITS,
+            "invalid server.broker.max_in_flight_requests"
         );
         Ok(Arc::new(Self {
-            tools: ToolService::new(manifest, &server)?,
-            permits: Semaphore::new(server.performance.max_in_flight_requests),
-            server,
+            tools: ToolService::new(manifest, &http, config, artifacts)?,
+            permits: Semaphore::new(http.max_in_flight_requests),
+            http,
+            allowed_origins: config.allowed_origins.clone(),
+            write_timeout_seconds: config.settings.write_timeout_seconds,
         }))
     }
 }
 
 pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request) -> Response {
-    if !origin_allowed(request.headers(), &service.server.allowed_origins) {
+    if !origin_allowed(request.headers(), &service.allowed_origins) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if request
@@ -77,8 +86,8 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
         .unwrap_or_default();
     let bytes = read_body(
         request.into_body(),
-        service.server.request.max_message_bytes,
-        service.server.request.timeout,
+        service.http.max_message_bytes,
+        service.http.timeout,
     )
     .await;
     let bytes = match bytes {
@@ -99,7 +108,7 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
         return StatusCode::ACCEPTED.into_response();
     };
     let call = dispatch(&service.tools, &request, identity);
-    let seconds = service.server.write_timeout_seconds;
+    let seconds = service.write_timeout_seconds;
     let outcome = if seconds > 0 {
         match tokio::time::timeout(Duration::from_secs(seconds), call).await {
             Ok(outcome) => outcome,
@@ -118,7 +127,7 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
 }
 
 pub(super) async fn get(State(service): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {
-    if origin_allowed(&headers, &service.server.allowed_origins) {
+    if origin_allowed(&headers, &service.allowed_origins) {
         StatusCode::METHOD_NOT_ALLOWED
     } else {
         StatusCode::FORBIDDEN

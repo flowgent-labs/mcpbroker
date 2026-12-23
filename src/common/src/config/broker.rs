@@ -1,11 +1,51 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
+
+use crate::model::DeploymentMode;
+
+use super::{ArtifactConfig, ControllerConfig, HttpRoleConfig};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrokerConfig {
     pub virtual_mcp_server: InstanceConfig,
+    pub settings: BrokerSettings,
+    pub auth: AuthConfig,
+    pub artifacts: Option<ArtifactConfig>,
+    pub allowed_origins: Vec<String>,
+    pub allowed_upstream_hosts: Vec<String>,
+    pub deploy: DeployConfig,
+    pub deployment: DeploymentConfig,
+    pub controller: ControllerConfig,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrokerSettings {
+    pub mode: ServerMode,
+    pub manifests_dir: PathBuf,
+    pub import_manifests_on_start: Option<bool>,
+    pub web_root: PathBuf,
+    pub public_mcp_url: Option<String>,
+    pub write_timeout_seconds: u64,
+    pub idle_timeout_seconds: u64,
+    pub authguard_remote: String,
+}
+
+impl Default for BrokerSettings {
+    fn default() -> Self {
+        Self {
+            mode: ServerMode::Local,
+            manifests_dir: "etc/manifests/mcpserver".into(),
+            import_manifests_on_start: None,
+            web_root: "web/dist".into(),
+            public_mcp_url: None,
+            write_timeout_seconds: 60,
+            idle_timeout_seconds: 120,
+            authguard_remote: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -13,4 +53,110 @@ pub struct BrokerConfig {
 pub struct InstanceConfig {
     pub name: String,
     pub manifest: PathBuf,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeploymentConfig {
+    pub replica_count: usize,
+}
+
+impl Default for DeploymentConfig {
+    fn default() -> Self {
+        Self { replica_count: 1 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerMode {
+    Local,
+    Online,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    pub oidc: OidcConfig,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OidcConfig {
+    pub enabled: bool,
+    pub discovery_url: String,
+    pub audience: String,
+    pub client_id: String,
+    pub scopes: String,
+    pub required_scope: String,
+    pub enable_client_token_claim_forward: bool,
+    pub additional_client_token_claim_forward: Vec<String>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Performance {
+    pub read_timeout_seconds: Option<u64>,
+    pub write_timeout_seconds: Option<u64>,
+    pub idle_timeout_seconds: Option<u64>,
+    pub max_concurrency: Option<usize>,
+}
+
+impl Performance {
+    pub fn apply(&self, http: &mut HttpRoleConfig, settings: &mut BrokerSettings) {
+        if let Some(value) = self.read_timeout_seconds {
+            http.timeout = Duration::from_secs(value);
+        }
+        if let Some(value) = self.write_timeout_seconds {
+            settings.write_timeout_seconds = value;
+        }
+        if let Some(value) = self.idle_timeout_seconds {
+            settings.idle_timeout_seconds = value;
+        }
+        if let Some(value) = self.max_concurrency {
+            http.max_in_flight_requests = value;
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeployConfig {
+    pub allowed_modes: Vec<DeploymentMode>,
+    pub state_dir: PathBuf,
+    pub startup_timeout_seconds: u64,
+    pub image: String,
+    pub container_port: u16,
+    pub docker_network: Option<String>,
+    pub docker_publish_ip: String,
+    pub docker_endpoint_host: String,
+    pub namespace: String,
+    pub gateway_name: String,
+    pub gateway_namespace: Option<String>,
+    pub gateway_section_name: Option<String>,
+    pub gateway_hostname: String,
+    pub gateway_scheme: String,
+    pub gateway_port: Option<u16>,
+}
+
+impl Default for DeployConfig {
+    fn default() -> Self {
+        Self {
+            allowed_modes: vec![DeploymentMode::Host],
+            state_dir: "data/workloads".into(),
+            startup_timeout_seconds: 30,
+            image: "mcp-broker:local".into(),
+            container_port: 8081,
+            docker_network: None,
+            docker_publish_ip: "127.0.0.1".into(),
+            docker_endpoint_host: "127.0.0.1".into(),
+            namespace: "default".into(),
+            gateway_name: "envoy".into(),
+            gateway_namespace: None,
+            gateway_section_name: None,
+            gateway_hostname: String::new(),
+            gateway_scheme: "https".into(),
+            gateway_port: None,
+        }
+    }
 }

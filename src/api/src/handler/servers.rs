@@ -67,11 +67,12 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
 
 pub(crate) async fn console_settings(State(app): State<ControlPlane>) -> Json<Value> {
     let server = &app.config.server;
+    let broker = &app.config.broker;
     Json(json!({
-        "mode":server.mode,"oidc":server.auth.oidc,"deploymentModes":server.deploy.allowed_modes,
-        "authguardRemote":server.authguard_remote,"performance":{
-            "read_timeout_seconds":server.request.timeout.as_secs(),"write_timeout_seconds":server.write_timeout_seconds,
-            "idle_timeout_seconds":server.idle_timeout_seconds,"max_concurrency":server.performance.max_in_flight_requests
+        "mode":broker.settings.mode,"oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
+        "authguardRemote":broker.settings.authguard_remote,"performance":{
+            "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":broker.settings.write_timeout_seconds,
+            "idle_timeout_seconds":broker.settings.idle_timeout_seconds,"max_concurrency":server.broker.max_in_flight_requests
         }
     }))
 }
@@ -150,8 +151,8 @@ async fn read(app: &ControlPlane, request: Request) -> ApiResult<axum::body::Byt
     let config = &app.config.server;
     read_body(
         request.into_body(),
-        config.request.max_message_bytes,
-        config.request.timeout,
+        config.api.max_message_bytes,
+        config.api.timeout,
     )
     .await
     .map_err(|status| ApiError(status, "unreadable request body".into()))

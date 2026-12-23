@@ -4,5 +4,6 @@
   {"id":"relay-named-mcp","probe":"relay.forwarding"},
   {"id":"command-allowlist-write-denied","probe":"command.allowlist.denied"},
   {"id":"pipeline-lifecycle-diagnostics","probe":"pipeline.lifecycle"},
+  {"id":"pipeline-flink-manifest-stdin","probe":"pipeline.dynamic_lifecycle"},
   {"id":"gitops-resource-lifecycle","probe":"gitops.lifecycle","deployer":"kubernetes"}
 ]

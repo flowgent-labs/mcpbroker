@@ -23,7 +23,7 @@ pub struct DockerBrokerDeployer;
 impl BrokerDeployer for DockerBrokerDeployer {
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let docker = connect()?;
-        let settings = &config.server.deploy;
+        let settings = &config.broker.deploy;
         let name = workload_name(&manifest.metadata.name);
         let port = format!("{}/tcp", settings.container_port);
         match docker.inspect_container(&name, None).await {
@@ -179,7 +179,7 @@ fn connect() -> Result<Docker> {
 }
 
 async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> Result<String> {
-    let settings = &config.server.deploy;
+    let settings = &config.broker.deploy;
     let authority = if settings.docker_publish_ip.is_empty() {
         ensure!(
             settings.docker_network.is_some(),

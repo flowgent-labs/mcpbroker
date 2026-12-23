@@ -1,6 +1,7 @@
 """Run matching MCP requests against MCPFather and the Rust broker, then mix relay peers."""
 
 import argparse
+import base64
 import contextlib
 import json
 import os
@@ -150,7 +151,7 @@ def mcp_compare():
     home, manifest = fixture(upstream.server_port)
     go_port, rust_port = port(), port()
     rust_cfg = WORK / "broker.yaml"
-    rust_cfg.write_text(yaml.safe_dump({"server":{"broker":{"api_http_bind":f"127.0.0.1:{rust_port}"}},"broker":{"virtual_mcp_server":{"name":"sonarqube-mcp","manifest":str(manifest)}}}))
+    rust_cfg.write_text(yaml.safe_dump({"server":{"broker":{"bind":f"127.0.0.1:{rust_port}"}},"broker":{"virtual_mcp_server":{"name":"sonarqube-mcp","manifest":str(manifest)}}}))
     with service([WORK/"mcp-go", "--transport", "http", "--port", str(go_port), "-v", "0"], go_port, {**os.environ,"HOME":str(home)}, WORK/"reference"), service([BROKER,"-c",rust_cfg,"broker"],rust_port):
         calls = [
             request("tools/call", {"name":"GetIssuesSearch","arguments":{"project":"qa"}}),
@@ -177,7 +178,7 @@ def container_proxy(image, config, project, address, rust):
     name = f"mcpbroker-replay-{uuid4().hex[:10]}"
     executable = "/usr/local/bin/mcp-broker" if rust else "/relay-go-proxy"
     extra = [] if rust else ["--volume", f"{WORK / 'relay-go-proxy'}:{executable}:ro"]
-    arguments = ["-c", "/relay-config.yaml", "relay", "--proxy"] if rust else ["-config", "/relay-config.yaml"]
+    arguments = ["-c", "/relay-config.yaml", "relay", "--bridge"] if rust else ["-config", "/relay-config.yaml"]
     command = [
         "docker", "run", "--rm", "--pull=never", "--name", name,
         "--user", f"{os.getuid()}:{os.getgid()}",
@@ -220,27 +221,50 @@ def relay_compare(image):
                 "mbox_host_path": str(queue),
                 "poll_interval": "30ms",
             }
-            config = {
-                "proxy": {"listen": "0.0.0.0:8080", "timeout": "12s"},
-                "server": {"command": {"permissions": {"allow": ["Bash(/bin/echo fixture)"]}}},
+            relayer = {
+                "transport": {"type": "file", "file": mailbox},
+                "backends": {"command-exec": {
+                    "kind": "command",
+                    "permissions": {"allow": ["Bash(/bin/echo fixture)", "Bash(/bin/cat)"]},
+                }},
             }
-            relay_config.write_text(json.dumps({"queue": mailbox, **config}))
-            server = ([BROKER, "-c", relay_config, "relay", "--server"] if server_rust
-                      else [WORK / "relay-go-server", "-config", relay_config])
+            config = {"relayer": relayer, "bridge": {"listen": "0.0.0.0:8080", "timeout": "12s"}}
+            relay_config.write_text(json.dumps(config))
+            if server_rust:
+                # The Rust host requires a separate, explicit stdin opt-in.
+                relayer["backends"]["command-exec"]["stdin"] = {"/bin/cat": {"kind": "raw"}}
+                rust_server = directory / "relay-rust.json"
+                rust_server.write_text(json.dumps(config))
+                server = [BROKER, "-c", rust_server, "relay", "--server"]
+            else:
+                server = [WORK / "relay-go-server", "-config", relay_config]
             with service(server, cwd=project), container_proxy(image, relay_config, project, address, proxy_rust):
+                def run_command(executable, params, rpc_id):
+                    call = {"name": f"command-exec__{executable}", "arguments": params}
+                    return rpc(address, request("tools/call", call, rpc_id), endpoint="/")
+
                 params = {"shell": "bash", "command": "/bin/echo", "args": ["fixture"]}
-                reply = rpc(address, request("vtools/cmd/exec", params, 4.25), endpoint="/")
+                reply = run_command("echo", params, 4.25)
                 assert reply["id"] == 4.25 and reply["jsonrpc"] == "2.0", reply
                 assert "error" not in reply, reply
-                result = reply["result"]
+                result = reply["result"]["structuredContent"]
                 outcomes.append((result["stdout"].strip(), result["stderr"], result["exit_code"],
                                  result["artifact"]["line_count"], result["artifact"]["size_bytes"]))
                 artifact = Path(result["artifact"]["host_path"])
                 assert artifact.read_text() == "fixture\n", artifact
                 params["output"] = {"mode": "file", "stream": "stdout", "path": "sample.bin"}
-                binary = rpc(address, request("vtools/cmd/exec", params, "file"), endpoint="/")["result"]
+                binary = run_command("echo", params, "file")["result"]["structuredContent"]
                 assert binary["artifact"]["stream"] == "stdout"
                 assert Path(binary["artifact"]["host_path"]).read_bytes() == b"fixture\n"
+                payload = b"fixture stdin\n"
+                stdin = {
+                    "shell": "bash", "command": "/bin/cat", "args": [],
+                    "stdin_base64": base64.b64encode(payload).decode("ascii"),
+                    "output": {"mode": "file", "stream": "stdout"},
+                }
+                artifact = run_command("cat", stdin, "stdin")["result"]["structuredContent"]["artifact"]
+                assert artifact["stream"] == "stdout"
+                assert Path(artifact["host_path"]).read_bytes() == payload
                 for filename in ("app.log", "app.out"):
                     with (queue / filename).open("rb") as stream:
                         assert stream.readline().startswith(b'"mcp-relay-aes-cbc-hs512-v2:')

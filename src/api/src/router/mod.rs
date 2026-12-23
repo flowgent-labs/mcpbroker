@@ -25,7 +25,7 @@ pub(super) fn routes(
     auth: Arc<Authenticator>,
     metrics: Arc<Metrics>,
 ) -> Router {
-    let index = state.config.server.web_root.join("index.html");
+    let index = state.config.broker.settings.web_root.join("index.html");
     let router = Router::new()
         .route("/servers", get(list).post(create))
         .route("/servers/{name}", get(details).delete(delete))
@@ -59,7 +59,7 @@ pub(super) fn routes(
         .fold(public, |router, path| {
             router.route_service(path, ServeFile::new(index.clone()))
         })
-        .fallback_service(ServeDir::new(&state.config.server.web_root))
+        .fallback_service(ServeDir::new(&state.config.broker.settings.web_root))
     } else {
         public
     }
@@ -71,7 +71,7 @@ async fn management_limits(
     next: Next,
 ) -> Response {
     let cfg = &app.config.server;
-    if !origin_allowed(request.headers(), &cfg.allowed_origins) {
+    if !origin_allowed(request.headers(), &app.config.broker.allowed_origins) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(_permit) = app.requests.try_acquire() else {
@@ -81,7 +81,7 @@ async fn management_limits(
         )
             .into_response();
     };
-    let timeout = cfg.write_timeout_seconds;
+    let timeout = app.config.broker.settings.write_timeout_seconds;
     let response = if timeout == 0 {
         next.run(request).await
     } else {
@@ -94,5 +94,5 @@ async fn management_limits(
                 .into_response(),
         }
     };
-    limit_http(response, cfg.response.max_message_bytes).await
+    limit_http(response, cfg.api.response_max_message_bytes).await
 }

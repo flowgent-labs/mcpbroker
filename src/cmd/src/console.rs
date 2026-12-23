@@ -5,22 +5,22 @@ use std::{
 
 use anyhow::{Context, Result};
 use mcp_broker_common::{
-    config::ServerConfig,
+    config::Config,
     model::{url, validate_name},
 };
 use serde_json::Value;
 
-pub async fn run(config: &ServerConfig, endpoint: Option<String>) -> Result<()> {
-    let scheme = if config.tls.enabled() {
+pub async fn run(config: &Config, endpoint: Option<String>) -> Result<()> {
+    let scheme = if config.server.tls.enabled() {
         "https"
     } else {
         "http"
     };
     let endpoint =
-        url(&endpoint.unwrap_or_else(|| format!("{scheme}://{}", config.api.api_http_bind)))?;
+        url(&endpoint.unwrap_or_else(|| format!("{scheme}://{}", config.server.api.bind)))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(
-            config.write_timeout_seconds.max(60),
+            config.broker.settings.write_timeout_seconds.max(60),
         ))
         .build()?;
     let token = std::env::var("MCP_BROKER_TOKEN").ok();

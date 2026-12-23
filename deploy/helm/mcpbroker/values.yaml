@@ -41,8 +41,9 @@ mcpbroker:
   example:
     enabled: false
   config:
-    server:
-      mode: online
+    broker:
+      settings:
+        mode: online
       auth:
         oidc:
           enabled: false

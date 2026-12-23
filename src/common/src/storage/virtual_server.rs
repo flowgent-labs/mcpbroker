@@ -26,7 +26,7 @@ pub struct VirtualServerRecord {
 
 impl VirtualServerRecord {
     pub fn manifest(&self) -> Result<Manifest> {
-        Ok(serde_json::from_str(&self.manifest)?)
+        Manifest::from_resource(serde_json::from_str(&self.manifest)?)
     }
 }
 

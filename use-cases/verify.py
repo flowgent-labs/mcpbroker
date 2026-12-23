@@ -66,8 +66,11 @@ def call(url, name, arguments=None):
         return text
 
 
-def command(url, name, args, *, output=None):
-    return rpc(url, "vtools/cmd/exec", {"shell": "bash", "command": name, "args": args, "output": output})
+def command(url, name, args, *, output=None, stdin_base64=None):
+    arguments = {"shell": "bash", "command": name, "args": args, "output": output}
+    if stdin_base64 is not None:
+        arguments["stdin_base64"] = stdin_base64
+    return rpc(url, "tools/call", {"name": f"command-exec__{name}", "arguments": arguments})
 
 
 def protocol(context):
@@ -90,7 +93,12 @@ def management_oidc(context):
 
 def forwarding(context):
     wait(context.relay.rstrip("/") + "/healthz")
-    response = rpc(context.relay, "tools/call", {"name": "unknown", "_meta": {"upstream": context.root.name}})
+    namespace = context.root.name
+    response = rpc(context.relay, "tools/list")
+    assert any(tool["name"].startswith(f"{namespace}__") for tool in response["result"]["tools"]), response
+    response = rpc(context.relay, "tools/call", {"name": f"{namespace}__unknown"})
     assert response["error"]["code"] == -32602, response
-    response = rpc(context.relay, "tools/call", {"name": "unknown", "_meta": {"upstream": "not-configured"}})
-    assert response["error"]["message"] == "unknown upstream", response
+    response = rpc(context.relay, "tools/call", {"name": "unknown"})
+    assert response["error"]["message"] == "expected a namespaced tool name", response
+    response = rpc(context.relay, "tools/call", {"name": "not-configured__unknown"})
+    assert response["error"]["message"] == "unknown backend namespace", response

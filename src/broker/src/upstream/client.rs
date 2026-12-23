@@ -4,9 +4,15 @@ use anyhow::{ensure, Context, Result};
 use mcp_broker_common::{
     auth::oidc::Identity,
     cache::Cached,
-    config::ServerConfig,
-    model::{url, HttpMiddleware, PoolPolicy, RetryPolicy, Upstream},
-    route::response::collect_http,
+    config::{BrokerConfig, HttpRoleConfig},
+    model::{
+        relay_tool_name, rpc::JsonRpcRequest, url, BackendKind, ManifestSpec, PoolPolicy,
+        RetryPolicy, StepSpec, Upstream, RELAY_NAMESPACE_SEPARATOR,
+    },
+    route::{
+        mcp::{read_reply, successful, StreamableHttp},
+        response::collect_http,
+    },
     utils::json::string,
 };
 use reqwest::{header, Method, Url};
@@ -14,7 +20,6 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use super::{
-    auth::read_secret,
     body::attach_body,
     pool::Pool,
     retry::{randomized, retry_after, should_retry},
@@ -26,6 +31,7 @@ pub struct HttpClient {
     retry: BTreeMap<String, RetryPolicy>,
     max_bytes: usize,
     forward: Vec<String>,
+    connect: BTreeMap<String, reqwest::Client>,
 }
 
 pub(super) struct Backend {
@@ -33,6 +39,7 @@ pub(super) struct Backend {
     endpoint: Url,
     pub(super) token: Mutex<Option<Cached<String>>>,
     policies: BTreeMap<String, Pool>,
+    tunnel: Option<reqwest::Client>,
 }
 
 pub struct Reply {
@@ -54,21 +61,36 @@ pub struct HttpRequest {
 }
 
 impl HttpClient {
-    pub fn new(
-        upstreams: &BTreeMap<String, Upstream>,
-        middleware: &HttpMiddleware,
-        config: &ServerConfig,
-    ) -> Result<Self> {
+    pub fn new(spec: &ManifestSpec, http: &HttpRoleConfig, config: &BrokerConfig) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(
-                (config.idle_timeout_seconds > 0)
-                    .then(|| Duration::from_secs(config.idle_timeout_seconds)),
+                (config.settings.idle_timeout_seconds > 0)
+                    .then(|| Duration::from_secs(config.settings.idle_timeout_seconds)),
             )
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let upstreams = upstreams
+        let mut connect = BTreeMap::new();
+        for (name, backend) in &spec.backends {
+            if backend.kind == BackendKind::Relay
+                && backend.relay_protocol.as_deref() == Some("connect")
+            {
+                let configured = reqwest::Proxy::https(&backend.endpoint)?;
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .https_only(true)
+                    .tls_built_in_native_certs(true)
+                    .proxy(configured)
+                    .connect_timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?;
+                connect.insert(name.clone(), client);
+            }
+        }
+        let middleware = &spec.middleware;
+        let upstreams = spec
+            .effective_upstreams()?
             .iter()
             .map(|(name, upstream)| {
                 Ok((
@@ -77,6 +99,14 @@ impl HttpClient {
                         endpoint: url(&upstream.endpoint)?,
                         config: upstream.clone(),
                         token: Mutex::new(None),
+                        tunnel: spec
+                            .backends
+                            .get(name)
+                            .and_then(|upstream| upstream.relay.as_ref())
+                            .map(|relay| {
+                                connect.get(relay).cloned().context("unknown CONNECT relay")
+                            })
+                            .transpose()?,
                         policies: middleware
                             .http_client_pool
                             .iter()
@@ -85,7 +115,7 @@ impl HttpClient {
                                 "default".into(),
                                 Pool::new(&PoolPolicy {
                                     idle_conn_timeout: Duration::from_secs(
-                                        config.idle_timeout_seconds,
+                                        config.settings.idle_timeout_seconds,
                                     ),
                                     ..PoolPolicy::default()
                                 })?,
@@ -110,8 +140,9 @@ impl HttpClient {
             client,
             upstreams,
             retry: middleware.retry.clone(),
-            max_bytes: config.response.max_message_bytes,
+            max_bytes: http.response_max_message_bytes,
             forward,
+            connect,
         })
     }
 
@@ -175,6 +206,59 @@ impl HttpClient {
         anyhow::bail!("HTTP retry budget exhausted")
     }
 
+    pub(crate) async fn call_mcp(
+        &self,
+        spec: &StepSpec,
+        arguments: Map<String, Value>,
+    ) -> Result<Value> {
+        let (timeout, max_reply) = spec.proxy_limits()?;
+        let tunnel = self.connect.get(&spec.relay);
+        let rpc_relay = !spec.relay.is_empty() && tunnel.is_none();
+        let (name, tool) = if rpc_relay {
+            (
+                &spec.relay,
+                relay_tool_name(&spec.via, &spec.upstream, &spec.tool),
+            )
+        } else {
+            (&spec.upstream, spec.tool.clone())
+        };
+        let backend = self.upstreams.get(name).context("unknown MCP upstream")?;
+        let client = tunnel.or(backend.tunnel.as_ref()).unwrap_or(&self.client);
+        let mut headers = header::HeaderMap::new();
+        let mut session = None;
+        let wire = |headers| StreamableHttp {
+            client,
+            endpoint: &backend.endpoint,
+            max_bytes: max_reply.min(self.max_bytes),
+            timeout: Some(timeout),
+            headers,
+        };
+        let outcome = tokio::time::timeout(timeout, async {
+            headers = backend.credentials(client).await?;
+            let transport = wire(headers.clone());
+            session = Some(transport.initialize("mcp-broker").await?);
+            let id = json!(uuid::Uuid::new_v4());
+            let request = JsonRpcRequest::tool_call(id.clone(), tool, Value::Object(arguments));
+            let response = transport.post(&request, session.as_ref()).await?;
+            let result = successful(
+                read_reply(response, Some(&id), transport.max_bytes)
+                    .await?
+                    .context("missing upstream MCP tool response")?,
+            )?;
+            ensure!(
+                result.get("content").is_some_and(Value::is_array),
+                "upstream returned an invalid tool result"
+            );
+            ensure!(result["isError"] != true, "upstream reported a tool error");
+            Ok(json!({"content":result["content"],"structuredContent":result["structuredContent"]}))
+        })
+        .await;
+        if let Some(session) = &session {
+            wire(headers).close(session).await;
+        }
+        outcome.context("MCP upstream tool timed out")?
+    }
+
     async fn attempt(
         &self,
         backend: &Backend,
@@ -196,7 +280,8 @@ impl HttpClient {
             request.path
         ));
         let method = Method::from_bytes(request.method.as_bytes())?;
-        let mut builder = pool.client.request(method, endpoint).query(&request.query);
+        let client = backend.tunnel.as_ref().unwrap_or(&pool.client);
+        let mut builder = client.request(method, endpoint).query(&request.query);
         for (name, value) in &request.headers {
             let name = header::HeaderName::from_bytes(name.as_bytes())?;
             ensure!(
@@ -222,17 +307,8 @@ impl HttpClient {
                 );
             }
         }
-        if let Some(token) = backend.access_token(&self.client).await? {
-            builder = builder.bearer_auth(token);
-        }
-        if let Some(cookie) = read_secret(
-            backend.config.auth.static_auth.cookie_token_env.as_deref(),
-            backend.config.auth.static_auth.cookie_token_file.as_deref(),
-        )
-        .await?
-        {
-            builder = builder.header(header::COOKIE, cookie);
-        }
+        let credential_client = backend.tunnel.as_ref().unwrap_or(&self.client);
+        builder = builder.headers(backend.credentials(credential_client).await?);
         let send = attach_body(
             builder,
             request.body.clone(),

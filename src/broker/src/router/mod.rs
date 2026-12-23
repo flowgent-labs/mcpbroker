@@ -16,11 +16,14 @@ use mcp_broker_common::{
     route::response::limit_http,
 };
 
+use crate::artifact::Artifacts;
+
 pub(super) fn routes(
     state: Arc<McpState>,
     auth: Arc<Authenticator>,
     metrics: Arc<Metrics>,
     resource: String,
+    artifacts: Option<Arc<Artifacts>>,
 ) -> Router {
     let metadata = {
         let auth = auth.clone();
@@ -30,7 +33,7 @@ pub(super) fn routes(
         }
     };
     let max_bytes = state.response_limit();
-    Router::new()
+    let mut router = Router::new()
         .route("/mcp", get(mcp::get).post(mcp::post))
         .with_state(state)
         .route_layer(middleware::from_fn_with_state(auth, oidc::authenticate))
@@ -44,7 +47,13 @@ pub(super) fn routes(
             get(metadata.clone()),
         )
         .route("/.well-known/oauth-protected-resource/mcp", get(metadata))
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(|| async { "ok" }));
+    if let Some(artifacts) = artifacts {
+        router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
+            artifacts.clone().serve(request, next)
+        }));
+    }
+    router
         .layer(middleware::from_fn_with_state(metrics, metrics::record))
         .layer(Extension(ProtectedResource(resource)))
 }

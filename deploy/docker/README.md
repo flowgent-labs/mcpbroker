@@ -7,7 +7,7 @@ docker build -f deploy/docker/Dockerfile -t mcp-broker:local .
 docker compose -f deploy/docker/docker-compose.yaml up -d
 ```
 
-Open the console at `http://127.0.0.1:8081/` and connect the MCP client to `http://127.0.0.1:8082/mcp`. The broker reads the bundled [HTTPBin manifest](../../etc/manifests/mcpserver/httpbin-mcp.yaml). The API volume stores SQLite at `/opt/mcp-broker/.sqlite/mcp-broker.db`. Host workloads created by the API run inside the API container and publish container-local loopback endpoints. Use the [Helm chart](../helm/mcpbroker/README.md) for dynamically provisioned endpoints that clients can reach across workloads.
+Open the console at `http://127.0.0.1:8081/` and connect the MCP client to `http://127.0.0.1:8082/mcp`. The broker reads the bundled [HTTPBin manifest](../../etc/manifests/mcpserver/httpbin-mcp-example.yaml). The API volume stores SQLite at `/opt/mcp-broker/.sqlite/mcp-broker.db`. Host workloads created by the API run inside the API container and publish container-local loopback endpoints. Use the [Helm chart](../helm/mcpbroker/README.md) for dynamically provisioned endpoints that clients can reach across workloads.
 
 The stack uses shared [runtime configuration](config/mcpbroker.yaml). Copy the relevant commented settings from [.env.example](.env.example) into a local `.env` for deployment variables, and use [mcpbroker-api.env.example](mcpbroker-api.env.example) or [mcpbroker-broker.env.example](mcpbroker-broker.env.example) for role-specific settings.
 

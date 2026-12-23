@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     body::to_bytes,
     extract::{Request, State},
@@ -8,21 +8,37 @@ use axum::{
     Json, Router,
 };
 use mcp_broker_common::{
-    config::RelayConfig,
+    config::{RelayConfig, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
     route::server::serve,
 };
 
-use crate::transport::{self, QueueError, Transport};
+use crate::transport::{self, direct::DirectProxy, QueueError, Transport};
 
 pub async fn run(config: &RelayConfig) -> Result<()> {
+    if config.transport.kind == TransportKind::Connect {
+        let peer = config
+            .transport
+            .connect
+            .server_endpoint
+            .as_deref()
+            .context("CONNECT bridge requires relayer.transport.connect.server_endpoint")?;
+        let proxy = DirectProxy::new(peer, config.transport.connect.timeout)?;
+        let router = Router::new()
+            .route("/healthz", get(|| async { "ok" }))
+            .fallback(move |request: Request| {
+                let proxy = proxy.clone();
+                async move { proxy.handle(request).await }
+            });
+        return serve(router, config.bridge.listen).await;
+    }
     let proxy = transport::provider(config)?.proxy().await?;
     let router = Router::new()
         .route("/", post(proxy_request))
         .route("/mcp", post(proxy_request))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(proxy);
-    serve(router, config.proxy.listen).await
+    serve(router, config.bridge.listen).await
 }
 
 async fn proxy_request(State(transport): State<Transport>, request: Request) -> Response {

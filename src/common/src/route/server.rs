@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use crate::{config::ServerConfig, utils::shutdown::shutdown};
+use crate::{config::HttpRoleConfig, utils::shutdown::shutdown};
 
 use super::client_address::ClientAddressResolver;
 
@@ -33,20 +33,21 @@ pub async fn serve(app: Router, listen: SocketAddr) -> Result<()> {
 pub async fn serve_http(
     listener: TcpListener,
     app: Router,
-    config: &ServerConfig,
+    config: &HttpRoleConfig,
+    idle_timeout_seconds: u64,
     tls: Option<TlsAcceptor>,
 ) -> Result<()> {
     let stop = shutdown();
     tokio::pin!(stop);
     let (stopping, state) = watch::channel(false);
     let tracker = tokio_util::task::TaskTracker::new();
-    let clients = ClientAddressResolver::new(&config.request);
-    let idle = Duration::from_secs(config.idle_timeout_seconds);
+    let clients = ClientAddressResolver::new(&config.trusted_proxies);
+    let idle = Duration::from_secs(idle_timeout_seconds);
     let drain = config.shutdown_timeout;
-    let handshake_timeout = if config.request.timeout.is_zero() {
+    let handshake_timeout = if config.timeout.is_zero() {
         Duration::from_secs(30)
     } else {
-        config.request.timeout
+        config.timeout
     };
     loop {
         let (stream, peer) = tokio::select! {

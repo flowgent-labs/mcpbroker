@@ -116,6 +116,7 @@ pub(super) struct Capture {
     lines: u64,
     last: Option<u8>,
     pub(super) truncated: bool,
+    pub(super) inline_truncated: bool,
 }
 
 impl Capture {
@@ -141,9 +142,9 @@ impl Capture {
                     (&buffers.1[..size], &mut self.stderr, !stdout_only)
                 }
             };
-            destination.extend_from_slice(
-                &data[..data.len().min(INLINE.saturating_sub(destination.len()))],
-            );
+            let kept = data.len().min(INLINE.saturating_sub(destination.len()));
+            destination.extend_from_slice(&data[..kept]);
+            self.inline_truncated |= kept < data.len();
             if !store {
                 continue;
             }

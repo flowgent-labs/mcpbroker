@@ -59,3 +59,27 @@ pub(super) fn enabled() -> bool {
 fn default_upstream() -> String {
     "default".into()
 }
+
+pub fn input_validator(
+    schema: &serde_json::Value,
+    local_only: bool,
+) -> anyhow::Result<jsonschema::Validator> {
+    let mut options = jsonschema::options();
+    if local_only {
+        options.with_retriever(LocalSchema);
+    }
+    options
+        .build(schema)
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+struct LocalSchema;
+
+impl jsonschema::Retrieve for LocalSchema {
+    fn retrieve(
+        &self,
+        _: &jsonschema::Uri<&str>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err("external proxy input schema references are unsupported".into())
+    }
+}

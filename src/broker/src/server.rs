@@ -13,15 +13,16 @@ use mcp_broker_common::{
 };
 use tokio::net::TcpListener;
 
-use crate::router;
+use crate::{artifact::Artifacts, router};
 
 pub async fn run(config: Config) -> Result<()> {
-    let identity = &config.broker.virtual_mcp_server;
+    let mut broker = config.broker;
+    let identity = &broker.virtual_mcp_server;
     validate_name(&identity.name).context("broker.virtual_mcp_server.name")?;
     let (manifest, database) = if identity.manifest.as_os_str().is_empty() {
         let store = VirtualServerStore::connect(&config.storage, &config.secret).await?;
-        if config.server.mode == ServerMode::Local {
-            import_manifests(&store, &config.server.manifests_dir).await?;
+        if broker.settings.mode == ServerMode::Local {
+            import_manifests(&store, &broker.settings.manifests_dir).await?;
         }
         let manifest = store
             .get(&identity.name)
@@ -39,27 +40,45 @@ pub async fn run(config: Config) -> Result<()> {
     manifest.validate()?;
     let mut server = config.server;
     if let Some(auth) = &manifest.spec.auth {
-        server.auth = auth.clone();
+        broker.auth = auth.clone();
     }
-    manifest.spec.performance.apply(&mut server);
+    manifest
+        .spec
+        .performance
+        .apply(&mut server.broker, &mut broker.settings);
     let transport = tls::acceptor(&server.tls, &config.secret)?;
     let cache = Cache::connect(&config.cache, &config.secret).await?;
-    let auth = Authenticator::new(server.auth.oidc.clone(), cache)?;
-    let state = router::McpState::new(manifest, server.clone())?;
+    let auth = Authenticator::new(broker.auth.oidc.clone(), cache)?;
     let metrics = Arc::new(Metrics::default());
     let _management = metrics::start(&config.mgmt, metrics.clone(), database).await?;
-    let listener = TcpListener::bind(server.broker.api_http_bind).await?;
+    let listener = TcpListener::bind(server.broker.bind).await?;
     let listen = listener.local_addr()?;
     let scheme = if transport.is_some() { "https" } else { "http" };
-    let resource = server
+    let resource = broker
+        .settings
         .public_mcp_url
         .clone()
         .unwrap_or_else(|| format!("{scheme}://{listen}/mcp"));
-    url(&resource)?;
-    let router = router::routes(state, auth, metrics, resource);
+    let public = url(&resource)?;
+    let artifacts = broker
+        .artifacts
+        .as_ref()
+        .map(|settings| {
+            Artifacts::new(settings, &config.secret, &identity.name, public).map(Arc::new)
+        })
+        .transpose()?;
+    let state = router::McpState::new(manifest, server.broker.clone(), &broker, artifacts.clone())?;
+    let router = router::routes(state, auth, metrics, resource, artifacts);
     if let Some(path) = std::env::var_os("MCP_BROKER_READY_FILE") {
         write_atomic(Path::new(&path), listen.to_string().as_bytes())?;
     }
     tracing::info!(%listen, name = identity.name, "virtual MCP server listening");
-    serve_http(listener, router, &server, transport).await
+    serve_http(
+        listener,
+        router,
+        &server.broker,
+        broker.settings.idle_timeout_seconds,
+        transport,
+    )
+    .await
 }

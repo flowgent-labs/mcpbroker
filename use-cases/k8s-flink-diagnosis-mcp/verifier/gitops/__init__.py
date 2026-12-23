@@ -100,13 +100,13 @@ def lifecycle(context):
         api = "http://" + listen
         config = state / "config.yaml"
         config.write_text(json.dumps({
-            "server": {
-                "mode": "online",
-                "api": {"api_http_bind": listen},
+            "server": {"api": {"bind": listen}},
+            "broker": {
+                "settings": {"mode": "online"},
                 "controller": {"namespace": namespace, "api_url": api, "reconcile_interval_seconds": 2},
                 "deploy": {"allowed_modes": ["host"], "state_dir": str(state / "workloads")},
             },
-            "storage": {"provider": "SQLite", "sqlite": {"url": "sqlite://" + str(state / "broker.db")}},
+            "storage": {"provider": "SQLite", "sqlite": {"url": "sqlite://" + str(state / ".sqlite" / "broker.db")}},
         }))
         kubectl("create", "namespace", namespace)
         try:

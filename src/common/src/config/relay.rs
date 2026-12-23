@@ -1,31 +1,117 @@
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, time::Duration};
 
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::model::{url, validate_namespace, RELAY_NAMESPACE_SEPARATOR};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayConfig {
+    pub namespace_separator: String,
     pub transport: TransportConfig,
-    pub proxy: ProxyConfig,
-    pub server: RelayServerConfig,
+    pub backends: BTreeMap<String, RelayBackend>,
+    pub bridge: BridgeConfig,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportKind {
+    #[default]
+    File,
+    Connect,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransportConfig {
+    #[serde(rename = "type")]
+    pub kind: TransportKind,
+    pub file: FileQueueConfig,
+    pub connect: ConnectConfig,
+}
+
+impl RelayConfig {
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.namespace_separator.is_empty()
+                || self.namespace_separator == RELAY_NAMESPACE_SEPARATOR,
+            "relayer.namespace_separator must be __"
+        );
+        ensure!(
+            !self.bridge.timeout.is_zero()
+                && self
+                    .bridge
+                    .poll_interval
+                    .is_none_or(|interval| !interval.is_zero())
+                && !self.transport.file.poll_interval.is_zero(),
+            "relay timeouts and poll intervals must be positive"
+        );
+        let connect = &self.transport.connect;
+        ensure!(
+            !connect.timeout.is_zero(),
+            "relay CONNECT timeout must be positive"
+        );
+        if let Some(endpoint) = &connect.server_endpoint {
+            url(endpoint).context("relayer.transport.connect.server_endpoint")?;
+        }
+        for (name, backend) in &self.backends {
+            validate_namespace(name, RELAY_NAMESPACE_SEPARATOR)?;
+            match backend {
+                RelayBackend::Upstream(backend) => {
+                    url(&backend.url).with_context(|| format!("relayer.backends.{name}.url"))?;
+                }
+                RelayBackend::Relay(peer) => {
+                    url(&peer.endpoint)
+                        .with_context(|| format!("relayer.backends.{name}.endpoint"))?;
+                    ensure!(
+                        peer.timeout.is_none_or(|timeout| !timeout.is_zero()),
+                        "relayer.backends.{name}.timeout must be positive"
+                    );
+                }
+                RelayBackend::Command(backend) => {
+                    ensure!(
+                        !backend.timeout.is_zero() && backend.file_max_bytes > 0,
+                        "relayer.backends.{name} timeout and file_max_bytes must be positive"
+                    );
+                    if let Some(endpoint) = &backend.endpoint {
+                        ensure!(backend.permissions.is_none() && backend.allow_executables.is_none()
+                            && backend.allowlist.is_empty() && backend.rules.is_empty()
+                            && backend.stdin.is_empty() && backend.allowed_flags.is_empty(),
+                            "relayer.backends.{name} delegates execution and cannot specify a local policy");
+                        if let Some(peer) = self.backends.get(endpoint) {
+                            ensure!(
+                                matches!(peer, RelayBackend::Relay(_)),
+                                "relayer.backends.{name}.endpoint must reference a relay backend"
+                            );
+                        } else {
+                            url(endpoint)
+                                .with_context(|| format!("relayer.backends.{name}.endpoint"))?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct TransportConfig {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub file_queue: FileQueueConfig,
-    #[serde(flatten)]
-    pub options: BTreeMap<String, serde_yaml::Value>,
+pub struct ConnectConfig {
+    pub listen: SocketAddr,
+    #[serde(with = "humantime_serde")]
+    pub timeout: Duration,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_endpoint: Option<String>,
 }
 
-impl Default for TransportConfig {
+impl Default for ConnectConfig {
     fn default() -> Self {
         Self {
-            kind: "file_queue".into(),
-            file_queue: FileQueueConfig::default(),
-            options: BTreeMap::new(),
+            listen: ([127, 0, 0, 1], 8081).into(),
+            timeout: Duration::from_secs(60),
+            server_endpoint: None,
         }
     }
 }
@@ -36,8 +122,6 @@ pub struct FileQueueConfig {
     pub encrypt_key: String,
     #[serde(with = "humantime_serde")]
     pub poll_interval: Duration,
-    pub outbox_dir_on_vm: PathBuf,
-    pub inbox_root_on_host: PathBuf,
     pub mbox_vm_path: Option<PathBuf>,
     pub mbox_host_path: Option<PathBuf>,
 }
@@ -47,8 +131,6 @@ impl Default for FileQueueConfig {
         Self {
             encrypt_key: String::new(),
             poll_interval: Duration::from_millis(500),
-            outbox_dir_on_vm: ".cache".into(),
-            inbox_root_on_host: ".".into(),
             mbox_vm_path: None,
             mbox_host_path: None,
         }
@@ -57,7 +139,7 @@ impl Default for FileQueueConfig {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ProxyConfig {
+pub struct BridgeConfig {
     pub listen: SocketAddr,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
@@ -65,7 +147,7 @@ pub struct ProxyConfig {
     pub poll_interval: Option<Duration>,
 }
 
-impl Default for ProxyConfig {
+impl Default for BridgeConfig {
     fn default() -> Self {
         Self {
             listen: ([127, 0, 0, 1], 8080).into(),
@@ -75,42 +157,62 @@ impl Default for ProxyConfig {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RelayServerConfig {
-    pub upstream: RelayUpstreamConfig,
-    pub command: CommandConfig,
-}
-
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default)]
-pub struct RelayUpstreamConfig {
-    #[serde(with = "humantime_serde")]
-    pub timeout: Duration,
-    pub strip_meta: bool,
-    #[serde(flatten)]
-    pub targets: BTreeMap<String, RelayUpstream>,
-}
-
-impl Default for RelayUpstreamConfig {
-    fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(30),
-            strip_meta: true,
-            targets: BTreeMap::new(),
-        }
-    }
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelayBackend {
+    Upstream(UpstreamBackend),
+    Relay(RelayPeer),
+    Command(CommandConfig),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct RelayUpstream {
+pub struct UpstreamBackend {
     pub url: String,
     #[serde(default = "authorization")]
     pub auth_header: String,
     pub auth_env: Option<String>,
-    pub auth_value: Option<String>,
     pub strip_meta: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayPeer {
+    pub endpoint: String,
+    #[serde(default, with = "humantime_serde")]
+    pub timeout: Option<Duration>,
+}
+
+pub struct RelayUpstream {
+    pub url: String,
+    pub auth_header: String,
+    pub auth_env: Option<String>,
+    pub strip_meta: Option<bool>,
+    pub timeout: Option<Duration>,
+}
+
+impl From<&UpstreamBackend> for RelayUpstream {
+    fn from(settings: &UpstreamBackend) -> Self {
+        Self {
+            url: settings.url.clone(),
+            auth_header: settings.auth_header.clone(),
+            auth_env: settings.auth_env.clone(),
+            strip_meta: settings.strip_meta,
+            timeout: None,
+        }
+    }
+}
+
+impl From<&RelayPeer> for RelayUpstream {
+    fn from(settings: &RelayPeer) -> Self {
+        Self {
+            url: settings.endpoint.clone(),
+            auth_header: authorization(),
+            auth_env: None,
+            strip_meta: None,
+            timeout: settings.timeout,
+        }
+    }
 }
 
 fn authorization() -> String {
@@ -120,26 +222,40 @@ fn authorization() -> String {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
     pub file_max_bytes: usize,
     pub allowlist: BTreeMap<String, Vec<String>>,
+    pub allow_executables: Option<Vec<String>>,
     pub rules: BTreeMap<String, CommandRule>,
     pub permissions: Option<CommandPermissions>,
     pub allowed_flags: BTreeMap<String, Vec<String>>,
+    pub stdin: BTreeMap<String, CommandStdinPolicy>,
 }
 
 impl Default for CommandConfig {
     fn default() -> Self {
         Self {
+            endpoint: None,
             timeout: Duration::from_secs(30),
             file_max_bytes: 128 * 1024 * 1024,
             allowlist: BTreeMap::new(),
+            allow_executables: None,
             rules: BTreeMap::new(),
             permissions: None,
             allowed_flags: BTreeMap::new(),
+            stdin: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CommandStdinPolicy {
+    Raw,
+    FlinkDeployment { namespace: String },
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -149,6 +265,20 @@ pub struct CommandPermissions {
     pub ask: Vec<String>,
     pub deny: Option<Vec<String>>,
     pub prefix_envs: Option<Vec<String>>,
+}
+
+impl CommandPermissions {
+    pub fn for_executables(names: &[String]) -> Self {
+        Self {
+            allow: names
+                .iter()
+                .flat_map(|name| {
+                    ["Bash", "PowerShell", "WinDOS"].map(|shell| format!("{shell}({name} *)"))
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -169,52 +299,4 @@ pub struct CommandRule {
 
 fn bash() -> String {
     "bash".into()
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct StandaloneRelay {
-    queue: FileQueueConfig,
-    proxy: ProxyConfig,
-    server: RelayServerConfig,
-    logging: super::LoggingConfig,
-}
-
-pub(super) fn standalone(value: &serde_yaml::Value) -> anyhow::Result<Option<super::Config>> {
-    let source_server = value
-        .get("server")
-        .is_some_and(|server| server.get("command").is_some() || server.get("upstream").is_some());
-    if value.get("relay").is_some()
-        || value.get("queue").is_none() && value.get("proxy").is_none() && !source_server
-    {
-        return Ok(None);
-    }
-    let StandaloneRelay {
-        mut queue,
-        proxy,
-        server,
-        logging,
-    } = serde_yaml::from_value(value.clone())?;
-    queue
-        .mbox_vm_path
-        .get_or_insert_with(|| "/workspace/.cache".into());
-    queue.mbox_host_path.get_or_insert_with(|| {
-        if cfg!(windows) {
-            PathBuf::from(r"C:\workspace\my-projects\.cache")
-        } else {
-            PathBuf::from("/workspace/.cache")
-        }
-    });
-    Ok(Some(super::Config {
-        relay: RelayConfig {
-            transport: TransportConfig {
-                file_queue: queue,
-                ..Default::default()
-            },
-            proxy,
-            server,
-        },
-        logging,
-        ..Default::default()
-    }))
 }

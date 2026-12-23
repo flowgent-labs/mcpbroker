@@ -146,16 +146,29 @@
             "$ref": "#/$defs/virtualTool"
           }
         },
-        "commandRelayEndpoint": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "uri"
-            },
-            {
-              "type": "null"
+        "namespaceSeparator": {
+          "enum": ["_", "__"]
+        },
+        "backends": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"enum": ["upstream", "relay", "command"]},
+              "endpoint": {"type": "string"},
+              "url": {"type": "string"},
+              "relay_protocol": {"const": "connect"},
+              "relay": {"type": "string"},
+              "auth": {"type": "object"},
+              "auth_header": {"type": "string"},
+              "auth_env": {"type": "string"},
+              "timeout": {"type": "string"},
+              "file_max_bytes": {"type": "integer", "minimum": 1},
+              "allow_executables": {"type": "array", "items": {"type": "string"}},
+              "prefix_envs": {"type": "array", "items": {"type": "string"}}
             }
-          ]
+          }
         },
         "middleware": {
           "type": "object",
@@ -459,6 +472,7 @@
         "enabled": {
           "type": "boolean"
         },
+        "namespace": {"type": "string"},
         "pipeline": {
           "type": "array",
           "items": {
@@ -489,7 +503,8 @@
             "foreach",
             "emit",
             "return",
-            "command"
+            "command",
+            "proxy"
           ]
         },
         "require": {
@@ -545,9 +560,6 @@
             "as": {
               "type": "string"
             },
-            "mode": {
-              "type": "string"
-            },
             "shell": {
               "type": "string"
             },
@@ -600,7 +612,42 @@
                 "30s"
               ]
             },
-            "output": {}
+            "relay": {"type": "string"},
+            "transport": {"type": "string"},
+            "via": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+            "backend": {
+              "type": "string",
+              "description": "Named command backend from spec.backends."
+            },
+            "target": {
+              "type": "string",
+              "deprecated": true,
+              "description": "Legacy alias for backend."
+            },
+            "maxResponseBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum upstream MCP response bytes for a proxy step."
+            },
+            "stdinBase64": {
+              "type": "string",
+              "maxLength": 87384,
+              "description": "Single-line standard Base64 or a scalar template resolving to it. Decoded command stdin is limited to 64 KiB."
+            },
+            "output_mode": {"enum": ["inline", "file"]},
+            "output": {
+              "if": {
+                "type": "object",
+                "required": ["stream"]
+              },
+              "then": {
+                "required": ["mode"],
+                "properties": {
+                  "mode": {"const": "file"},
+                  "stream": {"const": "stdout"}
+                }
+              }
+            }
           }
         }
       }

@@ -17,17 +17,22 @@ fs2.workspace = true
 futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
 mcp-broker-common.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true
+rustls-native-certs = "0.8"
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 

@@ -7,11 +7,66 @@ use serde::Deserialize;
 use super::client::Backend;
 
 impl Backend {
+    pub(super) async fn credentials(
+        &self,
+        client: &reqwest::Client,
+    ) -> Result<reqwest::header::HeaderMap> {
+        use reqwest::header::{self, HeaderName, HeaderValue};
+        let mut headers = header::HeaderMap::new();
+        let auth = &self.config.auth;
+        if let Some(token) = self.access_token(client).await? {
+            let name = auth
+                .header
+                .as_deref()
+                .unwrap_or("authorization")
+                .parse::<HeaderName>()?;
+            anyhow::ensure!(
+                !matches!(
+                    name.as_str(),
+                    "host"
+                        | "content-type"
+                        | "accept"
+                        | "connection"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "proxy-authorization"
+                        | "mcp-session-id"
+                        | "mcp-protocol-version"
+                ),
+                "backend credential header conflicts with the transport"
+            );
+            let value = if name == header::AUTHORIZATION && !token.starts_with("Bearer ") {
+                format!("Bearer {token}")
+            } else {
+                token
+            };
+            let mut value = HeaderValue::from_str(&value)?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        if let Some(cookie) = read_secret(
+            auth.static_auth.cookie_token_env.as_deref(),
+            auth.static_auth.cookie_token_file.as_deref(),
+        )
+        .await?
+        {
+            let mut value = HeaderValue::from_str(&cookie)?;
+            value.set_sensitive(true);
+            headers.insert(header::COOKIE, value);
+        }
+        Ok(headers)
+    }
+
     pub(super) async fn access_token(&self, client: &reqwest::Client) -> Result<Option<String>> {
         let cfg = &self.config.auth.oidc;
         if !cfg.enabled {
             return read_secret(
-                self.config.auth.static_auth.web_token_env.as_deref(),
+                self.config.auth.env.as_deref().or(self
+                    .config
+                    .auth
+                    .static_auth
+                    .web_token_env
+                    .as_deref()),
                 self.config.auth.static_auth.web_token_file.as_deref(),
             )
             .await;

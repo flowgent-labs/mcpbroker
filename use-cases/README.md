@@ -40,3 +40,9 @@ python3 use-cases/compare_sources.py --mcpfather ~/mcpfather --mcp-relay ~/mcp-r
 ```
 
 The replay submits identical native and pipeline calls to the generated Go server and the Rust broker. It also compares command results across Go and Rust proxy/server combinations over encrypted queue records. Session IDs and artifact paths are generated independently. The harness compares the application values and artifact bytes.
+
+The local topology verifier runs the current Rust binary against loopback fixtures. It checks tool discovery and command execution through named Relay hops, both direct and relayed commands, and verified TLS through a two-proxy CONNECT chain.
+
+```sh
+python3 use-cases/verify_relay_topology.py
+```

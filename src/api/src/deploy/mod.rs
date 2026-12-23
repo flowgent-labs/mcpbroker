@@ -12,7 +12,7 @@ use anyhow::{ensure, Result};
 use async_trait::async_trait;
 
 use mcp_broker_common::{
-    config::{BrokerConfig, Config, InstanceConfig, MgmtConfig},
+    config::{Config, InstanceConfig, MgmtConfig},
     model::{DeploymentMode, Manifest},
 };
 
@@ -56,16 +56,21 @@ fn render(
     public_url: Option<&str>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut server = defaults.server.clone();
-    server.broker.api_http_bind = if host {
+    server.broker.bind = if host {
         ([127, 0, 0, 1], port).into()
     } else {
         ([0, 0, 0, 0], port).into()
     };
     // Managed workloads receive HTTP from the runtime or gateway that terminates TLS.
     server.tls = Default::default();
+    let mut broker = defaults.broker.clone();
     if let Some(public_url) = public_url {
-        server.public_mcp_url = Some(public_url.into());
+        broker.settings.public_mcp_url = Some(public_url.into());
     }
+    broker.virtual_mcp_server = InstanceConfig {
+        name: manifest.metadata.name.clone(),
+        manifest: path.to_owned(),
+    };
     let config = Config {
         server,
         mgmt: if manifest.spec.deployment == DeploymentMode::K8sEnvoy {
@@ -79,12 +84,7 @@ fn render(
         logging: defaults.logging.clone(),
         cache: defaults.cache.clone(),
         secret: defaults.secret.clone(),
-        broker: BrokerConfig {
-            virtual_mcp_server: InstanceConfig {
-                name: manifest.metadata.name.clone(),
-                manifest: path.to_owned(),
-            },
-        },
+        broker,
         ..Config::default()
     };
     Ok((
@@ -94,7 +94,7 @@ fn render(
 }
 
 fn timeout(config: &Config) -> Duration {
-    Duration::from_secs(config.server.deploy.startup_timeout_seconds.max(1))
+    Duration::from_secs(config.broker.deploy.startup_timeout_seconds.max(1))
 }
 
 async fn ready(base: &str, wait: Duration) -> Result<()> {
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn host_workload_inherits_otel_without_binding_the_control_plane_management_port() {
         let manifest = Manifest::parse(include_str!(
-            "../../../../etc/manifests/mcpserver/httpbin-mcp.yaml"
+            "../../../../etc/manifests/mcpserver/httpbin-mcp-example.yaml"
         ))
         .unwrap();
         let mut config = Config::default();

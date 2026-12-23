@@ -2,8 +2,8 @@ use anyhow::{ensure, Context, Result};
 use mcp_broker_common::{
     config::{AuthConfig, Config, Performance, ServerMode},
     model::{
-        url, validate_name, DeploymentMode, Manifest, ManifestSpec, Metadata, Upstream,
-        UpstreamAuth, API_VERSION, DESCRIPTION_ANNOTATION, KIND,
+        url, validate_name, BackendKind, DeploymentMode, Manifest, ManifestSpec, Metadata,
+        Upstream, UpstreamAuth, API_VERSION, DESCRIPTION_ANNOTATION, KIND,
     },
 };
 use serde::Deserialize;
@@ -83,12 +83,12 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
 }
 
 pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
-    let cfg = &config.server;
+    let cfg = &config.broker;
     ensure!(
         cfg.deploy.allowed_modes.contains(&manifest.spec.deployment),
         "deployment mode is disabled on this control plane"
     );
-    if cfg.mode == ServerMode::Online || !cfg.allowed_upstream_hosts.is_empty() {
+    if cfg.settings.mode == ServerMode::Online || !cfg.allowed_upstream_hosts.is_empty() {
         let check = |endpoint: &str| -> Result<()> {
             let endpoint = url(endpoint)?;
             ensure!(
@@ -101,7 +101,21 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             );
             Ok(())
         };
-        for upstream in manifest.spec.upstream.values() {
+        let mut upstreams: Vec<_> = manifest.spec.effective_upstreams()?.into_values().collect();
+        for (name, backend) in &manifest.spec.backends {
+            if backend.kind != BackendKind::Command {
+                continue;
+            }
+            if backend.endpoint.is_empty() {
+                ensure!(
+                    cfg.settings.mode == ServerMode::Local,
+                    "local command backends require local mode"
+                );
+            } else {
+                upstreams.push(manifest.spec.resolve_command_backend(name)?);
+            }
+        }
+        for upstream in &upstreams {
             check(&upstream.endpoint)?;
             let auth = &upstream.auth;
             if auth.oidc.enabled {
@@ -116,6 +130,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             }
             for env in [
                 &auth.oidc.client_secret_env,
+                &auth.env,
                 &auth.static_auth.web_token_env,
                 &auth.static_auth.cookie_token_env,
             ]
@@ -127,9 +142,6 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
                     "credential environment variable {env} is not approved"
                 );
             }
-        }
-        if let Some(endpoint) = &manifest.spec.command_relay_endpoint {
-            check(endpoint)?;
         }
         if let Some(auth) = &manifest.spec.auth {
             if auth.oidc.enabled {

@@ -7,3 +7,5 @@ python3 use-cases/runner.py --case gcp-logging-mcp
 ```
 
 The mock `gcloud` handles only the supplied fixture operations. The verifier reads artifacts through the VM-side volume. The workload-filter and artifact pipeline follows MCPFather's GCP example. [Scenarios](verifier/scenarios.json)
+
+The same fixture also exercises the fixed BigQuery and Cloud SQL PostgreSQL queries, bounded GCS text previews and signed, byte-exact binary downloads. The mock `gcloud` verifies the query arguments without contacting GCP. The broker reads artifact files from the read-only relay volume. [GCP manifest](deploy/gcp-logging-mcp/manifest.yaml)

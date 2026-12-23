@@ -236,6 +236,8 @@ spec:
                       nullable: true
                     enabled:
                       type: boolean
+                    namespace:
+                      type: string
                     pipeline:
                       type: array
                       items:
@@ -259,6 +261,7 @@ spec:
                             - emit
                             - return
                             - command
+                            - proxy
                           require:
                             type: object
                             properties:
@@ -290,12 +293,31 @@ spec:
                                 type: string
                               as:
                                 type: string
-                              mode:
-                                type: string
                               shell:
                                 type: string
                               command:
                                 type: string
+                              relay:
+                                type: string
+                              transport:
+                                type: string
+                              backend:
+                                type: string
+                                description: Named command backend from spec.backends.
+                              target:
+                                type: string
+                                description: Deprecated alias for backend.
+                              via:
+                                type: array
+                                maxItems: 4
+                                items:
+                                  type: string
+                              maxResponseBytes:
+                                type: integer
+                                minimum: 1
+                              stdinBase64:
+                                type: string
+                                maxLength: 87384
                               pool:
                                 type: string
                               retry:
@@ -336,11 +358,19 @@ spec:
                                   x-kubernetes-preserve-unknown-fields: true
                               timeout:
                                 type: string
+                              output_mode:
+                                type: string
+                                enum: [inline, file]
                               output:
                                 x-kubernetes-preserve-unknown-fields: true
-              commandRelayEndpoint:
+              namespaceSeparator:
                 type: string
-                nullable: true
+                enum: ['_', '__']
+              backends:
+                type: object
+                additionalProperties:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
               middleware:
                 type: object
                 properties:

@@ -1,0 +1,46 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: clickhouse-proxy
+  annotations:
+    mcpbroker.io/description: Read recent ETL job runs through an approved ClickHouse MCP server.
+spec:
+  backends:
+    mcp-relay-proxy:
+      kind: relay
+      endpoint: http://127.0.0.1:8080/
+      # relay_protocol: connect  # Requires a direct relay and an approved HTTPS origin.
+    clickhouse-mcp:
+      kind: upstream
+      endpoint: https://clickhouse-mcp.internal.example.com/mcp
+  virtualTools:
+    - name: clickhouse_etl_job_runs_recent
+      description: Read recent ETL job runs from the configured ClickHouse table.
+      annotations: {readOnlyHint: true}
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+      pipeline:
+        - id: sql
+          kind: jq
+          spec:
+            vars: {limit: $input.limit}
+            expr: >-
+              "SELECT job_name, status, started_at FROM etl_dev.job_runs
+              ORDER BY started_at DESC LIMIT \($limit)"
+        - id: rows
+          kind: proxy
+          spec:
+            relay: mcp-relay-proxy
+            upstream: clickhouse-mcp
+            tool: run_query
+            vars: {query: $sql}
+            timeout: 20s
+            maxResponseBytes: 1048576
+        - id: done
+          kind: return
+          spec:
+            from: $rows
+            expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'

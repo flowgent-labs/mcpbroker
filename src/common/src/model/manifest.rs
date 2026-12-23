@@ -10,6 +10,9 @@ use serde_json::Value;
 use crate::config::{AuthConfig, Performance};
 
 use super::{
+    backend::{
+        namespace_separator, validate_namespace, Backend, BackendKind, RELAY_NAMESPACE_SEPARATOR,
+    },
     egress::HttpMiddleware,
     pipeline::{validate_pipeline, VirtualTool},
     tool::NativeTool,
@@ -60,10 +63,52 @@ pub struct ManifestSpec {
     pub auth: Option<AuthConfig>,
     pub performance: Performance,
     pub upstream: BTreeMap<String, Upstream>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backends: BTreeMap<String, Backend>,
+    #[serde(
+        alias = "namespace_separator",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub namespace_separator: String,
     pub native_tools: Vec<NativeTool>,
     pub virtual_tools: Vec<VirtualTool>,
-    pub command_relay_endpoint: Option<String>,
     pub middleware: HttpMiddleware,
+}
+
+impl ManifestSpec {
+    pub fn effective_upstreams(&self) -> Result<BTreeMap<String, Upstream>> {
+        let mut result = self.upstream.clone();
+        for (name, backend) in &self.backends {
+            if backend.kind != BackendKind::Command {
+                result.insert(name.clone(), backend.upstream()?);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn resolve_command_backend(&self, name: &str) -> Result<Upstream> {
+        let backend = self.backends.get(name).context("unknown command backend")?;
+        ensure!(
+            backend.kind == BackendKind::Command,
+            "spec.backend must name a command backend"
+        );
+        if let Some(relay) = self.backends.get(&backend.endpoint) {
+            ensure!(
+                relay.kind == BackendKind::Relay,
+                "command backend endpoint must name a relay backend"
+            );
+            if backend.auth_env.is_none()
+                && backend.auth.env.is_none()
+                && backend.auth.static_auth.web_token_env.is_none()
+            {
+                return relay.upstream();
+            }
+            let mut target = backend.clone();
+            target.endpoint = relay.endpoint.clone();
+            return target.upstream();
+        }
+        backend.upstream()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -121,6 +166,11 @@ impl Manifest {
     pub fn from_resource(mut data: Value) -> Result<Self> {
         if let Some(resource) = data.as_object_mut() {
             resource.remove("status");
+            if let Some(spec) = resource.get_mut("spec").and_then(Value::as_object_mut) {
+                if spec.get("commandRelayEndpoint").is_some_and(Value::is_null) {
+                    spec.remove("commandRelayEndpoint");
+                }
+            }
             if let Some(metadata) = resource.get_mut("metadata").and_then(Value::as_object_mut) {
                 for key in [
                     "creationTimestamp",
@@ -164,7 +214,62 @@ impl Manifest {
             self.spec.performance.max_concurrency != Some(0),
             "max_concurrency must be positive"
         );
-        for upstream in self.spec.upstream.values() {
+        let effective = self.spec.effective_upstreams()?;
+        let separator = namespace_separator(&self.spec.namespace_separator)?;
+        for (name, backend) in &self.spec.backends {
+            validate_namespace(name, RELAY_NAMESPACE_SEPARATOR)?;
+            ensure!(
+                backend
+                    .relay_protocol
+                    .as_deref()
+                    .is_none_or(|protocol| protocol == "connect")
+                    && (backend.relay_protocol.is_none() || backend.kind == BackendKind::Relay),
+                "relay_protocol must be connect on a relay backend"
+            );
+            if let Some(timeout) = &backend.timeout {
+                ensure!(
+                    !humantime::parse_duration(timeout)?.is_zero(),
+                    "backend timeout must be positive"
+                );
+            }
+            ensure!(
+                backend.file_max_bytes != Some(0),
+                "backend file_max_bytes must be positive"
+            );
+            if backend.kind == BackendKind::Command {
+                if backend.endpoint.is_empty() {
+                    ensure!(
+                        backend.allow_executables.is_some(),
+                        "local command requires allow_executables"
+                    );
+                } else {
+                    ensure!(
+                        backend.allow_executables.is_none()
+                            && backend.prefix_envs.is_none()
+                            && backend.file_max_bytes.is_none(),
+                        "delegated command cannot configure local execution policy"
+                    );
+                    self.spec.resolve_command_backend(name)?;
+                }
+            }
+            if let Some(relay) = &backend.relay {
+                ensure!(
+                    backend.kind == BackendKind::Upstream
+                        && self
+                            .spec
+                            .backends
+                            .get(relay)
+                            .is_some_and(|peer| peer.kind == BackendKind::Relay
+                                && peer.relay_protocol.as_deref() == Some("connect")),
+                    "backend relay must refer to a CONNECT relay backend"
+                );
+                ensure!(
+                    url(&backend.endpoint)?.scheme() == "https",
+                    "CONNECT requires an HTTPS upstream endpoint"
+                );
+            }
+        }
+        for upstream in effective.values() {
             url(&upstream.endpoint)?;
             if upstream.auth.oidc.enabled {
                 url(&upstream.auth.oidc.discovery_url)?;
@@ -174,16 +279,18 @@ impl Manifest {
                 );
             }
         }
-        if let Some(endpoint) = &self.spec.command_relay_endpoint {
-            url(endpoint)?;
-        }
         let mut names = BTreeSet::new();
-        for tool in self
+        for (tool, local_only, namespace) in self
             .spec
             .native_tools
             .iter()
-            .map(|item| &item.tool)
-            .chain(self.spec.virtual_tools.iter().map(|item| &item.tool))
+            .map(|item| (&item.tool, false, None))
+            .chain(
+                self.spec
+                    .virtual_tools
+                    .iter()
+                    .map(|item| (&item.tool, item.contains_proxy(), item.namespace.as_deref())),
+            )
         {
             ensure!(
                 !tool.name.is_empty()
@@ -195,9 +302,15 @@ impl Manifest {
                 "invalid tool name {}",
                 tool.name
             );
+            let exposed = if let Some(namespace) = namespace {
+                validate_namespace(namespace, separator)?;
+                format!("{namespace}{separator}{}", tool.name)
+            } else {
+                tool.name.clone()
+            };
             ensure!(
-                names.insert(tool.name.to_ascii_lowercase()),
-                "duplicate tool {}",
+                names.insert(exposed),
+                "duplicate published tool name {}",
                 tool.name
             );
             ensure!(
@@ -205,12 +318,12 @@ impl Manifest {
                 "tool {} input schema must be an object schema",
                 tool.name
             );
-            jsonschema::validator_for(&tool.input_schema)
-                .map_err(|e| anyhow::anyhow!("tool {}: {e}", tool.name))?;
+            super::input_validator(&tool.input_schema, local_only)
+                .with_context(|| format!("tool {}", tool.name))?;
         }
         for native in &self.spec.native_tools {
             ensure!(
-                self.spec.upstream.contains_key(&native.upstream),
+                effective.contains_key(&native.upstream),
                 "tool {} has an unknown upstream",
                 native.tool.name
             );
@@ -222,6 +335,12 @@ impl Manifest {
             );
         }
         for virtual_tool in self.spec.virtual_tools.iter().filter(|tool| tool.enabled) {
+            if virtual_tool.contains_proxy() {
+                ensure!(
+                    virtual_tool.tool.input_schema["type"] == "object",
+                    "proxy input_schema must declare type: object"
+                );
+            }
             validate_pipeline(&self.spec, &virtual_tool.pipeline, false, 0)
                 .with_context(|| format!("tool {}", virtual_tool.tool.name))?;
         }

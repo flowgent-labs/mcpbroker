@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use mcp_broker_common::{
     auth::oidc::Identity,
-    config::ServerConfig,
+    config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, RpcError},
         Manifest, Tool, VirtualTool,
@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
+    artifact::Artifacts,
     input::InputSchemas,
     native::NativeTools,
     pipeline::{Caller, CommandClient, Executor},
@@ -31,23 +32,45 @@ pub(crate) struct ToolService {
 }
 
 impl ToolService {
-    pub(crate) fn new(manifest: Manifest, config: &ServerConfig) -> Result<Self> {
-        let spec = manifest.spec;
+    pub(crate) fn new(
+        manifest: Manifest,
+        http: &HttpRoleConfig,
+        config: &BrokerConfig,
+        artifacts: Option<Arc<Artifacts>>,
+    ) -> Result<Self> {
+        let mut spec = manifest.spec;
+        for tool in &mut spec.virtual_tools {
+            if tool.enabled && tool.contains_proxy() {
+                ensure!(
+                    tool.tool.input_schema["type"] == "object",
+                    "proxy input_schema must declare type: object"
+                );
+                tool.tool.input_schema["additionalProperties"] = json!(false);
+            }
+        }
+        let http_client = HttpClient::new(&spec, http, config)?;
+        let command = CommandClient::new(&spec, http, config, artifacts)?;
+        let separator = mcp_broker_common::model::namespace_separator(&spec.namespace_separator)?;
+        for tool in &mut spec.virtual_tools {
+            if let Some(namespace) = &tool.namespace {
+                mcp_broker_common::model::validate_namespace(namespace, separator)?;
+                tool.tool.name = format!("{namespace}{separator}{}", tool.tool.name);
+            }
+        }
         let native = NativeTools::new(spec.native_tools)?;
-        let virtual_schemas = InputSchemas::new(spec.virtual_tools.iter().map(|tool| &tool.tool))?;
+        let virtual_schemas = InputSchemas::new(
+            spec.virtual_tools
+                .iter()
+                .map(|tool| (&tool.tool, tool.contains_proxy())),
+        )?;
         Ok(Self {
             name: manifest.metadata.name,
             native,
             virtual_tools: spec.virtual_tools,
             virtual_schemas,
-            http: HttpClient::new(&spec.upstream, &spec.middleware, config)?,
-            command: CommandClient::new(
-                spec.command_relay_endpoint.as_deref(),
-                config.response.max_message_bytes,
-            )?,
-            jq_workers: Arc::new(Semaphore::new(
-                config.performance.max_in_flight_requests.min(16),
-            )),
+            http: http_client,
+            command,
+            jq_workers: Arc::new(Semaphore::new(http.max_in_flight_requests.min(16))),
         })
     }
 
@@ -93,6 +116,7 @@ impl ToolService {
             );
             let caller = Caller {
                 identity,
+                tool_name: tool.tool.name.clone(),
                 request_id: request.id.as_ref().map(string).unwrap_or_default(),
             };
             Executor::new(&self.native, &self.http, &self.command, &self.jq_workers)

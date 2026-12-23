@@ -211,7 +211,7 @@ mod tests {
             let executable = prepare(mode, target(mode, &executable), &mut args, &mut env).unwrap();
             let mut file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
             let (exit, timed_out, result) = process
-                .execute(executable, &args, env, &mut file, (4096, false))
+                .execute(executable, &args, env, &[], &mut file, (4096, false))
                 .await
                 .unwrap();
             let stdout = String::from_utf8_lossy(&result.stdout);

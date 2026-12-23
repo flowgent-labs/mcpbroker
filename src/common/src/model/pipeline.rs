@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 use super::{
     manifest::ManifestSpec,
@@ -17,6 +18,8 @@ pub struct VirtualTool {
     #[serde(default = "enabled")]
     pub enabled: bool,
     pub pipeline: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -32,6 +35,7 @@ pub struct Step {
 #[serde(rename_all = "snake_case")]
 pub enum StepKind {
     Call,
+    Proxy,
     Http,
     Jq,
     Foreach,
@@ -51,6 +55,12 @@ pub struct StepSpec {
     pub args: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub upstream: String,
+    #[serde(alias = "transport", skip_serializing_if = "String::is_empty")]
+    pub relay: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
+    #[serde(alias = "target", skip_serializing_if = "String::is_empty")]
+    pub backend: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub method: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -79,22 +89,80 @@ pub struct StepSpec {
     pub on_missing: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pipeline: Vec<Step>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub mode: String,
+    #[serde(rename = "mode", skip_serializing)]
+    _legacy_mode: Option<LegacyCommandMode>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub shell: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub command: String,
+    #[serde(alias = "stdin_base64", skip_serializing_if = "String::is_empty")]
+    pub stdin_base64: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
+    #[serde(alias = "max_response_bytes", skip_serializing_if = "Option::is_none")]
+    pub max_response_bytes: Option<usize>,
+    #[serde(
+        rename = "output_mode",
+        alias = "outputMode",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub output_mode: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub output: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pool: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub retry: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyCommandMode {
+    #[serde(rename = "")]
+    Default,
+    Direct,
+    Jsonrpc2,
+}
+
+impl StepSpec {
+    pub fn proxy_limits(&self) -> Result<(Duration, usize)> {
+        ensure!(
+            !self.upstream.is_empty()
+                && self
+                    .upstream
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
+            "proxy upstream must be a fixed upstream name"
+        );
+        ensure!(
+            (1..=128).contains(&self.tool.len())
+                && self
+                    .tool
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+            "proxy tool must be a fixed MCP tool name"
+        );
+        let timeout = humantime::parse_duration(self.timeout.as_deref().unwrap_or("30s"))?;
+        let bytes = self.max_response_bytes.unwrap_or(1024 * 1024);
+        ensure!(
+            !timeout.is_zero() && bytes > 0,
+            "proxy timeout and max response bytes must be positive"
+        );
+        Ok((timeout, bytes))
+    }
+}
+
+impl VirtualTool {
+    pub fn contains_proxy(&self) -> bool {
+        fn contains(steps: &[Step]) -> bool {
+            steps
+                .iter()
+                .any(|step| step.kind == StepKind::Proxy || contains(&step.spec.pipeline))
+        }
+        contains(&self.pipeline)
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -144,9 +212,49 @@ pub(super) fn validate_pipeline(
                 "unknown native tool {}",
                 step.spec.tool
             ),
+            StepKind::Proxy => {
+                step.spec.proxy_limits()?;
+                let separator = super::RELAY_NAMESPACE_SEPARATOR;
+                super::validate_namespace(&step.spec.upstream, separator)?;
+                validate_hops(&step.spec.relay, &step.spec.via, separator)?;
+                if step.spec.relay.is_empty() {
+                    ensure!(
+                        step.spec.via.is_empty(),
+                        "relay hops require a relay backend"
+                    );
+                    ensure!(
+                        manifest
+                            .effective_upstreams()?
+                            .contains_key(&step.spec.upstream),
+                        "unknown MCP upstream"
+                    );
+                } else {
+                    let relay = manifest
+                        .backends
+                        .get(&step.spec.relay)
+                        .context("unknown relay backend")?;
+                    ensure!(
+                        relay.kind == super::BackendKind::Relay,
+                        "proxy relay must be a relay backend"
+                    );
+                    if relay.relay_protocol.as_deref() == Some("connect") {
+                        let upstreams = manifest.effective_upstreams()?;
+                        let target = upstreams
+                            .get(&step.spec.upstream)
+                            .context("unknown CONNECT upstream")?;
+                        ensure!(
+                            step.spec.via.is_empty()
+                                && super::url(&target.endpoint)?.scheme() == "https",
+                            "CONNECT requires an HTTPS upstream and configured proxy topology"
+                        );
+                    }
+                }
+            }
             StepKind::Http => {
                 ensure!(
-                    manifest.upstream.contains_key(&step.spec.upstream),
+                    manifest
+                        .effective_upstreams()?
+                        .contains_key(&step.spec.upstream),
                     "unknown HTTP upstream {}",
                     step.spec.upstream
                 );
@@ -182,14 +290,49 @@ pub(super) fn validate_pipeline(
             StepKind::Foreach => validate_pipeline(manifest, &step.spec.pipeline, true, depth + 1)?,
             StepKind::Command => {
                 ensure!(
-                    manifest.command_relay_endpoint.is_some(),
-                    "command_relay_endpoint is required"
+                    step.spec.output_mode.is_empty()
+                        || (step.spec.output.is_null() && matches!(step.spec.output_mode.as_str(), "inline" | "file")),
+                    "command output_mode requires inline or file and cannot be combined with output"
                 );
                 ensure!(
-                    !step.spec.command.is_empty()
-                        && matches!(step.spec.mode.as_str(), "" | "jsonrpc2"),
-                    "command requires an approved name and JSON-RPC relay mode"
+                    !step.spec.backend.is_empty(),
+                    "command requires spec.backend"
                 );
+                let backend = manifest
+                    .backends
+                    .get(&step.spec.backend)
+                    .context("unknown command backend")?;
+                ensure!(
+                    backend.kind == super::BackendKind::Command,
+                    "spec.backend must name a command backend"
+                );
+                if backend.endpoint.is_empty() {
+                    ensure!(
+                        step.spec.via.is_empty(),
+                        "local command cannot specify relay hops"
+                    );
+                } else {
+                    manifest.resolve_command_backend(&step.spec.backend)?;
+                    validate_hops(
+                        &backend.endpoint,
+                        &step.spec.via,
+                        super::RELAY_NAMESPACE_SEPARATOR,
+                    )?;
+                }
+                ensure!(
+                    !step.spec.command.is_empty(),
+                    "command requires an executable"
+                );
+                super::command::validate_subcommands(&step.spec.command, &step.spec.args)?;
+                let input = &step.spec.stdin_base64;
+                if !input.contains("{{") && !input.starts_with('$') {
+                    super::command::decode_command_stdin(input)?;
+                }
+                if let Some(stream) = step.spec.output.get("stream").and_then(Value::as_str) {
+                    if !stream.contains("{{") && !stream.starts_with('$') {
+                        ensure!(stream == "stdout", "command output stream must be stdout");
+                    }
+                }
             }
             StepKind::Emit | StepKind::Return
                 if step.kind != terminal || index + 1 != steps.len() =>
@@ -198,6 +341,16 @@ pub(super) fn validate_pipeline(
             }
             _ => (),
         }
+    }
+    Ok(())
+}
+
+fn validate_hops(peer: &str, via: &[String], separator: &str) -> Result<()> {
+    ensure!(via.len() <= 4, "relay route has too many hops");
+    let mut seen = BTreeSet::from([peer]);
+    for hop in via {
+        super::validate_namespace(hop, separator)?;
+        ensure!(seen.insert(hop.as_str()), "relay route repeats a hop");
     }
     Ok(())
 }

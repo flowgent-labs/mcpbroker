@@ -41,7 +41,7 @@ pub(crate) async fn remove(
 
 async fn payload<T: DeserializeOwned>(app: &ControlPlane, request: Request) -> ApiResult<T> {
     let server = &app.config.server;
-    if let Some(scope) = &server.controller.api_required_scope {
+    if let Some(scope) = &app.config.broker.controller.api_required_scope {
         let permitted = request
             .extensions()
             .get::<Identity>()
@@ -55,8 +55,8 @@ async fn payload<T: DeserializeOwned>(app: &ControlPlane, request: Request) -> A
     }
     let bytes = read_body(
         request.into_body(),
-        server.request.max_message_bytes,
-        server.request.timeout,
+        server.api.max_message_bytes,
+        server.api.timeout,
     )
     .await
     .map_err(|status| ApiError(status, "unreadable request body".into()))?;

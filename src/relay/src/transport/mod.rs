@@ -1,3 +1,4 @@
+pub(crate) mod direct;
 pub mod file_queue;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -6,7 +7,7 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 
 use mcp_broker_common::{
-    config::RelayConfig,
+    config::{RelayConfig, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
 };
 
@@ -50,15 +51,11 @@ pub enum QueueError {
 }
 
 pub fn provider(config: &RelayConfig) -> Result<Box<dyn TransportProvider + '_>> {
-    match config.transport.kind.as_str() {
-        "file_queue" => Ok(Box::new(FileQueueProvider::new(
-            &config.transport.file_queue,
-            &config.proxy,
+    match config.transport.kind {
+        TransportKind::File => Ok(Box::new(FileQueueProvider::new(
+            &config.transport.file,
+            &config.bridge,
         ))),
-        "http" | "mqtt" | "redis_stream" => bail!(
-            "relay transport {} is reserved and has no registered implementation",
-            config.transport.kind
-        ),
-        kind => bail!("unknown relay transport {kind}"),
+        TransportKind::Connect => bail!("CONNECT transport uses the HTTP relay listener"),
     }
 }

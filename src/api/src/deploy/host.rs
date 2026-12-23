@@ -33,7 +33,7 @@ impl BrokerDeployer for HostBrokerDeployer {
             children.remove(name);
         }
         let workload = workload_name(name);
-        let dir = config.server.deploy.state_dir.join(&workload);
+        let dir = config.broker.deploy.state_dir.join(&workload);
         tokio::fs::create_dir_all(&dir).await?;
         let dir = tokio::fs::canonicalize(dir).await?;
         let binary = dir.join(if cfg!(windows) {

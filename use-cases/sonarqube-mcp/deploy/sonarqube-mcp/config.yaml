@@ -1,13 +1,13 @@
 server:
   broker:
-    service_name: mcp-broker
-    api_http_bind: "0.0.0.0:8081"
-  mode: local
-  manifests_dir: /fixtures
+    bind: "0.0.0.0:8081"
 storage:
   provider: SQLite
   sqlite:
-    url: "sqlite:///tmp/mcp-broker-local.db"
+    url: "sqlite:///opt/mcp-broker/.sqlite/mcp-broker-local.db"
 broker:
   virtual_mcp_server:
     name: sonarqube-mcp
+  settings:
+    mode: local
+    manifests_dir: /fixtures

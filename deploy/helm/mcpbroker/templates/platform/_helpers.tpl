@@ -2,9 +2,10 @@
 {{- $cfg := deepCopy .Values.mcpbroker.config -}}
 {{- $server := get $cfg "server" | default dict -}}
 {{- $api := get $server "api" | default dict -}}
-{{- $_ := set $api "api_http_bind" (printf "0.0.0.0:%v" .Values.mcpbroker.api.port) -}}
+{{- $_ := set $api "bind" (printf "0.0.0.0:%v" .Values.mcpbroker.api.port) -}}
 {{- $_ := set $server "api" $api -}}
-{{- $deploy := get $server "deploy" | default dict -}}
+{{- $broker := get $cfg "broker" | default dict -}}
+{{- $deploy := get $broker "deploy" | default dict -}}
 {{- $_ := set $deploy "namespace" .Release.Namespace -}}
 {{- $_ := set $deploy "image" (include "mcpbroker.image" .) -}}
 {{- if .Values.gateway.enabled -}}
@@ -17,8 +18,8 @@
 {{- $_ := set $deploy "gateway_port" .Values.gateway.publicPort -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $server "deploy" $deploy -}}
-{{- $controller := get $server "controller" | default dict -}}
+{{- $_ := set $broker "deploy" $deploy -}}
+{{- $controller := get $broker "controller" | default dict -}}
 {{- $_ := set $controller "namespace" .Release.Namespace -}}
 {{- $tls := get $server "tls" | default dict -}}
 {{- $apiScheme := ternary "https" "http" (not (empty (get $tls "certificate_base64"))) -}}
@@ -28,14 +29,15 @@
 {{- if .Values.secrets.controller.existingSecret -}}
 {{- $_ := set $controller "api_token_file" "/var/run/secrets/mcp-broker-controller/api-token" -}}
 {{- else if and (include "mcpbroker.roleSecretName" (dict "root" . "role" "controller")) (not (or (get $controller "api_token_file") (get $controller "api_token_env"))) -}}
-{{- $auth := get $server "auth" | default dict -}}
+{{- $auth := get $broker "auth" | default dict -}}
 {{- $oidc := get $auth "oidc" | default dict -}}
 {{- if get $oidc "enabled" -}}
 {{- $_ := set $controller "api_token_env" .Values.secrets.controller.tokenKey -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $server "controller" $controller -}}
+{{- $_ := set $broker "controller" $controller -}}
 {{- $_ := set $cfg "server" $server -}}
+{{- $_ := set $cfg "broker" $broker -}}
 {{- if .Values.secrets.workload.existingSecret -}}
 {{- $secret := get $cfg "secret" | default dict -}}
 {{- $k8s := get $secret "kubernetes" | default dict -}}
@@ -50,7 +52,17 @@
 {{- $_ := set $mgmt "otel" $otel -}}
 {{- $_ := set $cfg "mgmt" $mgmt -}}
 {{- end -}}
-{{- toYaml $cfg -}}
+{{- $sections := list "server" "mgmt" "logging" "cache" "storage" "secret" "broker" "relayer" -}}
+{{- range $section := keys $cfg -}}
+{{- if not (has $section $sections) -}}
+{{- fail (printf "unknown MCPBroker configuration section %q" $section) -}}
+{{- end -}}
+{{- end -}}
+{{- range $section := $sections -}}
+{{- if hasKey $cfg $section -}}
+{{- printf "%s\n" (toYaml (dict $section (get $cfg $section))) -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{- define "mcpbroker.configChecksum" -}}
@@ -70,7 +82,7 @@ capabilities:
   drop: [ALL]
 {{- end }}
 {{- define "mcpbroker.kubernetesEnabled" -}}
-{{- if has "k8s_envoy" .Values.mcpbroker.config.server.deploy.allowed_modes }}true{{ end -}}
+{{- if has "k8s_envoy" .Values.mcpbroker.config.broker.deploy.allowed_modes }}true{{ end -}}
 {{- end }}
 
 {{- define "mcpbroker.secretsProvider" -}}

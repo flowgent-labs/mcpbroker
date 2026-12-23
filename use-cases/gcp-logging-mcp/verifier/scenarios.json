@@ -4,5 +4,7 @@
   {"id":"relay-named-mcp","probe":"relay.forwarding"},
   {"id":"relay-stdio-artifact-offsets","probe":"relay.stdio"},
   {"id":"pipeline-command-artifact","probe":"pipeline.query"},
-  {"id":"pipeline-invalid-time-window","probe":"pipeline.invalid_window"}
+  {"id":"pipeline-invalid-time-window","probe":"pipeline.invalid_window"},
+  {"id":"pipeline-gcp-diagnostic-queries","probe":"pipeline.diagnostic_queries"},
+  {"id":"pipeline-gcs-signed-artifacts","probe":"pipeline.storage_objects"}
 ]
