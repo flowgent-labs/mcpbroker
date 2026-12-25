@@ -1,7 +1,7 @@
 name: autonomy-troubleshooting-operations
 
 include:
-  - util/docker-compose.brokers.yaml
+  - deploy/mcpbroker-broker/docker-compose.yaml
   - deploy/mcpbroker-api/docker-compose.yaml
   - deploy/mcpbroker-relay-bridge/docker-compose.yaml
   - deploy/mcpbroker-relay-server/docker-compose.yaml
@@ -17,7 +17,7 @@ include:
 services:
   verifier:
     extends:
-      file: util/docker-compose.yaml
+      file: deploy/docker-compose.yaml
       service: fixtures
     user: "0:0" # The harness writes reports to the host checkout.
     profiles: [verify]

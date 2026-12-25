@@ -1,7 +1,7 @@
 services:
   mcpbroker-relay-server:
     extends:
-      file: ../../util/docker-compose.yaml
+      file: ../docker-compose.yaml
       service: fixtures
     command: ["-c", "/config/mcpbroker.yaml", "relay", "--server"]
     environment:

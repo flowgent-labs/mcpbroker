@@ -223,7 +223,6 @@ Settings-style permissions evaluate deny, ask, and allow rules in that order. Th
 | Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s30_broker_metrics.py) |
 | Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s32_grafana.py) |
 | Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-troubleshooting-operations/verifier/infra/s31_docker_lifecycle.py) |
-| Source replay | Submits the same MCP requests to the generated Go and Rust runtimes and compares legacy relay queue records across implementations. [Replay harness](../../use-cases/autonomy-troubleshooting-operations/util/compare_sources.py) |
 
 The GCP and Flink fixtures follow MCPFather's Cloud Logging and Flink examples. The Flink fixture enables writes for its mock executable and validates the namespace and resource kind of manifests sent to stdin.
 

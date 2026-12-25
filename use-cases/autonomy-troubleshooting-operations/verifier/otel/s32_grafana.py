@@ -2,28 +2,84 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from time import monotonic, time
 
-from util.verify import call, rpc
-from util.context import BaseVerifier
-from util.observability import ObservabilityStack
-from util.structured_logs import StructuredLogs
-from util.prometheus import Prometheus
+from util.context import BaseVerifier, Mcp
 from util.grafana import GrafanaOverview
+from util.kubernetes import ScenarioRelease
+from util.logging import StructuredLogs
+from util.prometheus import Prometheus
 
 
 class E2ES32GrafanaDashboardVerifier(BaseVerifier):
     traffic = {"metrics-settlement": (3, 1), "metrics-audit": (1, 1)}
 
     def deploy(self, context):
-        self.stack = ObservabilityStack(context)
+        self.release = ScenarioRelease(context.root, context.timeout)
+        self.release.open()
+        image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
+        self.release.upload_image(image)
+        repository, tag = image.rsplit(":", 1)
+        broker = context.root.parents[1] / "deploy/helm/mcpbroker"
+        self.release.helm("upgrade", "--install", "broker", str(broker), "--wait", "--timeout", "150s",
+                          "--set", f"mcpbroker.image.repository={repository}",
+                          "--set-string", f"mcpbroker.image.tag={tag}",
+                          "--set", "mcpbroker.image.pullPolicy=Never",
+                          "--set", "gateway.enabled=false",
+                          "--set", "mcpbroker.config.broker.allowed_upstream_hosts[0]=mcpbroker-relay-bridge",
+                          "--set", "mcpbroker.config.broker.deploy.startup_timeout_seconds=150",
+                          "--set", "mcpbroker.config.broker.controller.request_timeout_seconds=170",
+                          "--set", "mcpbroker.config.mgmt.enabled=true")
+        self.deploy_relay(image)
+        self.prometheus = Prometheus.deploy(self.release)
         self.dashboard_path = context.root.parents[1] / "deploy/apm/grafana/mcpbroker-overview.json"
-        self.stack.deploy()
-        self.stack.deploy_dashboard(self.dashboard_path)
-        self.prometheus = Prometheus(self.stack.prometheus)
+        self.grafana = GrafanaOverview.deploy(self.release, self.dashboard_path)
+
+    def deploy_relay(self, image):
+        name = "mcpbroker-relay"
+        labels = {"app.kubernetes.io/name": "mcpbroker", "app.kubernetes.io/component": "relay"}
+        config = {}
+        containers = []
+        for role, port in (("bridge", 9090), ("server", 9091)):
+            relayer = {"transport": {"type": "file", "file": {"poll_interval": "25ms",
+                       "mbox_vm_path": "/workspace/.cache", "mbox_host_path": "/workspace/.cache"}}}
+            port_name = "mgmt-" + role
+            ports = [{"name": port_name, "containerPort": port}]
+            if role == "bridge":
+                relayer["bridge"] = {"listen": "0.0.0.0:8080", "timeout": "8s"}
+                ports.append({"name": "mcp", "containerPort": 8080})
+            else:
+                relayer["backends"] = {"latency-probe": {"kind": "command",
+                    "rules": {"sleep": {"program": "/bin/sleep", "argv": [["0.4"]]}}}}
+            config[role + ".yaml"] = json.dumps({
+                "mgmt": {"enabled": True, "host": "0.0.0.0", "port": port},
+                "logging": {"mode": "JSON"},
+                "relayer": relayer,
+            })
+            containers.append({
+                "name": "relay-" + role, "image": image, "imagePullPolicy": "Never",
+                "args": ["-c", f"/etc/mcpbroker/{role}.yaml", "relay", "--" + role],
+                "ports": ports,
+                "readinessProbe": {"httpGet": {"path": "/readyz", "port": port_name}, "timeoutSeconds": 5},
+                "volumeMounts": [{"name": "workspace", "mountPath": "/workspace"},
+                                 {"name": "config", "mountPath": "/etc/mcpbroker", "readOnly": True}],
+            })
+        self.release.apply(
+            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": config},
+            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
+             "spec": {"selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": {
+                 "automountServiceAccountToken": False,
+                 "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532},
+                 "containers": containers,
+                 "volumes": [{"name": "workspace", "emptyDir": {}},
+                             {"name": "config", "configMap": {"name": name}}]}}}},
+            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name + "-bridge"},
+             "spec": {"selector": labels, "ports": [{"name": "mcp", "port": 8080, "targetPort": "mcp"}]}})
+        self.release.cmd("rollout", "status", "deployment/" + name, "--timeout=120s")
 
     def init(self, context):
-        self.endpoints = {name: self.stack.register(self.manifest(name)) for name in self.traffic}
+        self.endpoints = {name: self.release.register(self.manifest(name)) for name in self.traffic}
         self.prometheus.wait_for_targets(self.traffic.keys())
 
     @staticmethod
@@ -47,7 +103,7 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
         sample_end = int(time() * 1000)
         self.step("Verify structured startup logs from the monitored workloads", self.verify_logs)
         ratios = {name: good / (good + bad) for name, (good, bad) in self.traffic.items()}
-        overview = GrafanaOverview(self.stack.grafana, json.loads(self.dashboard_path.read_text()), ratios)
+        overview = GrafanaOverview(self.grafana, json.loads(self.dashboard_path.read_text()), ratios)
         self.step("Validate every overview curve in Grafana with Python Playwright", overview.verify,
                   sample_end, context.root / "reports/s32-grafana-overview.png")
 
@@ -67,9 +123,9 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
         batches = 0
         while monotonic() < deadline:
             for _ in range(good):
-                assert call(endpoint, "probe") == 0
+                assert Mcp.call(endpoint, "probe") == 0
             for _ in range(bad):
-                response = rpc(endpoint, "tools/call", {"name": "absent-tool"})
+                response = Mcp.rpc(endpoint, "tools/call", {"name": "absent-tool"})
                 assert "error" in response or response["result"].get("isError"), response
             batches += 1
         return batches * good, batches * bad
@@ -82,9 +138,9 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
             **{f"mcpbroker-{name}": ("broker", "virtual MCP server listening") for name in self.traffic},
         }
         for deployment, (container, event) in events.items():
-            output = self.stack.release.cmd("logs", f"deployment/{deployment}", "-c", container, "--tail=100", timeout=15)
+            output = self.release.cmd("logs", f"deployment/{deployment}", "-c", container, "--tail=100", timeout=15)
             StructuredLogs.require_event(output, deployment, event)
 
     def close(self):
-        if hasattr(self, "stack"):
-            self.stack.close()
+        if hasattr(self, "release"):
+            self.release.close()

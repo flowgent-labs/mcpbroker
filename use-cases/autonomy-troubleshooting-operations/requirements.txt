@@ -1,2 +1,2 @@
 playwright==1.62.0
--r util/requirements.txt
+PyYAML==6.0.3

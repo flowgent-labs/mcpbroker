@@ -1,7 +1,6 @@
-from util.verify import forwarding
-from util.context import BaseVerifier
+from util.context import BaseVerifier, Mcp
 
 
 class E2ES08RelaySonarqubeRoutingVerifier(BaseVerifier):
     def execute(self, context):
-        forwarding(context)
+        Mcp.forwarding(context)

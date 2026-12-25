@@ -19,14 +19,3 @@ services:
       <<: *build
       target: fixtures
     pull_policy: never
-  broker-fixture:
-    extends:
-      service: runtime
-    entrypoint: ["/bin/sh", "/fixtures/start-broker.sh"]
-    environment:
-      MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
-    volumes:
-      - ./start-broker.sh:/fixtures/start-broker.sh:ro
-      - ./mcpbroker.yaml:/fixtures/mcpbroker.yaml:ro
-      - relay-workspace:/workspace:ro
-    depends_on: [mock-business-customer-api-service, mcpbroker-relay-bridge]

@@ -7,11 +7,18 @@ from time import monotonic
 
 from playwright.sync_api import Error, expect
 
-from util.browser import BrowserSession
+from util.context import BrowserSession
 from util.prometheus import Prometheus
 
 
 class GrafanaOverview:
+    @staticmethod
+    def deploy(release, dashboard_path):
+        release.upload_image("grafana/grafana:12.1.1")
+        release.helm("upgrade", "--install", "grafana", str(release.case / "deploy/grafana/helm"),
+                     "--wait", "--timeout", "150s", "--set-file", f"dashboard={dashboard_path}")
+        return release.start_forward("service/grafana", 3000, health="/api/health")
+
     def __init__(self, url, dashboard, ratios):
         self.url = url
         self.dashboard = dashboard

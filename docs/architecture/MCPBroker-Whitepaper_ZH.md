@@ -223,7 +223,6 @@ Settings 风格命令权限按 deny、ask、allow 顺序求值。Host 端校验�
 | Broker 可观测性 | 验证管理端口的存活与就绪检查，以及 Prometheus 请求计数、错误计数和在途请求指标。[场景 30](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s30_broker_metrics.py) |
 | Grafana 看板 | 注册两个虚拟服务，经 Relay 产生成功与失败调用，核对 Prometheus 精确计数，并通过 Playwright 校验看板曲线。[场景 32](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s32_grafana.py) |
 | Docker 工作负载生命周期 | 通过 API 创建 Docker Broker，校验容器入口和所有权标签，调用工具并验证容器已删除。[场景 31](../../use-cases/autonomy-troubleshooting-operations/verifier/infra/s31_docker_lifecycle.py) |
-| 源实现回归 | 向 Go 与 Rust 运行时提交同一组 MCP 请求，并交叉核对旧版 relay 队列记录。[回归入口](../../use-cases/autonomy-troubleshooting-operations/util/compare_sources.py) |
 
 GCP 和 Flink 用例参考 MCPFather 的 Cloud Logging 和 Flink 示例。Flink 用例为 mock 可执行程序启用写操作，并校验传给 stdin 的 manifest 的命名空间和资源类型。
 

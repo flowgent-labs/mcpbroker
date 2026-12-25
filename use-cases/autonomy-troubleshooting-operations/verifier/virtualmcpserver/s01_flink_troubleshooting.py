@@ -15,11 +15,11 @@ from urllib.request import Request, urlopen
 
 import yaml
 
-from util.compare_sources import service
-from util.kubernetes import kubectl
-from util.release import ScenarioRelease
-from util.verify import http
-from util.context import BaseVerifier
+from util.clickhouse import ClickHouse
+from util.context import BaseVerifier, Http
+from util.docker import Docker
+from util.host import Host
+from util.kubernetes import Kubernetes, ScenarioRelease
 
 
 class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
@@ -77,10 +77,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     def _images(self, context):
         required = (self.broker_image, self.clickhouse_image, self.clickhouse_mcp_image,
                     self.operator_image, self.opencode_image)
-        result = subprocess.run(
-            ["docker", "--context", "colima", "image", "inspect", "--format", "{{json .RepoTags}}", *required],
-            capture_output=True, text=True, timeout=min(context.timeout, 60),
-        )
+        result = Docker.run("image", "inspect", "--format", "{{json .RepoTags}}", *required,
+                            text=True, check=False, timeout=min(context.timeout, 60))
         present = {tag for line in result.stdout.splitlines() for tag in (json.loads(line) or [])}
         missing = [image for image in required if image not in present]
         if missing:
@@ -88,9 +86,9 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         for name in (*self.mock_services, "mock-etl-flink"):
             tag = f"mcpbroker-{name}:local"
             if context.build_images:
-                self.release.run("docker", "--context", "colima", "build", "--pull=false", "-t", tag, self.deployments / name)
+                Docker.run("build", "--pull=false", "-t", tag, self.deployments / name, timeout=context.timeout)
             else:
-                self.release.run("docker", "--context", "colima", "image", "inspect", tag)
+                Docker.run("image", "inspect", tag)
 
     def _install(self, name, *values, wait=True):
         self.release.helm("upgrade", "--install", name, str(self.deployments / name / "helm"),
@@ -99,8 +97,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     def _broker_control_plane(self):
         chart = self.release.case.parents[1] / "deploy/helm/mcpbroker"
         crd = chart / "crds/virtualmcpservers.mcpbroker.io.yaml"
-        kubectl("apply", "-f", str(crd))
-        kubectl("wait", "--for=condition=Established", "crd/virtualmcpservers.mcpbroker.io", "--timeout=45s")
+        Kubernetes.run("apply", "-f", str(crd))
+        Kubernetes.run("wait", "--for=condition=Established", "crd/virtualmcpservers.mcpbroker.io", "--timeout=45s")
         repository, tag = self.broker_image.rsplit(":", 1)
         self.gateway_class = os.getenv("MCP_BROKER_E2E_GATEWAY_CLASS", "eg")
         settings = self.release.work / "broker-values.json"
@@ -131,7 +129,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         # Envoy deployments may use their controller's namespace. The alias is owned by this scenario.
         deadline = time.monotonic() + 75
         while time.monotonic() < deadline:
-            services = json.loads(kubectl("get", "service", "-A", "-l", selector, "-o", "json"))["items"]
+            services = json.loads(Kubernetes.run("get", "service", "-A", "-l", selector, "-o", "json"))["items"]
             if services:
                 metadata = services[0]["metadata"]
                 target = f'{metadata["name"]}.{metadata["namespace"]}.svc.cluster.local'
@@ -188,7 +186,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         }}))
         binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         env = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"]}
-        self.release.stack.enter_context(service([binary, "-c", config, "relay", "--server"], env=env, cwd=share))
+        self.release.stack.enter_context(Host.service([binary, "-c", config, "relay", "--server"], env=env, cwd=share))
         bridge = {
             "relayer": {"transport": {"type": "file", "file": {"mbox_vm_path": "/workspace/.cache", "poll_interval": "40ms"}},
                         "bridge": {"listen": "0.0.0.0:8080", "timeout": "45s"}},
@@ -225,8 +223,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         )
         token = self.release.cmd("create", "token", identity, "--duration=20m").strip()
         args = ("config", "view", "--minify", "--flatten", "--raw")
-        server = kubectl(*args, "-o", "jsonpath={.clusters[0].cluster.server}")
-        ca = kubectl(*args, "-o", "jsonpath={.clusters[0].cluster.certificate-authority-data}")
+        server = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.server}")
+        ca = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.certificate-authority-data}")
         config = self.release.work / "repair.kubeconfig"
         fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as stream:
@@ -280,9 +278,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     def _upload_jars(self):
         for version in ("v1", "v2"):
             filename = f"website-growth-{version}.jar"
-            jar = self.release.run("docker", "--context", "colima", "run", "--rm", "--pull=never",
-                                   "--network", "none", "--entrypoint", "cat", self.flink_image,
-                                   "/opt/flink/usrlib/" + filename)
+            jar = Docker.run("run", "--rm", "--pull=never", "--network", "none", "--entrypoint", "cat",
+                             self.flink_image, "/opt/flink/usrlib/" + filename, timeout=self.release.timeout).stdout
             url = self.storage + "/upload/storage/v1/b/troubleshooting-fixtures/o?uploadType=media&name=" + quote("jobs/" + filename, safe="")
             with urlopen(Request(url, data=jar, headers={"Content-Type": "application/java-archive"}), timeout=20) as response:
                 assert json.load(response)["size"] == str(len(jar)), f"GCS did not store {filename}"
@@ -323,14 +320,14 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                  "resource": {"type": "k8s_container", "labels": {
                      "project_id": "troubleshooting-fixture", "location": "local", "cluster_name": "colima",
                      "namespace_name": self.release.namespace, "pod_name": pod, "container_name": "flink-main-container"}}}
-        http(self.logging + "/fixture/entries", {"entry": entry}, expected=201)
+        Http.request(self.logging + "/fixture/entries", {"entry": entry}, expected=201)
 
     def _configure_model(self):
         release = self.release.helm("template", "website-growth", str(self.deployments / "mock-etl-flink/helm"),
                                     "--set", "jobVersion=v2", "--set", "restartNonce=1")
         repaired = next(resource for resource in yaml.safe_load_all(release) if resource["kind"] == "FlinkDeployment")
         self.repair = b64encode(yaml.safe_dump(repaired).encode()).decode()
-        http(self.model + "/fixture/scenario", {
+        Http.request(self.model + "/fixture/scenario", {
             "name": "flink-troubleshooting",
             "variables": {"namespace": self.release.namespace, "deployment": self.job,
                           "pod_name": self.pod, "repair": self.repair},
@@ -427,18 +424,18 @@ opencode run --server http://127.0.0.1:4096 --format json --title 'Flink recover
                 logs = str(error)
             path.write_text(logs)
             try:
-                requests = http(self.model + "/fixture/trace", timeout=5)["requests"]
+                requests = Http.request(self.model + "/fixture/trace", timeout=5)["requests"]
             except (OSError, AssertionError, KeyError) as error:
                 requests = {"unavailable": str(error)}
             path.with_name("s01-model-requests.json").write_text(json.dumps(requests, indent=2) + "\n")
 
     @staticmethod
     def _endpoint_address(service, namespace, expected_port):
-        selector = "kubernetes.io/service-name=" + service
+        selector = "kubernetes.io/service-name=" + Host.service
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             try:
-                slices = json.loads(kubectl("get", "endpointslices", "-l", selector, "-o", "json",
+                slices = json.loads(Kubernetes.run("get", "endpointslices", "-l", selector, "-o", "json",
                                             namespace=namespace, timeout=10))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 time.sleep(1)
@@ -450,10 +447,10 @@ opencode run --server http://127.0.0.1:4096 --format json --title 'Flink recover
                     if endpoint.get("conditions", {}).get("ready") and endpoint.get("addresses"):
                         return endpoint["addresses"][0]
             time.sleep(1)
-        raise TimeoutError(f"No ready endpoint for {namespace}/{service} on pod port {expected_port}")
+        raise TimeoutError(f"No ready endpoint for {namespace}/{Host.service} on pod port {expected_port}")
 
     def _tool_trace(self, context):
-        trace = http(self.model + "/fixture/trace")
+        trace = Http.request(self.model + "/fixture/trace")
         actions = trace["actions"]
         tools = [action["tool"] for action in actions]
         requests = trace["requests"]
@@ -487,21 +484,15 @@ opencode run --server http://127.0.0.1:4096 --format json --title 'Flink recover
     def _verify_growth(self, context, actions):
         assert "e2e_website_visit_log" in actions[3]["arguments"]["query"], actions[3]
         assert all("e2e_website_visit_growth" in action["arguments"]["query"] for action in actions[4:]), actions[4:]
-        clickhouse = self.release.start_forward("service/clickhouse-server", 8123, health="/ping")
-        rows = self._query(clickhouse, "SELECT period, count(), sum(toUInt64(replaceAll(visits, ',', ''))) "
-                           "FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period")
+        endpoint = self.release.start_forward("service/clickhouse-server", 8123, health="/ping")
+        clickhouse = ClickHouse(endpoint, "report_reader", "fixture-reader")
+        rows = clickhouse.query("SELECT period, count(), sum(toUInt64(replaceAll(visits, ',', ''))) "
+                                "FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period")
         assert rows.splitlines() == ["1\t12\t9600", "2\t12\t12000"], rows
         deadline = time.monotonic() + min(context.timeout, 90)
         while time.monotonic() < deadline:
-            growth = self._query(clickhouse, "SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth FINAL")
+            growth = clickhouse.query("SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth FINAL")
             if growth.strip() == "0.25":
                 return
             time.sleep(2)
         raise AssertionError("Repaired Flink job did not produce growth_rate 0.25")
-
-    @staticmethod
-    def _query(endpoint, sql):
-        credential = b64encode(b"report_reader:fixture-reader").decode()
-        request = Request(endpoint + "/", data=sql.encode(), headers={"Authorization": "Basic " + credential})
-        with urlopen(request, timeout=10) as response:
-            return response.read().decode()

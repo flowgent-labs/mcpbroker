@@ -18,7 +18,7 @@ use mcpbroker_common::{config::Config, model::Manifest};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-const NAME: &str = "clickhouse_etl_job_runs_recent";
+const NAME: &str = "clickhouse_select_top_platdev";
 const SESSION: &str = "clickhouse-session";
 const PROTOCOL: &str = "2025-03-26";
 const SELECT: &str =
@@ -57,11 +57,14 @@ async fn verify_clickhouse_proxy() {
     let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();
     backend.endpoint = format!("http://{address}/mcp");
     backend.auth.static_auth.web_token_file = Some(token.to_string_lossy().into_owned());
-    manifest.spec.virtual_tools[0].tool.input_schema["additionalProperties"] = json!(true);
-    manifest.spec.virtual_tools[0].pipeline[1]
+    let tool = manifest
         .spec
-        .relay
-        .clear();
+        .virtual_tools
+        .iter_mut()
+        .find(|tool| tool.tool.name == NAME)
+        .unwrap();
+    tool.tool.input_schema["additionalProperties"] = json!(true);
+    tool.pipeline[1].spec.relay.clear();
     let file = files.path().join("manifest.json");
     std::fs::write(&file, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
@@ -102,15 +105,17 @@ async fn verify_clickhouse_proxy() {
         .await
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1, "{listed}");
-    assert_eq!(tools[0]["name"], NAME);
-    assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+    assert_eq!(tools.len(), 6, "{listed}");
+    let top = tools.iter().find(|tool| tool["name"] == NAME).unwrap();
+    assert_eq!(top["inputSchema"]["additionalProperties"], false);
     for args in [
         json!({"query":"SELECT 1"}),
         json!({"limit":201}),
         json!({"limit":"10"}),
         json!({"columns": ["unknown_column"]}),
         json!({"columns": ["status", "status"]}),
+        json!({"database": "etl_uat"}),
+        json!({"table_name": "job_runs; SELECT 1"}),
     ] {
         let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
             .send()

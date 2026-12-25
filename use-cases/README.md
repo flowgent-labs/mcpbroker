@@ -25,20 +25,3 @@ python3 use-cases/autonomy-troubleshooting-operations/runner.py --deployer kuber
 ```
 
 The runner removes the namespace it creates and records results in `reports/kubernetes.json`. API and controller output is captured under `reports/gitops/` in the case directory.
-
-## Migration replay
-
-With Go, Python, PyYAML and Docker installed, build the Rust binary and the runtime image. The replay uses the local checkouts of both Go projects and runs proxies in containers with the project mounted at `/workspace`. Use `--relay-image` to select an existing local runtime image.
-
-```sh
-cargo build --locked
-python3 use-cases/autonomy-troubleshooting-operations/util/compare_sources.py --mcpfather ~/mcpfather --mcp-relay ~/mcp-relay
-```
-
-The replay submits identical native and pipeline calls to the generated Go server and the Rust broker. It also compares command results across Go and Rust proxy/server combinations over encrypted queue records. Session IDs and artifact paths are generated independently. The harness compares the application values and artifact bytes.
-
-The local topology verifier runs the current Rust binary against loopback fixtures. It checks tool discovery and command execution through named Relay hops, both direct and relayed commands, and verified TLS through a two-proxy CONNECT chain.
-
-```sh
-python3 use-cases/autonomy-troubleshooting-operations/util/verify_relay_topology.py
-```

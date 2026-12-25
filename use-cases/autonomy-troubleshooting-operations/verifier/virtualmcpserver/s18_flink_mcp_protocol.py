@@ -1,7 +1,6 @@
-from util.verify import protocol
-from util.context import BaseVerifier
+from util.context import BaseVerifier, Mcp
 
 
 class E2ES18FlinkInitializeListVerifier(BaseVerifier):
     def execute(self, context):
-        protocol(context)
+        Mcp.protocol(context)

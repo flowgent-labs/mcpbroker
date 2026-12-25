@@ -4,9 +4,8 @@ import os
 
 from playwright.sync_api import expect
 
-from util.browser import BrowserSession
-from util.context import BaseVerifier
-from util.release import ScenarioRelease
+from util.context import BaseVerifier, BrowserSession
+from util.kubernetes import ScenarioRelease
 
 
 class E2ES33ConsoleUiVerifier(BaseVerifier):

@@ -5,8 +5,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from util.verify import access_token, http, wait
-from util.context import BaseVerifier
+from util.context import BaseVerifier, Http
 
 
 class E2ES29NativeFileTransferVerifier(BaseVerifier):
@@ -16,7 +15,7 @@ class E2ES29NativeFileTransferVerifier(BaseVerifier):
         manifest = context.root / "deploy/mcpbroker-api/config/manifests/mcpserver/native-file-transfer.v1.virtualmcpserver.yaml"
         self.manifest = manifest.read_bytes()
         name = manifest.name.removesuffix(".v1.virtualmcpserver.yaml")
-        self.token = access_token(context.idp)
+        self.token = Http.access_token(context.idp)
         self.catalog_url = context.api + "/servers"
         self.apply_headers = {"Content-Type": "application/yaml", "Authorization": "Bearer " + self.token}
         self.resource_url = f"{context.api}/servers/{name}"
@@ -27,7 +26,7 @@ class E2ES29NativeFileTransferVerifier(BaseVerifier):
         assert row["status"] == "ready", row
         self.endpoint = row["endpoint"]
         self.base = self.endpoint.removesuffix("/mcp")
-        wait(self.base + "/healthz")
+        Http.wait(self.base + "/healthz")
 
     def execute(self, context):
         headers, initialized = self.rpc("initialize", {
@@ -61,8 +60,8 @@ class E2ES29NativeFileTransferVerifier(BaseVerifier):
 
     def close(self):
         if getattr(self, "created", False):
-            http(self.resource_url, method="DELETE", token=self.token, expected=204)
-            http(self.resource_url, token=self.token, expected=404)
+            Http.request(self.resource_url, method="DELETE", token=self.token, expected=204)
+            Http.request(self.resource_url, token=self.token, expected=404)
 
     def call(self, name, arguments=None):
         _, response = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})

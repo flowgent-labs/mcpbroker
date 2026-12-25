@@ -1,5 +1,4 @@
-from util.verify import command
-from util.context import BaseVerifier
+from util.context import BaseVerifier, Mcp
 
 
 class E2ES20CommandAllowlistWriteDeniedVerifier(BaseVerifier):
@@ -10,8 +9,8 @@ class E2ES20CommandAllowlistWriteDeniedVerifier(BaseVerifier):
             ("kubectl", ["--namespace=flink", "describe", "flinkdeployment/--help"]),
             ("kubectl", ["--namespace=flink", "apply", "--filename=/config/flink-deployment.yaml"]),
         ]:
-            result = command(context.relay, name, args)
+            result = Mcp.command(context.relay, name, args)
             assert result["error"]["data"]["reason"] == "permission_denied", (name, result)
-        result = command(context.relay, "kubectl_flink", ["--namespace=flink", "delete", "--filename=/tmp/unapproved.yaml"],
+        result = Mcp.command(context.relay, "kubectl_flink", ["--namespace=flink", "delete", "--filename=/tmp/unapproved.yaml"],
                          backend="flink-lifecycle")
         assert result["error"]["data"]["reason"] == "permission_denied", result

@@ -1,7 +1,7 @@
 services:
   mcpbroker-api:
     extends:
-      file: ../../util/docker-compose.yaml
+      file: ../docker-compose.yaml
       service: runtime
     command: ["-c", "/config.yaml", "api"]
     volumes:

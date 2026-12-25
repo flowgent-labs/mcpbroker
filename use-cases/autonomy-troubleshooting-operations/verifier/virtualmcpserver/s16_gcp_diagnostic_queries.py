@@ -1,5 +1,4 @@
-from util.verify import call, rpc
-from util.context import BaseVerifier
+from util.context import BaseVerifier, Mcp
 
 
 class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
@@ -20,7 +19,7 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             ("gcp_pg_select_top_platdev", {"table_schema": "public", "table_name": "events"}),
         ]:
             server = "gcp-bq-query-mcp" if tool.startswith("gcp_bq_") else "gcp-pg-query-mcp"
-            response = call(context.mcp(server), tool, arguments)
+            response = Mcp.call(context.mcp(server), tool, arguments)
             assert len(response) == 1 and response[0]["diagnostic"] == "fixture", (tool, response)
             if "_select_group" in tool:
                 assert "SELECT `trace_id`, `version_id`, `business_date`," in response[0]["query"], response
@@ -30,7 +29,7 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             ("gcp-bq-query-mcp", "gcp_bq_select_group", bq),
             ("gcp-pg-query-mcp", "gcp_pg_select_group", pg),
         ]:
-            result = call(context.mcp(server), tool, {**target, **projection})[0]["query"]
+            result = Mcp.call(context.mcp(server), tool, {**target, **projection})[0]["query"]
             assert result.startswith("SELECT `business_date`, `trace_id`, row_count") or result.startswith(
                 "SELECT `business_date`, `trace_id`, count(1) AS row_count"
             ), result
@@ -39,10 +38,10 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             assert "ORDER BY `trace_id` ASC" in result, result
 
         selected = {"columns": ["business_date"], "table_name": "events"}
-        assert call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top_platdev", selected)[0]["query"].startswith(
+        assert Mcp.call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top_platdev", selected)[0]["query"].startswith(
             "SELECT `business_date` FROM"
         )
-        pg_top = call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top_platdev", {**selected, "table_schema": "public"})[0]["query"]
+        pg_top = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top_platdev", {**selected, "table_schema": "public"})[0]["query"]
         assert pg_top.startswith("SELECT `business_date` FROM") and 'SELECT "business_date" FROM' in pg_top, pg_top
 
         for tool, arguments, message in [
@@ -52,7 +51,7 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             ("gcp_pg_select_columns", {**pg, "instance_name": "etl-pg-uat-01"}, "no BigQuery connection"),
         ]:
             server = "gcp-bq-query-mcp" if tool.startswith("gcp_bq_") else "gcp-pg-query-mcp"
-            reply = rpc(context.mcp(server), "tools/call", {"name": tool, "arguments": arguments})
+            reply = Mcp.rpc(context.mcp(server), "tools/call", {"name": tool, "arguments": arguments})
             if "error" in reply:
                 assert message in reply["error"]["message"], reply
             else:

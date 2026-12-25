@@ -6,7 +6,7 @@ An internal troubleshooting agent investigates a failed settlement job. It corre
 
 | MCP server | Troubleshooting task |
 | --- | --- |
-| [ClickHouse](deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) | Inspect recent settlement job runs through a named upstream MCP tool. |
+| [ClickHouse](deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) | Inspect table columns, group rows, and read a bounded result through a named upstream MCP tool. |
 | [BigQuery](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-bq-query.v1.virtualmcpserver.yaml) | Compare table metadata, trace counts, and recent ETL rows. |
 | [Cloud Logging](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml) | Find matching workload logs and collect a JSON artifact. |
 | [Cloud SQL PostgreSQL](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-pg-query.v1.virtualmcpserver.yaml) | Inspect source-side records through a configured read-only BigQuery connection. |
@@ -23,7 +23,7 @@ Scenario 09 imports the customer configuration API from OpenAPI 2 and 3 and call
 
 Each backend declares `auth.oidc`. Set `enabled: true`, `discovery_url`, `client_id`, and a client secret reference to use client credentials for an HTTP backend. A command backend that names a Relay can inherit that Relay's credentials. The examples keep OIDC disabled by default.
 
-The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped and recent-run queries accept `order_by` and `order_direction`. Select the sort column from `columns`. The top-row tools default to the same approved column set and keep unspecified ordering.
+The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. The generic ClickHouse tools take a database and table. The `_platdev` tools default to `etl_dev.job_runs` and accept only the `etl_dev` database.
 
 Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json`.
 
@@ -71,6 +71,6 @@ The OpenCode Job uses ready EndpointSlice addresses for the fixture, ClickHouse 
 
 Run `python -m pip install -r requirements.txt` and `python -m playwright install chromium`. Run `python runner.py --deployer kubernetes -s 32` from this directory. Set `MCP_BROKER_PLAYWRIGHT_CHANNEL=chrome` to use installed Google Chrome. The verifier installs the [Prometheus chart](deploy/prometheus/helm/Chart.yaml) and the [Grafana chart](deploy/grafana/helm/Chart.yaml) into its own namespace. Load the shared [dashboard](../../deploy/apm/grafana/mcpbroker-overview.json) with Grafana's `--set-file dashboard=...` Helm option.
 
-Each registered scenario owns one `sNN_*.py` file under `verifier/infra/`, `verifier/virtualmcpserver/`, `verifier/web/`, or `verifier/otel/`. The runner executes default scenarios in numeric order. Shared release, browser, and telemetry helpers live in `util/`. Scenario 01 records the ordered OpenCode tool calls in `reports/s01-tool-calls.json`. Run scenario 33 with the same browser installation to verify and capture the console's OpenAPI preview.
+Each registered scenario owns one `sNN_*.py` file under `verifier/infra/`, `verifier/virtualmcpserver/`, `verifier/web/`, or `verifier/otel/`. The runner executes default scenarios in numeric order. Shared release, browser, and telemetry classes live in `util/`. Compose definitions and broker startup files live under `deploy/` with the workloads that use them. Scenario 01 records the ordered OpenCode tool calls in `reports/s01-tool-calls.json`. Run scenario 33 with the same browser installation to verify and capture the console's OpenAPI preview.
 
 Infrastructure panels show CPU, resident memory, and scrape availability per daemon pod. The virtual-server panels show replica CPU, memory and concurrency, plus tool throughput and latency by virtual server. Success-rate percentiles summarize rolling success ratios over time. Latency percentiles come from the tool-call histogram across replicas. The verifier creates successful calls and expected failures through two registered servers, then checks timestamps, labels and values returned by the rendered dashboard.

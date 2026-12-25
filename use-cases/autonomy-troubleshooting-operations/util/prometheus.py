@@ -3,7 +3,7 @@
 from time import monotonic, sleep
 from urllib.parse import urlencode
 
-from util.verify import http
+from util.context import Http
 
 
 class Prometheus:
@@ -12,9 +12,16 @@ class Prometheus:
     def __init__(self, url):
         self.url = url
 
+    @classmethod
+    def deploy(cls, release):
+        release.upload_image("prom/prometheus:v3.5.0")
+        release.helm("upgrade", "--install", "prometheus", str(release.case / "deploy/prometheus/helm"),
+                     "--wait", "--timeout", "150s")
+        return cls(release.start_forward("service/prometheus", 9090, health="/-/ready"))
+
     def query(self, expression):
         query = urlencode({"query": expression})
-        return http(self.url + "/api/v1/query?" + query)["data"]["result"]
+        return Http.request(self.url + "/api/v1/query?" + query)["data"]["result"]
 
     def wait_for_targets(self, servers):
         labels = []
