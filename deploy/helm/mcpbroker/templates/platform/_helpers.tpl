@@ -27,7 +27,7 @@
 {{- $_ := set $controller "api_url" (printf "%s://%s-api:%v" $apiScheme (include "mcpbroker.fullname" .) .Values.mcpbroker.api.port) -}}
 {{- end -}}
 {{- if .Values.secrets.controller.existingSecret -}}
-{{- $_ := set $controller "api_token_file" "/var/run/secrets/mcp-broker-controller/api-token" -}}
+{{- $_ := set $controller "api_token_file" "/var/run/secrets/mcpbroker-controller/api-token" -}}
 {{- else if and (include "mcpbroker.roleSecretName" (dict "root" . "role" "controller")) (not (or (get $controller "api_token_file") (get $controller "api_token_env"))) -}}
 {{- $auth := get $broker "auth" | default dict -}}
 {{- $oidc := get $auth "oidc" | default dict -}}

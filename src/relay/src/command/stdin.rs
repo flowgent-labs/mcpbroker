@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::CommandStdinPolicy,
     model::{rpc::RpcError, validate_name},
 };

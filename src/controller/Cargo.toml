@@ -1,5 +1,5 @@
 [package]
-name = "mcp-broker-controller"
+name = "mcpbroker-controller"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ anyhow.workspace = true
 chrono.workspace = true
 futures.workspace = true
 kube = { workspace = true, features = ["runtime"] }
-mcp-broker-common.workspace = true
+mcpbroker-common.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

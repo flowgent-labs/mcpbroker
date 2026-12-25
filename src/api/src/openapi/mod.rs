@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use mcp_broker_common::model::{url, NativeTool};
+use mcpbroker_common::model::{url, NativeTool};
 
 pub struct Imported {
     pub endpoint: String,

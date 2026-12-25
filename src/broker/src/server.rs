@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::Authenticator,
     cache::Cache,
@@ -13,7 +13,7 @@ use mcp_broker_common::{
 };
 use tokio::net::TcpListener;
 
-use crate::{artifact::Artifacts, router};
+use crate::{artifact::Artifacts, router, tfs::Tfs};
 
 pub async fn run(config: Config) -> Result<()> {
     let mut broker = config.broker;
@@ -60,6 +60,20 @@ pub async fn run(config: Config) -> Result<()> {
         .clone()
         .unwrap_or_else(|| format!("{scheme}://{listen}/mcp"));
     let public = url(&resource)?;
+    let tfs = if let Some(settings) = &broker.tfs {
+        Some(
+            Tfs::new(
+                settings,
+                &config.secret,
+                &identity.name,
+                public.clone(),
+                broker.allowed_origins.clone(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let artifacts = broker
         .artifacts
         .as_ref()
@@ -67,8 +81,15 @@ pub async fn run(config: Config) -> Result<()> {
             Artifacts::new(settings, &config.secret, &identity.name, public).map(Arc::new)
         })
         .transpose()?;
-    let state = router::McpState::new(manifest, server.broker.clone(), &broker, artifacts.clone())?;
-    let router = router::routes(state, auth, metrics, resource, artifacts);
+    let state = router::McpState::new(
+        manifest,
+        server.broker.clone(),
+        &broker,
+        artifacts.clone(),
+        tfs.clone(),
+        metrics.clone(),
+    )?;
+    let router = router::routes(state, auth, metrics, resource, artifacts, tfs);
     if let Some(path) = std::env::var_os("MCP_BROKER_READY_FILE") {
         write_atomic(Path::new(&path), listen.to_string().as_bytes())?;
     }

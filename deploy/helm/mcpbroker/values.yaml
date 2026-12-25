@@ -3,7 +3,7 @@ fullnameOverride: ""
 
 mcpbroker:
   image:
-    repository: mcp-broker
+    repository: mcpbroker
     tag: local
     pullPolicy: IfNotPresent
   api:
@@ -70,7 +70,7 @@ mcpbroker:
     storage:
       provider: SQLite
       sqlite:
-        url: sqlite:///opt/mcp-broker/.sqlite/mcp-broker.db
+        url: sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db
     cache:
       provider: Memory
 

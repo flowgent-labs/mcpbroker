@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use mcp_broker_common::model::PoolPolicy;
+use mcpbroker_common::model::PoolPolicy;
 use tokio::sync::Semaphore;
 
 pub(super) struct Pool {

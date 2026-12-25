@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use fs2::FileExt;
-use mcp_broker_common::{config::FileQueueConfig, utils::fs::write_atomic};
+use mcpbroker_common::{config::FileQueueConfig, utils::fs::write_atomic};
 use tokio::{
     io::{AsyncBufReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     sync::Mutex as AsyncMutex,

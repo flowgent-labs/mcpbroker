@@ -1,1 +1,0 @@
--- Deployment-specific desired manifests are supplied by subsequent migrations.

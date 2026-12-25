@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use mcp_broker_common::config::{BridgeConfig, FileQueueConfig};
+use mcpbroker_common::config::{BridgeConfig, FileQueueConfig};
 use tokio::sync::OnceCell;
 
 use crate::transport::{Transport, TransportProvider, Workspace};

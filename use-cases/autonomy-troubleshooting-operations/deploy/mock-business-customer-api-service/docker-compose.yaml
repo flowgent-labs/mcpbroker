@@ -1,0 +1,11 @@
+services:
+  mock-business-customer-api-service:
+    extends:
+      file: ../../util/docker-compose.yaml
+      service: fixtures
+    entrypoint: ["python3", "/fixtures/source/server.py"]
+    environment:
+      PYTHONPATH: /fixtures/util
+    volumes:
+      - ./source:/fixtures/source:ro
+      - ../../util:/fixtures/util:ro

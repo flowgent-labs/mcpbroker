@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  prometheus.yaml: |
+    global:
+      scrape_interval: {{ .Values.scrapeInterval }}
+      scrape_timeout: {{ .Values.scrapeTimeout }}
+    scrape_configs:
+      - job_name: mcpbroker
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [{{ .Release.Namespace | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: 'mgmt(-bridge|-server)?'
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_phase]
+            regex: Running
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            target_label: component
+          - source_labels: [__meta_kubernetes_pod_container_name]
+            regex: 'relay-(bridge|server)'
+            replacement: 'relay-$1'
+            target_label: component
+          - source_labels: [component, __meta_kubernetes_pod_label_mcpbroker_virtual_server]
+            regex: '(api|controller|relay-bridge|relay-server);|;.+'
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_mcpbroker_virtual_server]
+            target_label: virtual_server
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace

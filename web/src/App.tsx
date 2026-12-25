@@ -19,9 +19,9 @@ export default function App() {
   const [route, setRoute] = useState<Route>(currentRoute)
   const [settings, setSettings] = useState<Settings>()
   const [error, setError] = useState('')
-  const [locale, setLocale] = useState<Locale>(() => localStorage.getItem('mcp-broker.locale') === 'zh_CN' ? 'zh_CN' : 'en_US')
+  const [locale, setLocale] = useState<Locale>(() => localStorage.getItem('mcpbroker.locale') === 'zh_CN' ? 'zh_CN' : 'en_US')
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem('mcp-broker.theme')
+    const saved = localStorage.getItem('mcpbroker.theme')
     return saved === 'dark' || saved === 'light' ? saved : 'system'
   })
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
@@ -48,8 +48,8 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = locale === 'zh_CN' ? 'zh-CN' : 'en'
     document.documentElement.dataset.theme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
-    localStorage.setItem('mcp-broker.locale', locale)
-    localStorage.setItem('mcp-broker.theme', theme)
+    localStorage.setItem('mcpbroker.locale', locale)
+    localStorage.setItem('mcpbroker.theme', theme)
   }, [locale, theme, systemDark])
   useEffect(() => { api()<Settings>('/config').then(setSettings).catch(error => setError(String(error))) }, [])
   const page: Page = route === 'dashboard' ? 'dashboard' : 'servers'

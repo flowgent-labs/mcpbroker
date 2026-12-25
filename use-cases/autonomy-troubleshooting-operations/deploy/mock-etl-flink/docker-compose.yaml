@@ -1,0 +1,5 @@
+services:
+  mock-etl-flink:
+    profiles: [live-troubleshooting-build]
+    image: mcpbroker-mock-etl-flink:local
+    build: .

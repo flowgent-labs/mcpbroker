@@ -1,0 +1,6 @@
+dependencies:
+- name: flink-kubernetes-operator
+  repository: https://archive.apache.org/dist/flink/flink-kubernetes-operator-1.13.0/
+  version: 1.13.0
+digest: sha256:dc30a8250f1f8baf9edb6ee0dd9462021c6d7c2a010e210a8ec5258bf3a4e6b0
+generated: "2026-12-26T00:17:19.340486+08:00"

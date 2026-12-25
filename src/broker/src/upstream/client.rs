@@ -1,13 +1,12 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     auth::oidc::Identity,
-    cache::Cached,
     config::{BrokerConfig, HttpRoleConfig},
     model::{
         relay_tool_name, rpc::JsonRpcRequest, url, BackendKind, ManifestSpec, PoolPolicy,
-        RetryPolicy, StepSpec, Upstream, RELAY_NAMESPACE_SEPARATOR,
+        RetryPolicy, StepSpec,
     },
     route::{
         mcp::{read_reply, successful, StreamableHttp},
@@ -17,10 +16,10 @@ use mcp_broker_common::{
 };
 use reqwest::{header, Method, Url};
 use serde_json::{json, Map, Value};
-use tokio::sync::Mutex;
 
 use super::{
-    body::attach_body,
+    auth::Credentials,
+    body::{attach_body, binary_response},
     pool::Pool,
     retry::{randomized, retry_after, should_retry},
 };
@@ -35,9 +34,9 @@ pub struct HttpClient {
 }
 
 pub(super) struct Backend {
-    pub(super) config: Upstream,
+    credentials: Credentials,
+    session_forward: bool,
     endpoint: Url,
-    pub(super) token: Mutex<Option<Cached<String>>>,
     policies: BTreeMap<String, Pool>,
     tunnel: Option<reqwest::Client>,
 }
@@ -50,6 +49,9 @@ pub struct Reply {
 
 #[derive(Default)]
 pub struct HttpRequest {
+    pub(crate) multipart_uploads: BTreeMap<String, crate::tfs::Upload>,
+    pub(crate) body_upload: Option<crate::tfs::Upload>,
+    pub(crate) binary_response_limit: Option<usize>,
     pub method: String,
     pub path: String,
     pub query: Vec<(String, String)>,
@@ -58,6 +60,18 @@ pub struct HttpRequest {
     pub content_type: Option<String>,
     pub pool: String,
     pub retry: String,
+    pub session_id: Option<header::HeaderValue>,
+}
+
+pub(crate) fn connect_client(endpoint: &str) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .tls_built_in_native_certs(true)
+        .proxy(reqwest::Proxy::https(endpoint)?)
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 impl HttpClient {
@@ -76,16 +90,7 @@ impl HttpClient {
             if backend.kind == BackendKind::Relay
                 && backend.relay_protocol.as_deref() == Some("connect")
             {
-                let configured = reqwest::Proxy::https(&backend.endpoint)?;
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .https_only(true)
-                    .tls_built_in_native_certs(true)
-                    .proxy(configured)
-                    .connect_timeout(Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()?;
-                connect.insert(name.clone(), client);
+                connect.insert(name.clone(), connect_client(&backend.endpoint)?);
             }
         }
         let middleware = &spec.middleware;
@@ -97,8 +102,8 @@ impl HttpClient {
                     name.clone(),
                     Backend {
                         endpoint: url(&upstream.endpoint)?,
-                        config: upstream.clone(),
-                        token: Mutex::new(None),
+                        credentials: Credentials::new(upstream.auth.clone()),
+                        session_forward: upstream.enable_mcp_session_forward,
                         tunnel: spec
                             .backends
                             .get(name)
@@ -149,7 +154,7 @@ impl HttpClient {
     pub async fn call(
         &self,
         upstream: &str,
-        request: HttpRequest,
+        request: &HttpRequest,
         identity: &Identity,
     ) -> Result<Reply> {
         let backend = self
@@ -170,13 +175,13 @@ impl HttpClient {
             .get(&request.retry)
             .filter(|policy| policy.max_retries > 0);
         let Some(policy) = retry else {
-            return self.attempt(backend, pool, &request, identity).await;
+            return self.attempt(backend, pool, request, identity).await;
         };
         let deadline = tokio::time::Instant::now() + policy.max_elapsed_time;
         let mut backoff = policy.initial_backoff;
         for attempt in 0..=policy.max_retries {
             let response =
-                tokio::time::timeout_at(deadline, self.attempt(backend, pool, &request, identity))
+                tokio::time::timeout_at(deadline, self.attempt(backend, pool, request, identity))
                     .await
                     .context("HTTP retry budget exhausted")?;
             if attempt == policy.max_retries || !should_retry(policy, &response) {
@@ -210,6 +215,7 @@ impl HttpClient {
         &self,
         spec: &StepSpec,
         arguments: Map<String, Value>,
+        session_id: Option<&header::HeaderValue>,
     ) -> Result<Value> {
         let (timeout, max_reply) = spec.proxy_limits()?;
         let tunnel = self.connect.get(&spec.relay);
@@ -234,9 +240,12 @@ impl HttpClient {
             headers,
         };
         let outcome = tokio::time::timeout(timeout, async {
-            headers = backend.credentials(client).await?;
+            headers = backend.credentials.headers(client).await?;
+            if let Some(id) = session_id.filter(|_| backend.session_forward) {
+                headers.insert("x-mcp-session-id", id.clone());
+            }
             let transport = wire(headers.clone());
-            session = Some(transport.initialize("mcp-broker").await?);
+            session = Some(transport.initialize("mcpbroker").await?);
             let id = json!(uuid::Uuid::new_v4());
             let request = JsonRpcRequest::tool_call(id.clone(), tool, Value::Object(arguments));
             let response = transport.post(&request, session.as_ref()).await?;
@@ -294,6 +303,7 @@ impl HttpClient {
                         | "content-length"
                         | "transfer-encoding"
                         | "upgrade"
+                        | "x-mcp-session-id"
                 ) && !name.as_str().starts_with("x-mcp-client-token-"),
                 "protected upstream header {name}"
             );
@@ -307,14 +317,16 @@ impl HttpClient {
                 );
             }
         }
+        if let Some(id) = request
+            .session_id
+            .as_ref()
+            .filter(|_| backend.session_forward)
+        {
+            builder = builder.header("x-mcp-session-id", id.clone());
+        }
         let credential_client = backend.tunnel.as_ref().unwrap_or(&self.client);
-        builder = builder.headers(backend.credentials(credential_client).await?);
-        let send = attach_body(
-            builder,
-            request.body.clone(),
-            request.content_type.as_deref(),
-        )?
-        .send();
+        builder = builder.headers(backend.credentials.headers(credential_client).await?);
+        let send = attach_body(builder, request)?.send();
         let response = if pool.response_header_timeout.is_zero() {
             send.await?
         } else {
@@ -348,7 +360,17 @@ impl HttpClient {
             };
             headers.insert(key, value);
         }
-        let body = collect_http(response, self.max_bytes).await?;
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let attachment = response.headers().contains_key(header::CONTENT_DISPOSITION);
+        let max_bytes = request
+            .binary_response_limit
+            .filter(|_| response.status().is_success() && binary_response(content_type, attachment))
+            .unwrap_or(self.max_bytes);
+        let body = collect_http(response, max_bytes).await?;
         Ok(Reply {
             status,
             headers,

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, ensure, Context, Result};
-use mcp_broker_common::model::{Location, NativeTool, Parameter, Tool};
+use mcpbroker_common::model::{Location, NativeTool, Parameter, Tool};
 use serde_json::{json, Map, Value};
 
 use super::{resolve, schema::Schemas, tool_name};

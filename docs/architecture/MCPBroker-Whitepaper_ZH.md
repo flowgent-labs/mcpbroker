@@ -46,7 +46,7 @@ Local 与 Online 是创建模式。Host、Docker 和 K8S-Envoy 是工作负载�
 <a id="runtime-flow"></a>
 #### 2.1 运行时流
 
-![Agent 通过可选的 Envoy 入口访问 Broker，由 Broker 分派原生工具与虚拟工具](assets/mcp-broker-logical-architecture.svg)
+![Agent 通过可选的 Envoy 入口访问 Broker，由 Broker 分派原生工具与虚拟工具](assets/mcpbroker-logical-architecture.svg)
 
 Agent 可经 Envoy 或直连 Broker。启用 `broker.auth.oidc` 后，MCP 入口校验 bearer token。原生工具查询进程内的 OpenAPI 路由表，将参数绑定到路径、查询、请求头或请求体，再发往配置的上游。虚拟工具通过 `http` 直接访问命名上游，通过 `call` 复用原生工具，通过 `command` 委托 relay 执行白名单命令。上游可独立配置 OIDC 凭据。
 
@@ -57,7 +57,7 @@ Broker 实施实例并发上限和请求超时，流水线 HTTP 节点可配置�
 <a id="kubernetes-deployment"></a>
 #### 2.2 Kubernetes 部署视图
 
-![Controller 监听 VirtualMCPServer 资源，API 为每个实例部署一组 Broker Pod](assets/mcp-broker-physical-architecture.svg)
+![Controller 监听 VirtualMCPServer 资源，API 为每个实例部署一组 Broker Pod](assets/mcpbroker-physical-architecture.svg)
 
 Controller 监听 `VirtualMCPServer` 资源并将期望配置提交到 API。Kubernetes deployer 为每个实例创建一组 Deployment 和 Service，启用 Envoy 时再创建一条独立 HTTPRoute。Host 和 Docker 共用同一管理 API 和 manifest，由各自的 deployer 启动实例。
 
@@ -101,7 +101,7 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 
 ### 4. 工作负载部署
 
-`BrokerDeployer` 为通过校验的 manifest 启动和停止 workload。三种实现均启动同一个 `mcp-broker broker` 角色，注入配置与 manifest。
+`BrokerDeployer` 为通过校验的 manifest 启动和停止 workload。三种实现均启动同一个 `mcpbroker broker` 角色，注入配置与 manifest。
 
 | 模式 | 创建资源 | 服务端点 |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 | Docker | 通过 Docker Engine 启动的命名容器 | 发布端口或 Docker 网络容器名 |
 | K8S-Envoy | Namespace 内的 Secret、Deployment 和 Service，配置 Envoy 时再创建独立 HTTPRoute | 集群内 Service 的 `/mcp`，或 Gateway 的 `/mcp/<vms-name>` |
 
-工作负载名称采用 `mcp-broker-<vms-name>`。Pod 标签采用 `app.kubernetes.io/name=mcp-broker`、`mcp-broker/virtual-server=<vms-name>`。带前缀的名称超过 63 字符时，Service 使用确定性短名，Deployment 和 HTTPRoute 保留完整工作负载名。[部署指南](../../deploy/README.md)
+工作负载名称采用 `mcpbroker-<vms-name>`。Pod 标签采用 `app.kubernetes.io/name=mcpbroker`、`mcpbroker/virtual-server=<vms-name>`。带前缀的名称超过 63 字符时，Service 使用确定性短名，Deployment 和 HTTPRoute 保留完整工作负载名。[部署指南](../../deploy/README.md)
 
 ### 5. 配置与资源模型
 
@@ -124,9 +124,9 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 | `broker` | 虚拟服务身份，以及启动、认证、产物和受管工作负载配置。 |
 | `relayer` | 传输设置以及 proxy/server 配置 |
 
-框架段沿用 AuthGuard 的配置层次。API 和 broker 分别使用 `server.api.bind` 和 `server.broker.bind`。数据库和缓存通过各自的 `provider` 选择实现。本地 SQLite 默认采用 `.sqlite/mcp-broker.db`。`secret.provider` 在对应子系统使用时解析凭据引用。[部署配置](../../deploy/README.md#framework-configuration)
+框架段沿用 AuthGuard 的配置层次。API 和 broker 分别使用 `server.api.bind` 和 `server.broker.bind`。数据库和缓存通过各自的 `provider` 选择实现。SQLite 默认采用 `/opt/mcpbroker/.sqlite/mcpbroker.db`。`secret.provider` 在对应子系统使用时解析凭据引用。[部署配置](../../deploy/README.md#framework-configuration)
 
-虚拟服务资源使用 `apiVersion: mcpbroker.io/v1`、`kind: VirtualMCPServer`、`metadata` 和 `spec`。说明写在 `metadata.annotations["mcpbroker.io/description"]`，现有 manifest 的 `spec.description` 可继续读取。目录、管理 API 和 Kubernetes 使用同一资源形态。入库时只保留声明式内容，`resourceVersion`、`status` 等由 Kubernetes 管理的字段留在集群。[HTTPBin manifest](../../etc/manifests/mcpserver/httpbin-mcp-example.yaml)
+虚拟服务资源使用 `apiVersion: mcpbroker.io/v1`、`kind: VirtualMCPServer`、`metadata` 和 `spec`。说明写在 `metadata.annotations["mcpbroker.io/description"]`，现有 manifest 的 `spec.description` 可继续读取。目录、管理 API 和 Kubernetes 使用同一资源形态。入库时只保留声明式内容，`resourceVersion`、`status` 等由 Kubernetes 管理的字段留在集群。[HTTPBin manifest](../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml)
 
 [应用侧 JSON Schema](../../etc/manifests/schema/virtualmcpserver.v1.schema.json) 描述资源文档。[可安装的 Kubernetes CRD](../../deploy/helm/mcpbroker/crds/virtualmcpservers.mcpbroker.io.yaml) 本身属于 `apiextensions.k8s.io/v1`，内嵌 Kubernetes 使用的结构化 OpenAPI Schema，与应用侧 JSON Schema 共用 manifest 字段约定。CRD 提供 `mcpbroker.io/v1` 资源与 `status` 子资源。`v1.schema.json` 是 schema 文件的版本命名，资源协议版本由 `apiVersion` 决定。工具输入 Schema 和流水线中的任意 JSON 按需保留，工具引用和节点语义由应用层校验。[Kubernetes CRD 结构化 Schema](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/)
 
@@ -136,11 +136,11 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 
 | 方式 | 权威来源 | 实现机制 |
 | --- | --- | --- |
-| Migration DML | 通过变更评审的 `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | DML 将完整 manifest 写入 `virtual_mcp_server_desired`，所有者设为 `migration`。API 启动后及定期从数据库协调 workload。更新时递增 `generation`，将 manifest 设为 SQL `NULL` 表示删除。 |
+| Migration DML | 通过变更评审的 `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | DML 将完整资源写入 `virtual_mcp_servers.desired_manifest`，将 `desired_owner` 设为 `migration`。API 启动后及定期从数据库协调 workload。更新时递增 `desired_generation`，将 `desired_manifest` 设为 SQL `NULL` 表示删除。 |
 | 启动目录导入 | `broker.settings.manifests_dir` 下经评审的 YAML 或 JSON，默认 `etc/manifests/mcpserver` | 启动时扫描并校验所有资源文档，在一个事务中导入或更新本地记录。API 在 Local 模式下默认导入，Online 模式可通过 `broker.settings.import_manifests_on_start` 开启。Local Broker 优先读取显式配置的 manifest 文件，未指定文件时导入目录并从数据库读取指定实例。 |
-| Kubernetes GitOps | Git 中审批后的命名空间内 `VirtualMCPServer`，由 Helm、kubectl 或 GitOps 同步器应用 | `mcp-broker controller` watch 资源，向管理 API 提交 namespace、UID、generation 和 manifest。API 持久化期望状态、校验部署策略并调用选定 deployer。Controller 回写 `status.observedGeneration`、Ready 条件与 endpoint。删除时 finalizer 等待 workload 清理。 |
+| Kubernetes GitOps | Git 中审批后的命名空间内 `VirtualMCPServer`，由 Helm、kubectl 或 GitOps 同步器应用 | `mcpbroker controller` watch 资源，向管理 API 提交 namespace、UID、generation 和 manifest。API 持久化期望状态、校验部署策略并调用选定 deployer。Controller 回写 `status.observedGeneration`、Ready 条件与 endpoint。删除时 finalizer 等待 workload 清理。 |
 
-现有 Web 向导和 CLI 继续通过管理 API 创建在线实例。每个名字只有一个管理来源，应用拒绝跨来源覆盖。Kubernetes 所有权由 namespace 与 UID 共同确定，API 拒绝过期 generation。声明式配置发生变化时，API 以同名替换 workload。数据库分别保留期望配置和已应用配置，以便恢复中断的替换。替换期间服务可能短暂不可用。
+现有 Web 向导和 CLI 继续通过管理 API 创建在线实例。每个名字只有一个管理来源，应用拒绝跨来源覆盖。Kubernetes 所有权由 namespace 与 UID 共同确定，API 拒绝过期 generation。声明式配置发生变化时，API 以同名替换 workload。`virtual_mcp_servers` 对每个实例保留一行，在同一行独立记录期望状态和已应用配置，以便恢复中断的替换。实例和迁移账本均使用 UUIDv7 主键。替换期间服务可能短暂不可用。
 
 迁移脚本按带时区的时间戳排序并在构建时内嵌。每个版本的 DDL、DML 和 checksum 记录在同一事务中提交。SQLite 使用立即写事务，PostgreSQL 使用事务级 advisory lock。新变更追加新版本。[迁移加载器](../../src/common/build.rs) · [迁移执行器](../../src/common/src/storage/migration.rs)
 
@@ -149,7 +149,7 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 <a id="observability"></a>
 ### 7. 可观测性
 
-Prometheus 从 API 和受管 Kubernetes Broker 的管理端口采集 HTTP 请求指标，由 Grafana 展示吞吐、错误率和在途请求。启用 OpenTelemetry 后，API 和受管 Broker 通过 OTLP/gRPC 向 Jaeger 或配置的 Collector 导出链路。结构化日志记录 HTTP 请求、部署失败、relay offset 错误和命令退出状态。Host 模式将实例日志与渲染后的配置放在同一个工作负载目录。[Grafana 仪表盘](../../deploy/apm/grafana/mcpbroker-overview.json) · [Helm 观测配置](../../deploy/helm/mcpbroker/README.md#observability)
+Prometheus 从 API、Controller、Relay Bridge、Relay Server 和 Broker 工作负载的可选管理端口采集指标。Grafana 按基础设施工作负载展示 Linux 进程 CPU、常驻内存和采集可用性。虚拟服务面板展示副本负载、工具调用吞吐量、滚动成功率分位数，以及通过跨副本直方图计算的调用延迟 p50、p90 和 p99。启用 OpenTelemetry 后，API 和受管 Broker 通过 OTLP/gRPC 向 Jaeger 或配置的 Collector 导出链路。结构化日志记录 HTTP 请求、部署失败、relay offset 错误和命令退出状态。Host 模式将实例日志与渲染后的配置放在同一个工作负载目录。[Grafana 仪表盘](../../deploy/apm/grafana/mcpbroker-overview.json) · [Helm 观测配置](../../deploy/helm/mcpbroker/README.md#observability)
 
 <a id="rationale"></a>
 ## Rationale（设计理由）
@@ -197,7 +197,7 @@ MCP Relay 以两个 Go 二进制分别运行沙箱 HTTP proxy 和 host executor�
 | MCPFather `pkg/converter` 和客户端模板 | [OpenAPI 导入器](../../src/api/src/openapi/mod.rs)、[HTTP 客户端](../../src/broker/src/upstream/client.rs) | 从 OpenAPI 生成数据描述，在运行时绑定上游请求。 |
 | MCPFather `pkg/generator/mcpvirtual/{engine,node,pipeline}` | [Manifest 模型](../../src/common/src/model/manifest.rs)、[流水线执行器](../../src/broker/src/pipeline/engine.rs) | 使用 Tokio 和 jaq 运行，保留每次调用的上下文及终止节点语义。 |
 | MCP Relay `pkg/queue/` 和 `pkg/relay/rpc.go` | [文件队列](../../src/relay/src/transport/file_queue/mod.rs)、[JSON-RPC 模型](../../src/common/src/model/rpc.rs) | 保留完整记录读取、加密记录兼容、数字 ID 匹配和持久化 offset。 |
-| MCP Relay `pkg/{proxy,server}` | [Relay proxy](../../src/relay/src/proxy.rs) 和 [host server](../../src/relay/src/server.rs)、[命令执行器](../../src/relay/src/command/runner.rs) | 保留 proxy 与 host 分界，通过 transport 接口承载往返。 |
+| MCP Relay `pkg/{proxy,server}` | [Relay Bridge](../../src/relay/src/bridge.rs)、[宿主机 Server](../../src/relay/src/server.rs) 和 [命令执行器](../../src/relay/src/command/runner.rs) | 保留 proxy 与 host 分界，通过 transport 接口承载往返。 |
 
 ### 当前实现范围
 
@@ -218,10 +218,12 @@ Settings 风格命令权限按 deny、ask、allow 顺序求值。Host 端校验�
 | 验证范围 | 已登记的用例 |
 | --- | --- |
 | Manifest 契约 | 校验主配置、应用 JSON Schema、示例 manifest 以及 CRD 的资源组、类型和版本。[Rust 契约测试](../../src/common/tests/contracts.rs) |
-| OpenAPI、OIDC 与聚合 | 验证 OpenAPI 2 预览、OpenAPI 3 创建、上游 OIDC、流水线聚合与 HTTP 重试。[SonarQube scenarios](../../use-cases/sonarqube-mcp/verifier/scenarios.json) |
-| Relay 命令与产物 | 验证命名 MCP 转发、日志查询、无效时间窗口、stdout、stderr、共享产物与 offset。[Cloud Logging scenarios](../../use-cases/gcp-logging-mcp/verifier/scenarios.json) |
-| 命令权限与 GitOps | 验证写操作拒绝、固定 Flink 诊断流程，以及使用 Host deployer 的 Kubernetes CR 生命周期。[Flink scenarios](../../use-cases/k8s-flink-diagnosis-mcp/verifier/scenarios.json) |
-| 源实现回归 | 向 Go 与 Rust 运行时提交同一组 MCP 请求，并交叉核对旧版 relay 队列记录。[回归入口](../../use-cases/compare_sources.py) |
+| 金融运维故障排查 | 验证十个 MCP 服务、OpenAPI 导入、OIDC、流水线聚合、加密队列命令、签名产物、Flink 写权限及 Kubernetes 资源生命周期。[场景清单](../../use-cases/autonomy-troubleshooting-operations/verifier/scenarios.json) |
+| Native 文件传输 | 通过 API 创建 Host Broker，验证二进制上传和下载、签名链接复用、大小限制以及按 backend 关闭会话透传。[场景 29](../../use-cases/autonomy-troubleshooting-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
+| Broker 可观测性 | 验证管理端口的存活与就绪检查，以及 Prometheus 请求计数、错误计数和在途请求指标。[场景 30](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s30_broker_metrics.py) |
+| Grafana 看板 | 注册两个虚拟服务，经 Relay 产生成功与失败调用，核对 Prometheus 精确计数，并通过 Playwright 校验看板曲线。[场景 32](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s32_grafana.py) |
+| Docker 工作负载生命周期 | 通过 API 创建 Docker Broker，校验容器入口和所有权标签，调用工具并验证容器已删除。[场景 31](../../use-cases/autonomy-troubleshooting-operations/verifier/infra/s31_docker_lifecycle.py) |
+| 源实现回归 | 向 Go 与 Rust 运行时提交同一组 MCP 请求，并交叉核对旧版 relay 队列记录。[回归入口](../../use-cases/autonomy-troubleshooting-operations/util/compare_sources.py) |
 
 GCP 和 Flink 用例参考 MCPFather 的 Cloud Logging 和 Flink 示例。Flink 用例为 mock 可执行程序启用写操作，并校验传给 stdin 的 manifest 的命名空间和资源类型。
 

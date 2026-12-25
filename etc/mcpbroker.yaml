@@ -58,7 +58,7 @@ cache:
     nodes: []
     username: "default"
     password: "${MCPBROKER_CACHE_REDIS_PASSWORD}"
-    key_prefix: mcp-broker
+    key_prefix: mcpbroker
     connection_timeout: 3s
     response_timeout: 6s
     retries: 8
@@ -69,7 +69,7 @@ cache:
 storage:
   provider: SQLite
   sqlite:
-    url: "sqlite://./.sqlite/mcp-broker.db"
+    url: "sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db"
     max_connections: 5
     connect_timeout: 5s
   postgres:
@@ -89,7 +89,7 @@ secret:
   file:
     directory: etc/secrets
   kubernetes:
-    mount_path: /var/run/secrets/mcp-broker
+    mount_path: /var/run/secrets/mcpbroker
     workload_env_secret: null
   workload_env: []
 

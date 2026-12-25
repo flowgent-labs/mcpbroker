@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::FileQueueConfig,
     model::rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
 };

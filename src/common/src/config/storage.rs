@@ -31,7 +31,7 @@ pub struct SqliteConfig {
 impl Default for SqliteConfig {
     fn default() -> Self {
         Self {
-            url: "sqlite://./.sqlite/mcp-broker.db".into(),
+            url: "sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db".into(),
             max_connections: 5,
             connect_timeout: Duration::from_secs(5),
         }

@@ -160,6 +160,7 @@
               "url": {"type": "string"},
               "relay_protocol": {"const": "connect"},
               "relay": {"type": "string"},
+              "enable_mcp_session_forward": {"type": "boolean"},
               "auth": {"type": "object"},
               "auth_header": {"type": "string"},
               "auth_env": {"type": "string"},
@@ -236,6 +237,7 @@
           "type": "string",
           "format": "uri"
         },
+        "enable_mcp_session_forward": {"type": "boolean", "default": true},
         "auth": {
           "type": "object",
           "additionalProperties": false,

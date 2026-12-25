@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     model::{validate_name, DeploymentMode, Manifest},
     route::request::read_body,
     storage::VirtualServerRecord,
@@ -40,7 +40,7 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
         deployment: manifest.spec.deployment,
         source: entry.source,
         management_origin: entry.management_owner.as_deref().map(|owner| {
-            if owner == mcp_broker_common::model::resource::MIGRATION_OWNER {
+            if owner == mcpbroker_common::model::resource::MIGRATION_OWNER {
                 "migration"
             } else {
                 "kubernetes"

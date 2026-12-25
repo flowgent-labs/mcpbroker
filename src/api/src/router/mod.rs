@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::{self, Authenticator},
     route::{request::origin_allowed, response::limit_http},

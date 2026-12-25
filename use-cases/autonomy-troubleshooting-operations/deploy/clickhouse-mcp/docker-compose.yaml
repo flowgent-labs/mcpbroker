@@ -1,0 +1,18 @@
+services:
+  clickhouse-mcp:
+    profiles: [live-troubleshooting]
+    image: ghcr.io/clickhouse/mcp-clickhouse:0.7
+    pull_policy: never
+    environment:
+      CLICKHOUSE_HOST: clickhouse-server
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_USER: report_reader
+      CLICKHOUSE_PASSWORD: fixture-reader
+      CLICKHOUSE_SECURE: "false"
+      CLICKHOUSE_MCP_SERVER_TRANSPORT: http
+      CLICKHOUSE_MCP_BIND_HOST: "0.0.0.0"
+      CLICKHOUSE_MCP_AUTH_DISABLED: "true"
+      CLICKHOUSE_MCP_ALLOWED_HOSTS: clickhouse-mcp:8000,localhost:8000,127.0.0.1:8000
+    depends_on:
+      clickhouse-server:
+        condition: service_healthy

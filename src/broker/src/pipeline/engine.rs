@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
 use futures::{future::BoxFuture, stream, StreamExt, TryStreamExt};
-use mcp_broker_common::{
+use mcpbroker_common::{
     model::{Step, StepKind, StepSpec},
     utils::json::string,
 };
@@ -159,7 +159,13 @@ async fn run_step(
             };
             let body = service
                 .native
-                .call(service.http, &spec.tool, args, &caller.identity)
+                .call(
+                    service.http,
+                    &spec.tool,
+                    args,
+                    &caller.identity,
+                    caller.session_id.as_ref(),
+                )
                 .await?;
             parse_response(body.as_bytes(), &spec.parse)
         }
@@ -169,7 +175,10 @@ async fn run_step(
                 .iter()
                 .map(|(name, reference)| Ok((name.clone(), scope.resolve(reference)?)))
                 .collect::<Result<Map<_, _>>>()?;
-            service.http.call_mcp(spec, arguments).await
+            service
+                .http
+                .call_mcp(spec, arguments, caller.session_id.as_ref())
+                .await
         }
         StepKind::Http => {
             let query = spec
@@ -192,10 +201,12 @@ async fn run_step(
                 content_type,
                 pool: spec.pool.clone(),
                 retry: spec.retry.clone(),
+                session_id: caller.session_id.clone(),
+                ..HttpRequest::default()
             };
             let reply = service
                 .http
-                .call(&spec.upstream, http, &caller.identity)
+                .call(&spec.upstream, &http, &caller.identity)
                 .await?;
             ensure!(
                 (200..300).contains(&reply.status),

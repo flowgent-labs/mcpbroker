@@ -254,7 +254,7 @@ impl Manifest {
             }
             if let Some(relay) = &backend.relay {
                 ensure!(
-                    backend.kind == BackendKind::Upstream
+                    matches!(backend.kind, BackendKind::Upstream | BackendKind::Command)
                         && self
                             .spec
                             .backends

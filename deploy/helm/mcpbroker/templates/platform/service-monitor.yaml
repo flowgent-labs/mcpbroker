@@ -1,0 +1,29 @@
+{{- $monitor := .Values.mcpbroker.observability.serviceMonitor }}
+{{- if $monitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    {{- with $monitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      mcpbroker.io/metrics: "true"
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace | quote }}]
+  endpoints:
+    - port: mgmt
+      path: {{ printf "%s%s" (trimSuffix "/" (default "/" .Values.mcpbroker.config.mgmt.context_path)) .Values.mcpbroker.config.mgmt.metrics.path | quote }}
+      interval: {{ $monitor.interval | quote }}
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_service_label_app_kubernetes_io_component]
+          targetLabel: component
+        - sourceLabels: [__meta_kubernetes_service_label_mcpbroker_virtual_server]
+          targetLabel: virtual_server
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+{{- end }}

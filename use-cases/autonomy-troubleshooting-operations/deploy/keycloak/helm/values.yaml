@@ -1,0 +1,3 @@
+image: registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0
+imagePullPolicy: Never
+realmConfig: ""

@@ -51,7 +51,7 @@ pub struct KubernetesSecrets {
 impl Default for KubernetesSecrets {
     fn default() -> Self {
         Self {
-            mount_path: "/var/run/secrets/mcp-broker".into(),
+            mount_path: "/var/run/secrets/mcpbroker".into(),
             workload_env_secret: None,
         }
     }

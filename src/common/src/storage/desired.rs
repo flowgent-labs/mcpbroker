@@ -29,8 +29,8 @@ impl DesiredResource {
 impl VirtualServerStore {
     pub async fn desired(&self, name: &str) -> Result<Option<DesiredResource>> {
         Ok(sqlx::query_as(
-            "SELECT name, owner, generation, manifest AS document
-             FROM virtual_mcp_server_desired WHERE name = $1",
+            "SELECT name, desired_owner AS owner, desired_generation AS generation, desired_manifest AS document
+             FROM virtual_mcp_servers WHERE name = $1 AND desired_owner IS NOT NULL",
         )
         .bind(name)
         .fetch_optional(&self.0)
@@ -39,12 +39,10 @@ impl VirtualServerStore {
 
     pub async fn all_desired(&self) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar(
-            "SELECT desired.name FROM virtual_mcp_server_desired AS desired
-             WHERE desired.manifest IS NOT NULL OR EXISTS (
-                 SELECT 1 FROM virtual_mcp_servers AS active
-                 WHERE active.name = desired.name AND active.management_owner = desired.owner
-             )
-             ORDER BY desired.name",
+            "SELECT name FROM virtual_mcp_servers
+             WHERE desired_owner IS NOT NULL
+               AND (desired_manifest IS NOT NULL OR management_owner = desired_owner)
+             ORDER BY name",
         )
         .fetch_all(&self.0)
         .await?)
@@ -58,20 +56,33 @@ impl VirtualServerStore {
         previous_owner: Option<&str>,
     ) -> Result<bool> {
         let result = sqlx::query(
-            "INSERT INTO virtual_mcp_server_desired (name, owner, generation, manifest)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (name) DO UPDATE SET owner = excluded.owner,
-                 generation = excluded.generation, manifest = excluded.manifest
-             WHERE (virtual_mcp_server_desired.owner = excluded.owner
-                    AND virtual_mcp_server_desired.manifest IS NOT NULL
-                    AND virtual_mcp_server_desired.generation <= excluded.generation)
-                OR (virtual_mcp_server_desired.owner = $5
-                    AND virtual_mcp_server_desired.manifest IS NULL)",
+            "INSERT INTO virtual_mcp_servers (
+                 id, name, desired_owner, desired_generation, desired_manifest, tags, updated_at, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+             ON CONFLICT (name) DO UPDATE SET desired_owner = excluded.desired_owner,
+                 desired_generation = excluded.desired_generation, desired_manifest = excluded.desired_manifest,
+                 tags = CASE WHEN virtual_mcp_servers.applied_manifest IS NULL
+                     THEN excluded.tags ELSE virtual_mcp_servers.tags END,
+                 status = CASE WHEN virtual_mcp_servers.applied_manifest IS NULL
+                     THEN 'pending' ELSE virtual_mcp_servers.status END,
+                 updated_at = excluded.updated_at
+             WHERE (virtual_mcp_servers.applied_manifest IS NULL
+                    OR virtual_mcp_servers.management_owner = excluded.desired_owner)
+               AND (virtual_mcp_servers.desired_owner IS NULL
+                    OR (virtual_mcp_servers.desired_owner = excluded.desired_owner
+                        AND virtual_mcp_servers.desired_manifest IS NOT NULL
+                        AND virtual_mcp_servers.desired_generation <= excluded.desired_generation)
+                    OR (virtual_mcp_servers.desired_owner = $8
+                        AND virtual_mcp_servers.desired_manifest IS NULL
+                        AND virtual_mcp_servers.applied_manifest IS NULL))",
         )
+        .bind(uuid::Uuid::now_v7().to_string())
         .bind(&manifest.metadata.name)
         .bind(owner)
         .bind(generation)
         .bind(serde_json::to_string(manifest)?)
+        .bind(serde_json::to_string(&manifest.metadata.labels)?)
+        .bind(chrono::Utc::now().to_rfc3339())
         .bind(previous_owner)
         .execute(&self.0)
         .await?;
@@ -80,11 +91,13 @@ impl VirtualServerStore {
 
     pub async fn mark_resource_deleted(&self, name: &str, owner: &str) -> Result<()> {
         sqlx::query(
-            "UPDATE virtual_mcp_server_desired SET manifest = NULL
-             WHERE name = $1 AND owner = $2",
+            "UPDATE virtual_mcp_servers SET desired_manifest = NULL, updated_at = $3,
+                 status = CASE WHEN applied_manifest IS NULL THEN 'deleted' ELSE status END
+             WHERE name = $1 AND desired_owner = $2",
         )
         .bind(name)
         .bind(owner)
+        .bind(chrono::Utc::now().to_rfc3339())
         .execute(&self.0)
         .await?;
         Ok(())

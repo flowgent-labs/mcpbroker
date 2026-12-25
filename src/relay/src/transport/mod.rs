@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{RelayConfig, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
 };

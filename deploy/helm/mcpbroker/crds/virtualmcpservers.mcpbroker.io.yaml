@@ -105,6 +105,8 @@ spec:
                   properties:
                     endpoint:
                       type: string
+                    enable_mcp_session_forward:
+                      type: boolean
                     auth:
                       type: object
                       properties:

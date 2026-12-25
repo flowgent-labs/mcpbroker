@@ -12,7 +12,7 @@ use bollard::{
     Docker,
 };
 
-use mcp_broker_common::{config::Config, model::Manifest};
+use mcpbroker_common::{config::Config, model::Manifest};
 
 use super::{ready, render, timeout, workload_name, BrokerDeployer};
 
@@ -74,9 +74,9 @@ impl BrokerDeployer for DockerBrokerDeployer {
         };
         let container = ContainerConfig {
             image: Some(settings.image.clone()),
-            entrypoint: Some(vec!["mcp-broker".into()]),
+            entrypoint: Some(vec!["mcpbroker".into()]),
             cmd: Some(
-                ["--config", "/tmp/mcp-broker-config.yaml", "broker"]
+                ["--config", "/tmp/mcpbroker-config.yaml", "broker"]
                     .map(str::to_owned)
                     .to_vec(),
             ),
@@ -110,15 +110,15 @@ impl BrokerDeployer for DockerBrokerDeployer {
             let (rendered, manifest) = render(
                 manifest,
                 config,
-                Path::new("/tmp/mcp-broker-manifest.yaml"),
+                Path::new("/tmp/mcpbroker-manifest.yaml"),
                 settings.container_port,
                 false,
                 None,
             )?;
             let mut archive = tar::Builder::new(Vec::new());
             for (path, data) in [
-                ("mcp-broker-config.yaml", rendered),
-                ("mcp-broker-manifest.yaml", manifest),
+                ("mcpbroker-config.yaml", rendered),
+                ("mcpbroker-manifest.yaml", manifest),
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(data.len() as u64);
@@ -204,8 +204,8 @@ async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> R
 
 fn labels(name: &str) -> HashMap<String, String> {
     HashMap::from([
-        ("app.kubernetes.io/name".into(), "mcp-broker".into()),
-        ("mcp-broker/virtual-server".into(), name.into()),
+        ("app.kubernetes.io/name".into(), "mcpbroker".into()),
+        ("mcpbroker/virtual-server".into(), name.into()),
     ])
 }
 

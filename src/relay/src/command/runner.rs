@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{ensure, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{CommandConfig, CommandStdinPolicy},
     model::{command::decode_command_stdin, rpc::RpcError},
 };

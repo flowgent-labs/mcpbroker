@@ -1,6 +1,6 @@
 # Shared local stack. Use the existing image built from deploy/docker/Dockerfile.
 x-runtime: &runtime
-  image: ${MCPBROKER_IMAGE:-mcp-broker:local}
+  image: ${MCPBROKER_IMAGE:-mcpbroker:local}
   entrypoint: [/bin/sh, /etc/mcpbroker-entrypoint.sh]
 
 services:
@@ -13,7 +13,7 @@ services:
     volumes:
       - ./config/mcpbroker-entrypoint.sh:/etc/mcpbroker-entrypoint.sh:ro
       - ${MCPBROKER_CONFIG_FILE:-./config/mcpbroker.yaml}:/etc/mcpbroker/mcpbroker.yaml:ro
-      - sqlite:/opt/mcp-broker/.sqlite
+      - sqlite:/opt/mcpbroker/.sqlite
     ports:
       - 127.0.0.1:${MCPBROKER_API_PORT:-8081}:8081
     depends_on:

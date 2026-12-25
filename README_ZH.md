@@ -27,10 +27,11 @@
 
 ```sh
 cargo build --locked
-./target/debug/mcp-broker -c etc/mcpbroker.yaml broker
+export MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db
+./target/debug/mcpbroker -c etc/mcpbroker.yaml broker
 ```
 
-本地模式扫描 [etc/manifests/mcpserver](etc/manifests/mcpserver) 并导入 `.sqlite/mcp-broker.db`，随后在 `http://127.0.0.1:8081/mcp` 运行 `httpbin-mcp`。
+本地模式扫描 [etc/manifests/mcpserver](etc/manifests/mcpserver) 并导入 `.sqlite/mcpbroker.db`，随后在 `http://127.0.0.1:8081/mcp` 运行 `httpbin-mcp`。
 
 ```sh
 curl -fsS http://127.0.0.1:8081/mcp \
@@ -46,20 +47,20 @@ curl -fsS http://127.0.0.1:8081/mcp \
 ```sh
 npm --prefix web ci
 npm --prefix web run build
-./target/debug/mcp-broker -c etc/mcpbroker.yaml api
-./target/debug/mcp-broker -c etc/mcpbroker.yaml console
+./target/debug/mcpbroker -c etc/mcpbroker.yaml api
+./target/debug/mcpbroker -c etc/mcpbroker.yaml console
 ```
 
 命令行支持 `list`、`show NAME`、`create FILE`、`delete NAME` 和 `quit`。访问启用 OIDC 的管理 API 时设置 `MCP_BROKER_TOKEN`。所有子命令均支持 `-E <file>`。
 
-控制面支持版本化 Migration DML、启动时导入 manifest 目录，以及由 `mcp-broker controller` 监听的 Kubernetes 自定义资源。[三种声明式创建和修改方式](docs/architecture/MCPBroker-Whitepaper_ZH.md#declarative-resource-inputs)
+控制面支持版本化 Migration DML、启动时导入 manifest 目录，以及由 `mcpbroker controller` 监听的 Kubernetes 自定义资源。[三种声明式创建和修改方式](docs/architecture/MCPBroker-Whitepaper_ZH.md#declarative-resource-inputs)
 
 ## 部署
 
 | 模式 | 控制面依赖 | 受管资源 |
 | --- | --- | --- |
-| Host | 本机二进制和可写工作负载目录 | `mcp-broker-<name>` 子进程 |
-| Docker | Docker Engine 和预加载镜像 | `mcp-broker-<name>` 容器 |
+| Host | 本机二进制和可写工作负载目录 | `mcpbroker-<name>` 子进程 |
+| Docker | Docker Engine 和预加载镜像 | `mcpbroker-<name>` 容器 |
 | K8S-Envoy | Kubernetes，按需安装 Gateway API 和 Envoy | Secret、Deployment、Service、可选 HTTPRoute |
 | File Relay | 共享项目目录和一致的队列密钥 | VM proxy、host worker、请求与响应队列及 offset |
 
@@ -73,7 +74,7 @@ cargo test --workspace --locked
 npm --prefix web run build
 ```
 
-每个用例可独立启动和验证。[SonarQube](use-cases/sonarqube-mcp) · [GCP Logging](use-cases/gcp-logging-mcp) · [Flink 诊断](use-cases/k8s-flink-diagnosis-mcp)
+通过 Docker Compose 启动并验证十个 MCP 服务。[线上故障排查用例](use-cases/autonomy-troubleshooting-operations)
 
 ## 许可证
 

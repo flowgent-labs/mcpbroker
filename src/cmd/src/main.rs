@@ -1,10 +1,13 @@
 mod console;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use clap::{ArgGroup, Parser, Subcommand};
-use mcp_broker_common::{apm::logging, config::Config};
+use mcpbroker_common::{
+    apm::{logging, metrics},
+    config::Config,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Enterprise-grade stateless MCP broker")]
@@ -64,22 +67,28 @@ fn main() -> Result<()> {
         .build()?
         .block_on(async {
             let service_name = match &cli.command {
-                Command::Api => "mcp-broker-api",
-                Command::Broker => "mcp-broker",
-                Command::Controller => "mcp-broker-controller",
-                Command::Relay { bridge: true, .. } => "mcp-broker-relay-bridge",
-                Command::Relay { .. } => "mcp-broker-relay-server",
-                Command::Console { .. } => "mcp-broker-console",
+                Command::Api => "mcpbroker-api",
+                Command::Broker => "mcpbroker",
+                Command::Controller => "mcpbroker-controller",
+                Command::Relay { bridge: true, .. } => "mcpbroker-relay-bridge",
+                Command::Relay { .. } => "mcpbroker-relay-server",
+                Command::Console { .. } => "mcpbroker-console",
             };
             let _telemetry = logging::init(&config.logging, &config.mgmt.otel, service_name)?;
+            let _management = if matches!(&cli.command, Command::Controller | Command::Relay { .. })
+            {
+                metrics::start(&config.mgmt, Arc::new(metrics::Metrics::default()), None).await?
+            } else {
+                None
+            };
             match cli.command {
-                Command::Api => mcp_broker_api::run(config).await,
-                Command::Controller => mcp_broker_controller::run(&config.broker.controller).await,
-                Command::Broker => mcp_broker_runtime::run(config).await,
+                Command::Api => mcpbroker_api::run(config).await,
+                Command::Controller => mcpbroker_controller::run(&config.broker.controller).await,
+                Command::Broker => mcpbroker_runtime::run(config).await,
                 Command::Relay { bridge: true, .. } => {
-                    mcp_broker_relay::run_bridge(&config.relayer).await
+                    mcpbroker_relay::run_bridge(&config.relayer).await
                 }
-                Command::Relay { .. } => mcp_broker_relay::run_server(&config.relayer).await,
+                Command::Relay { .. } => mcpbroker_relay::run_server(&config.relayer).await,
                 Command::Console { url } => console::run(&config, url).await,
             }
         })

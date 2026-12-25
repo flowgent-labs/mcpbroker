@@ -11,6 +11,8 @@ pub struct Backend {
     pub endpoint: String,
     pub auth: UpstreamAuth,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_mcp_session_forward: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_header: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_env: Option<String>,
@@ -63,6 +65,7 @@ impl Backend {
         }
         Ok(Upstream {
             endpoint: self.endpoint.clone(),
+            enable_mcp_session_forward: self.enable_mcp_session_forward.unwrap_or(true),
             auth,
         })
     }

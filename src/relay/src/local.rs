@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use mcp_broker_common::{config::CommandConfig, model::rpc::RpcError};
+use mcpbroker_common::{config::CommandConfig, model::rpc::RpcError};
 use serde_json::Value;
 
 use crate::command::Runner;

@@ -5,6 +5,7 @@ mod native;
 mod pipeline;
 mod router;
 mod server;
+mod tfs;
 mod upstream;
 
 pub use server::run;

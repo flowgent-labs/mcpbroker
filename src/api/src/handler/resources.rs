@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     auth::oidc::Identity,
     model::resource::{AppliedResource, ApplyResource, KubernetesOwner},
     route::request::read_body,

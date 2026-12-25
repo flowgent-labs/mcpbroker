@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{RelayConfig, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
     route::server::serve,

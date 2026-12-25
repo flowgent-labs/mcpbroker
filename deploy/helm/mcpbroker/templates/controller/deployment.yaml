@@ -51,6 +51,11 @@ spec:
             {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
           resources:
             {{- toYaml .Values.mcpbroker.controller.resources | nindent 12 }}
+          {{- if .Values.mcpbroker.config.mgmt.enabled }}
+          ports:
+            - name: mgmt
+              containerPort: {{ .Values.mcpbroker.config.mgmt.port }}
+          {{- end }}
           volumeMounts:
             {{- if $bundle }}
             {{- include "mcpbroker.roleBundleMount" $role | trim | nindent 12 }}
@@ -60,7 +65,7 @@ spec:
               readOnly: true
             {{- if $tokenSecret }}
             - name: api-token
-              mountPath: /var/run/secrets/mcp-broker-controller
+              mountPath: /var/run/secrets/mcpbroker-controller
               readOnly: true
             {{- end }}
             {{- if $csi }}

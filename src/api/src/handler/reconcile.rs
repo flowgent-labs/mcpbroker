@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 use axum::http::StatusCode;
-use mcp_broker_common::{
+use mcpbroker_common::{
     model::{
         resource::{AppliedResource, ApplyResource, KubernetesOwner},
         validate_name, DeploymentMode, Manifest,
@@ -163,7 +163,7 @@ impl ControlPlane {
         }
         if !self
             .store
-            .reserve(&manifest, Some(&desired.owner))
+            .reserve(&manifest, Some((&desired.owner, desired.generation)))
             .await
             .map_err(ApiError::internal)?
         {

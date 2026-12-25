@@ -1,19 +1,30 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use mcp_broker_common::{auth::oidc::discover, cache::Cached};
+use mcpbroker_common::{auth::oidc::discover, cache::Cached, model::UpstreamAuth};
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
-use super::client::Backend;
+pub(crate) struct Credentials {
+    auth: UpstreamAuth,
+    token: Mutex<Option<Cached<String>>>,
+}
 
-impl Backend {
-    pub(super) async fn credentials(
+impl Credentials {
+    pub(crate) fn new(auth: UpstreamAuth) -> Self {
+        Self {
+            auth,
+            token: Mutex::new(None),
+        }
+    }
+
+    pub(crate) async fn headers(
         &self,
         client: &reqwest::Client,
     ) -> Result<reqwest::header::HeaderMap> {
         use reqwest::header::{self, HeaderName, HeaderValue};
         let mut headers = header::HeaderMap::new();
-        let auth = &self.config.auth;
+        let auth = &self.auth;
         if let Some(token) = self.access_token(client).await? {
             let name = auth
                 .header
@@ -35,8 +46,8 @@ impl Backend {
                 ),
                 "backend credential header conflicts with the transport"
             );
-            let value = if name == header::AUTHORIZATION && !token.starts_with("Bearer ") {
-                format!("Bearer {token}")
+            let value = if name == header::AUTHORIZATION {
+                authorization_value(&token)
             } else {
                 token
             };
@@ -57,17 +68,15 @@ impl Backend {
         Ok(headers)
     }
 
-    pub(super) async fn access_token(&self, client: &reqwest::Client) -> Result<Option<String>> {
-        let cfg = &self.config.auth.oidc;
+    async fn access_token(&self, client: &reqwest::Client) -> Result<Option<String>> {
+        let cfg = &self.auth.oidc;
         if !cfg.enabled {
             return read_secret(
-                self.config.auth.env.as_deref().or(self
-                    .config
-                    .auth
-                    .static_auth
-                    .web_token_env
-                    .as_deref()),
-                self.config.auth.static_auth.web_token_file.as_deref(),
+                self.auth
+                    .env
+                    .as_deref()
+                    .or(self.auth.static_auth.web_token_env.as_deref()),
+                self.auth.static_auth.web_token_file.as_deref(),
             )
             .await;
         }
@@ -121,4 +130,48 @@ pub(super) async fn read_secret(env: Option<&str>, file: Option<&str>) -> Result
         std::env::var(env).with_context(|| format!("read credential environment variable {env}"))
     })
     .transpose()
+}
+
+fn authorization_value(token: &str) -> String {
+    let token = token.trim();
+    let scheme = token.split_once(' ').map(|(scheme, _)| scheme);
+    if token.is_empty()
+        || scheme.is_some_and(|scheme| {
+            scheme.eq_ignore_ascii_case("basic") || scheme.eq_ignore_ascii_case("bearer")
+        })
+    {
+        token.to_owned()
+    } else {
+        format!("Bearer {token}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_basic_and_bearer_credentials() {
+        assert_eq!(authorization_value("Basic fixture"), "Basic fixture");
+        assert_eq!(authorization_value("bEaReR fixture"), "bEaReR fixture");
+        assert_eq!(authorization_value("fixture"), "Bearer fixture");
+    }
+
+    #[tokio::test]
+    async fn sends_basic_from_a_file_with_the_configured_cookie() {
+        let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("token");
+        let cookie = root.path().join("cookie");
+        std::fs::write(&token, "Basic fixture\n").unwrap();
+        std::fs::write(&cookie, "name=fixture\n").unwrap();
+        let mut auth = UpstreamAuth::default();
+        auth.static_auth.web_token_file = Some(token.to_string_lossy().into_owned());
+        auth.static_auth.cookie_token_file = Some(cookie.to_string_lossy().into_owned());
+        let credentials = Credentials::new(auth);
+        let headers = credentials.headers(&reqwest::Client::new()).await.unwrap();
+        assert_eq!(headers["authorization"], "Basic fixture");
+        assert!(headers["authorization"].is_sensitive());
+        assert_eq!(headers["cookie"], "name=fixture");
+        assert!(headers["cookie"].is_sensitive());
+    }
 }

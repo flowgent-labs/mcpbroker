@@ -7,7 +7,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use mcp_broker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
+use mcpbroker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
 
 use super::{render, timeout, workload_name, BrokerDeployer};
 

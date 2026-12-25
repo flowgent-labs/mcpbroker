@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use mcp_broker_common::model::{input_validator, Tool};
+use mcpbroker_common::model::{input_validator, Tool};
 use serde_json::{Map, Value};
 
 pub(crate) struct InputSchemas(BTreeMap<String, jsonschema::Validator>);

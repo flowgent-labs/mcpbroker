@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mcp_broker_common::model::rpc::RpcError;
+use mcpbroker_common::model::rpc::RpcError;
 use serde_json::json;
 
 use super::policy::{denied, invalid};

@@ -8,13 +8,13 @@ Use an image built from the project's Dockerfile and available to your cluster. 
 
 ```sh
 helm upgrade --install mcpbroker deploy/helm/mcpbroker \
-  --namespace mcp-broker --create-namespace \
-  --set mcpbroker.image.repository=registry.example.org/platform/mcp-broker \
+  --namespace mcpbroker --create-namespace \
+  --set mcpbroker.image.repository=registry.example.org/platform/mcpbroker \
   --set mcpbroker.image.tag=0.1.0 \
   --set mcpbroker.persistence.enabled=true
 ```
 
-The default SQLite path is `/opt/mcp-broker/.sqlite/mcp-broker.db`. Persistence uses an `emptyDir` by default. Set `mcpbroker.persistence.enabled=true` for a PVC, or name an existing claim with `mcpbroker.persistence.existingClaim`. Running one API owner per workload namespace prevents multiple API instances from reconciling the same resources. Applications can use external PostgreSQL and Redis Cluster or enable the corresponding packaged dependencies. Configure `mcpbroker.config.storage` and `mcpbroker.config.cache` for the resulting endpoints, credentials and trust settings. The bundled TLS profiles require certificate Secrets at `postgresql.tls.certificatesSecret` and `redis_cluster.tls.certificatesSecret` when enabled.
+The default SQLite path is `/opt/mcpbroker/.sqlite/mcpbroker.db`. Persistence uses an `emptyDir` by default. Set `mcpbroker.persistence.enabled=true` for a PVC, or name an existing claim with `mcpbroker.persistence.existingClaim`. Running one API owner per workload namespace prevents multiple API instances from reconciling the same resources. Applications can use external PostgreSQL and Redis Cluster or enable the corresponding packaged dependencies. Configure `mcpbroker.config.storage` and `mcpbroker.config.cache` for the resulting endpoints, credentials and trust settings. The bundled TLS profiles require certificate Secrets at `postgresql.tls.certificatesSecret` and `redis_cluster.tls.certificatesSecret` when enabled.
 
 Use the port-forward command in Helm's release notes to open the console. With no gateway configured, an MCP resource's `status.endpoint` points to its cluster Service. To deploy the packaged HTTPBin resource, set `mcpbroker.example.enabled=true` and allow `httpbin.org` in `mcpbroker.config.broker.allowed_upstream_hosts`. Use distinct names for resources managed by the API and other declarative sources.
 
@@ -45,7 +45,7 @@ The Kubernetes subcommand renders the Secret YAML to stdout. Use `--dry-run` to 
 ```sh
 deploy/helm/mcpbroker/bootstrap/secret-setup.sh \
   --component controller --env-file /secure/mcpbroker-controller.env \
-  kubernetes --namespace mcp-broker --dry-run
+  kubernetes --namespace mcpbroker --dry-run
 ```
 
 The cloud and Vault subcommands publish the role bundle and emit a Helm values fragment containing references. Review the plan with `--dry-run`, then pass the generated role fragments to Helm with `-f`. Both fragments use the same `secrets.provider`. Use `--help` for encryption, replication and policy options. On a chart-created ServiceAccount, set workload identity annotations under `mcpbroker.api.serviceAccount.annotations` or `mcpbroker.controller.serviceAccount.annotations`.
@@ -64,7 +64,7 @@ Set `mcpbroker.config.mgmt.otel.enabled=true` and configure an OTLP/gRPC endpoin
 
 ```sh
 helm lint deploy/helm/mcpbroker
-helm template mcpbroker deploy/helm/mcpbroker --namespace mcp-broker --include-crds
+helm template mcpbroker deploy/helm/mcpbroker --namespace mcpbroker --include-crds
 ```
 
 Helm installs the [checked-in CRD](crds/virtualmcpservers.mcpbroker.io.yaml) on first installation. Keep shared manifest fields aligned with the [application JSON Schema](../../../etc/manifests/schema/virtualmcpserver.v1.schema.json) when either schema changes. Apply reviewed CRD updates explicitly because Helm upgrades do not update resources in `crds/`.

@@ -22,7 +22,7 @@ cache:
 storage:
   provider: SQLite
   sqlite:
-    url: sqlite:///opt/mcp-broker/.sqlite/mcp-broker.db
+    url: sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db
   postgres:
     url: postgresql://postgresql:5432/mcpbroker?sslmode=verify-full
     username: mcpbroker
@@ -32,7 +32,7 @@ secret:
 broker:
   virtual_mcp_server:
     name: httpbin-mcp
-    manifest: etc/manifests/mcpserver/httpbin-mcp-example.yaml
+    manifest: etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml
   settings:
     mode: online
   auth:

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::ControllerConfig,
     model::{
         resource::{AppliedResource, ApplyResource, KubernetesOwner},

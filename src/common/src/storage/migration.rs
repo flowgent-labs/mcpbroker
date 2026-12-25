@@ -33,13 +33,29 @@ pub(super) async fn apply(pool: &AnyPool, kind: StorageProvider) -> Result<()> {
             (transaction, POSTGRES)
         }
     };
-    sqlx::query(
+    let uuid_check = match kind {
+        StorageProvider::Postgres => {
+            "id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'"
+        }
+        StorageProvider::Sqlite => {
+            "length(id) = 36 AND length(replace(id, '-', '')) = 32
+            AND substr(id, 9, 1) = '-' AND substr(id, 14, 1) = '-'
+            AND substr(id, 19, 1) = '-' AND substr(id, 24, 1) = '-'
+            AND substr(id, 15, 1) = '7' AND substr(id, 20, 1) IN ('8', '9', 'a', 'b')
+            AND id NOT GLOB '*[^0-9a-f-]*'"
+        }
+    };
+    sqlx::query(&format!(
         "CREATE TABLE IF NOT EXISTS mcp_broker_migrations (
-            version TEXT PRIMARY KEY,
+            id TEXT NOT NULL PRIMARY KEY CHECK ({uuid_check}),
+            version TEXT NOT NULL UNIQUE,
             checksum TEXT NOT NULL,
-            applied_at TEXT NOT NULL
+            status TEXT NOT NULL DEFAULT 'applied' CHECK (status = 'applied'),
+            tags TEXT NOT NULL DEFAULT '{{}}',
+            updated_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
         )",
-    )
+    ))
     .execute(&mut *transaction)
     .await?;
     let mut applied: std::collections::BTreeMap<String, String> =
@@ -83,8 +99,10 @@ pub(super) async fn apply(pool: &AnyPool, kind: StorageProvider) -> Result<()> {
                 .with_context(|| format!("apply DML migration {}", migration.version))?;
         }
         sqlx::query(
-            "INSERT INTO mcp_broker_migrations (version, checksum, applied_at) VALUES ($1, $2, $3)",
+            "INSERT INTO mcp_broker_migrations (id, version, checksum, updated_at, created_at)
+             VALUES ($1, $2, $3, $4, $4)",
         )
+        .bind(uuid::Uuid::now_v7().to_string())
         .bind(migration.version)
         .bind(checksum)
         .bind(chrono::Utc::now().to_rfc3339())

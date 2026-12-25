@@ -11,7 +11,7 @@ use kube::{
     runtime::{controller::Controller, watcher},
     Api, Client,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::ControllerConfig,
     model::{validate_name, GROUP, KIND, PLURAL, VERSION},
     utils::shutdown::shutdown,

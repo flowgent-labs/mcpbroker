@@ -12,7 +12,7 @@ Broker startup and web settings use `broker.settings`. Authentication, artifact 
 
 Configure `server.tls.certificate_base64` and `private_key_base64` together for native HTTPS. Managed broker workloads use HTTP to their runtime or terminating gateway. `broker.deployment.replica_count` applies to the Kubernetes deployer.
 
-`storage.provider` selects `SQLite` or `Postgres`, and `cache.provider` selects `Memory` or `Redis`. Local SQLite defaults to `.sqlite/mcp-broker.db`. To keep using an existing database, set `storage.sqlite.url` to its current path. PostgreSQL credentials belong in `storage.postgres.username` and `password`. Redis mode uses a Redis Cluster and caches public OIDC discovery metadata and JWKS. `cache.memory.ttl` sets the broker's OIDC metadata lifetime with either backend. The other Memory settings control local cache capacity and eviction. Pass the selected cache's credential references to managed workloads through their credential environment or mounts.
+`storage.provider` selects `SQLite` or `Postgres`, and `cache.provider` selects `Memory` or `Redis`. SQLite defaults to `/opt/mcpbroker/.sqlite/mcpbroker.db`. To keep using an existing database, set `storage.sqlite.url` to the file path inside the current mount. PostgreSQL credentials belong in `storage.postgres.username` and `password`. Redis mode uses a Redis Cluster and caches public OIDC discovery metadata and JWKS. `cache.memory.ttl` sets the broker's OIDC metadata lifetime with either backend. The other Memory settings control local cache capacity and eviction. Pass the selected cache's credential references to managed workloads through their credential environment or mounts.
 
 `secret.provider` selects environment variables (`Env`), a local secrets directory (`File`), or a Kubernetes Secret volume (`Kubernetes`) to resolve `${NAME}` references. Database, cache and listener TLS resolve credentials when they start. For the Kubernetes deployer, `secret.kubernetes.workload_env_secret` selects the workload Secret. With the Kubernetes secret provider, the deployer also mounts that Secret under `secret.kubernetes.mount_path`. The `MCPBROKER__` prefix and double underscores address nested configuration keys, for example `MCPBROKER__STORAGE__POSTGRES__MAX_CONNECTIONS=20`.
 
@@ -27,7 +27,7 @@ Host mode launches the current executable with `broker`, writes one config and o
 The Dockerfile builds the console from its lockfile in the Web stage and copies the generated assets into the broker runtime. Build from the repository root.
 
 ```sh
-docker build -f deploy/docker/Dockerfile -t mcp-broker:local .
+docker build -f deploy/docker/Dockerfile -t mcpbroker:local .
 ```
 
 The runtime image runs as UID/GID 65532 and serves the bundled SPA and federation entry from `web/dist`. Override `RUST_IMAGE`, `NODE_IMAGE` and `RUNTIME_IMAGE` with approved mirrors as needed. The `fixtures` target includes Python and OpenSSL for the use-case containers. Bind-mounted data and relay directories need write access for UID/GID 65532.
@@ -36,7 +36,7 @@ Set `broker.deploy.allowed_modes` to include `docker`. Set `broker.deploy.image`
 
 ## Kubernetes and Envoy
 
-Install the [Helm chart](helm/mcpbroker/README.md) for the API, controller, and CRD. The Kubernetes deployer creates a Secret, Deployment, and ClusterIP Service per VirtualMCPServer. The pod runs `mcp-broker broker` with its manifest and does not mount a service-account token.
+Install the [Helm chart](helm/mcpbroker/README.md) for the API, controller, and CRD. The Kubernetes deployer creates a Secret, Deployment, and ClusterIP Service per VirtualMCPServer. The pod runs `mcpbroker broker` with its manifest and does not mount a service-account token.
 
 For optional Envoy ingress, enable the chart's `gateway` values or configure `broker.deploy.gateway_hostname`, `gateway_name`, and the matching listener. The Gateway must allow HTTPRoutes from the workload namespace. Each workload gets a dedicated HTTPRoute at `/mcp/<name>` and its OIDC protected-resource metadata path. The route rewrites the MCP request to the broker's `/mcp`. Without ingress, the endpoint points to the internal Service. [Gateway API HTTPRoute](https://gateway-api.sigs.k8s.io/guides/http-routing/)
 
@@ -47,15 +47,17 @@ Use `secret.kubernetes.workload_env_secret` and `secret.workload_env` to provide
 Mount the host project at `/workspace` in the VM. For interoperability with the current MCP Relay, set `relayer.transport.file.mbox_vm_path` to `/workspace/.cache` and `mbox_host_path` to the corresponding absolute mailbox on the host. The server scans the workspace and its immediate children. The VM process uses the local proxy HTTP endpoint.
 
 ```sh
-mcp-broker -c etc/mcpbroker.yaml relay --bridge
-mcp-broker -c etc/mcpbroker.yaml relay --server
+mcpbroker -c etc/mcpbroker.yaml relay --bridge
+mcpbroker -c etc/mcpbroker.yaml relay --server
 ```
 
 Both roles accept the same YAML with a `relayer` section. Place upstreams, relay peers and command policies under `relayer.backends`. A backend accepts the fields defined for its kind. Each command backend requires an explicit execution policy to grant host commands.
 
 A command step selects its endpoint through `spec.backend` and sends MCP `tools/call` over JSON-RPC 2.0. The Relay name is `<backend>__<tool name>`, with any configured hop namespaces prepended. To bridge a sandbox over a shared mailbox, point the backend at the file-queue Relay Bridge. To send over HTTP directly, use the Relay Server's MCP listener or a CONNECT bridge.
 
-For CONNECT, set `relayer.transport.type: connect` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. The final server allows CONNECT only to HTTPS origins listed in `relayer.backends`. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [Local topology verifier](../use-cases/verify_relay_topology.py)
+For CONNECT, set `relayer.transport.type: connect` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. The final server allows CONNECT only to HTTPS origins listed in `relayer.backends`. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [Local topology verifier](../use-cases/autonomy-troubleshooting-operations/util/verify_relay_topology.py)
+
+A virtual `kind: command` backend can set `relay` to a `kind: relay` backend with `relay_protocol: connect`. The command backend's `endpoint` is the HTTPS MCP origin approved by the Relay Server. [CONNECT command verifier](../use-cases/autonomy-troubleshooting-operations/verifier/relay/s02_connect_command.py)
 
 Mailbox mode writes `app.log` and `app.out`, with byte offsets in `app.idx` and `app.out.idx`. The configured `encrypt_key` takes precedence over `MCP_RELAY_QUEUE_KEY`. With neither set, the host provisions `.git/objects/k/relay.queue-key` under the root mailbox and reuses an existing key from the previous workspace location. The proxy waits for this file. Set an explicit shared key when the VM can mount only a child workspace. Stop both peers and archive the queue files before changing the key or upgrading a plaintext mailbox. New mailbox records use the source relay's authenticated v2 encoding and can read v1 records with the same key.
 
@@ -77,17 +79,25 @@ A command uses literal argv in settings-style mode. On macOS and Linux, `shell: 
 
 A command step can set `stdinBase64` to a Base64 string or a template that resolves to a string. The Broker forwards it as `stdin_base64` in JSON-RPC. Relay decodes a single-line standard Base64 payload of at most 64 KiB and writes it directly to the child process before closing stdin.
 
-The [Flink manifest](../etc/manifests/mcpserver/k8s-flink-diagnosis-mcp-example.yaml) exposes `k8s_flink_deployment_apply` with `manifest_stdin_base64` and `k8s_flink_deployment_delete` with `name`. Apply parses one reviewed application-mode FlinkDeployment with a client dry-run, checks the existing target, and sends only the validated resource to `kubectl apply -f -`. The [host Relay policy](../etc/manifests/mcpserver/README.md#flink-host-relay-policy) pins the namespace, executable, argv and kubeconfig. Enable the required tool and the host's write rule after configuring the approved namespace and a scoped kubeconfig. Commands need an explicit stdin policy. Use `flink_deployment` for kubectl and `raw` only for an approved executable that reads literal data.
+The [Flink manifest](../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) exposes `k8s_flink_deployment_apply` with `manifest_stdin_base64` and `k8s_flink_deployment_delete` with `name`. Apply parses one reviewed application-mode FlinkDeployment with a client dry-run, checks the existing target, and sends only the validated resource to `kubectl apply -f -`. The [host Relay policy](../etc/manifests/mcpserver/README.md#flink-host-relay-policy) pins the namespace, executable, argv and kubeconfig. Enable the required tool and the host's write rule after configuring the approved namespace and a scoped kubeconfig. Commands need an explicit stdin policy. Use `flink_deployment` for kubectl and `raw` only for an approved executable that reads literal data.
 
 ### Signed artifact downloads
 
 Set `broker.artifacts.directory` to the absolute directory where the broker can see the Relay VM mailbox artifacts, and reference an operator-managed random key of at least 32 bytes in `broker.artifacts.signing_key`. Mount the directory read-only in the broker. For file output, the Broker adds a signed `artifact.url` and `expires_at` when it can verify the published file. The link expires after `broker.artifacts.ttl` and can be reused until expiry. The same public MCP URL serves the file, including behind the instance HTTPRoute.
 
-The [GCP diagnostic manifest](../use-cases/gcp-logging-mcp/deploy/gcp-logging-mcp/manifest.yaml) includes BigQuery, Cloud SQL PostgreSQL and Cloud Storage examples. Query tools use fixed SQL, enumerated targets and configured BigQuery Connections. Storage tools accept an exact object location and use `output.stream: stdout` for downloads. Allow sufficient time for the transfer in `server.write_timeout_seconds`, the command step timeout, and both relay timeouts. Replace the fixture targets and grant the relay identity the appropriate read permissions before deploying those tools.
+The [troubleshooting catalog](../use-cases/autonomy-troubleshooting-operations/#mcp-server-catalog) provides separate BigQuery, Cloud SQL PostgreSQL and Cloud Storage manifests. Query tools use fixed SQL, enumerated targets and configured BigQuery Connections. Storage tools accept an exact object location and use `output.stream: stdout` for downloads. Allow sufficient time for the transfer in `broker.settings.write_timeout_seconds`, the command step timeout, and both relay timeouts. Replace the example targets and grant the relay identity the appropriate read permissions before deploying those tools.
 
 ### Remote MCP tool wrappers
 
-Use a `proxy` pipeline step to call a fixed `tool` on a named `upstream`. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Each step negotiates its own MCP session and uses only configured upstream credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../etc/manifests/mcpserver/clickhouse-mcp-example.yaml)
+Use a `proxy` pipeline step to call a fixed `tool` on a named `upstream`. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Each step negotiates its own MCP session and uses only configured upstream credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml)
+
+### Native tool file transfer
+
+To enable TFS, set `broker.tfs.directory` to an absolute writable directory and set `broker.tfs.signing_key` to a secret reference. Each virtual server gets its own upload and download directories. Configure `ttl` and `max_bytes` to bound retention and transfer size. A Broker using local TFS storage needs one replica or a shared writable directory across replicas.
+
+Clients can upload a file to `POST /_/tfs/upload/{name}` and pass the returned URI as `@file://…` to a native tool with a binary or multipart OpenAPI request. The Broker consumes the upload after a successful forward. Binary native responses return the MCPFather TFS descriptor with a signed download URL that is reusable until expiry. File references are scoped to the virtual server's upload directory. Managed Envoy routes also expose TFS under the instance MCP URL.
+
+The Broker returns `Mcp-Session-Id` on initialization. It forwards a subsequent request's session ID to HTTP upstreams as `X-MCP-Session-ID`. Set `enable_mcp_session_forward: false` under the specific upstream or backend to disable forwarding for that destination.
 
 ## Declarative resources
 
@@ -96,21 +106,29 @@ Use a `proxy` pipeline step to call a fixed `tool` on a named `upstream`. Map ar
 Add a new `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/` directory for the database dialect used by the control plane. Use an empty or comment-only `init.ddl.sql` for a data-only change. Put the manifest JSON in `init.dml.sql` and rebuild the binary. The API reconciles desired rows after the migration is applied.
 
 ```sql
-INSERT INTO virtual_mcp_server_desired (name, owner, generation, manifest)
+INSERT INTO virtual_mcp_servers (
+    id, name, desired_owner, desired_generation, desired_manifest, updated_at, created_at
+)
 VALUES (
+    '019b0000-0000-7000-8000-000000000001',
     'httpbin-sql',
     'migration',
     1,
-    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","upstream":{"default":{"endpoint":"https://httpbin.org"}},"nativeTools":[{"name":"GetUuid","method":"GET","path":"/uuid"}]}}'
+    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"default":{"kind":"upstream","endpoint":"https://httpbin.org"}},"nativeTools":[{"name":"GetUuid","method":"GET","path":"/uuid"}]}}',
+    CAST(CURRENT_TIMESTAMP AS TEXT),
+    CAST(CURRENT_TIMESTAMP AS TEXT)
 )
 ON CONFLICT (name) DO UPDATE SET
-    generation = excluded.generation,
-    manifest = excluded.manifest
-WHERE virtual_mcp_server_desired.owner = 'migration'
-  AND virtual_mcp_server_desired.generation < excluded.generation;
+    desired_generation = excluded.desired_generation,
+    desired_manifest = excluded.desired_manifest,
+    status = CASE WHEN virtual_mcp_servers.applied_manifest IS NULL
+        THEN 'pending' ELSE virtual_mcp_servers.status END,
+    updated_at = excluded.updated_at
+WHERE virtual_mcp_servers.desired_owner = 'migration'
+  AND virtual_mcp_servers.desired_generation < excluded.desired_generation;
 ```
 
-Use a higher generation for a new desired manifest. To request cleanup, set `manifest = NULL` and increment `generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
+Generate a distinct UUIDv7 per new resource. Use a higher generation for a new desired manifest. To request cleanup, set `desired_manifest = NULL` and increment `desired_generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
 
 ### Startup manifest directory
 

@@ -14,7 +14,7 @@ use axum::{
     routing::any,
     Json, Router,
 };
-use mcp_broker_common::{config::Config, model::Manifest};
+use mcpbroker_common::{config::Config, model::Manifest};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -22,7 +22,9 @@ const NAME: &str = "clickhouse_etl_job_runs_recent";
 const SESSION: &str = "clickhouse-session";
 const PROTOCOL: &str = "2025-03-26";
 const SELECT: &str =
-    "SELECT job_name, status, started_at FROM etl_dev.job_runs ORDER BY started_at DESC LIMIT ";
+    "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `started_at` DESC LIMIT ";
+const CUSTOM_SELECT: &str =
+    "SELECT `status`, `job_name` FROM `etl_dev`.`job_runs` ORDER BY `job_name` ASC LIMIT 16";
 
 #[derive(Default)]
 struct Counters {
@@ -49,7 +51,7 @@ async fn verify_clickhouse_proxy() {
     let token = files.path().join("upstream-token");
     std::fs::write(&token, "fixture-gateway-token").unwrap();
     let mut manifest = Manifest::parse(include_str!(
-        "../../../etc/manifests/mcpserver/clickhouse-mcp-example.yaml"
+        "../../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
     let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();
@@ -70,7 +72,7 @@ async fn verify_clickhouse_proxy() {
     config.server.broker.bind = listen;
     config.broker.virtual_mcp_server.name = manifest.metadata.name;
     config.broker.virtual_mcp_server.manifest = file;
-    let broker = tokio::task::spawn_local(mcp_broker_runtime::run(config));
+    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(config));
     let client = reqwest::Client::new();
     let health = format!("http://{listen}/healthz");
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -107,6 +109,8 @@ async fn verify_clickhouse_proxy() {
         json!({"query":"SELECT 1"}),
         json!({"limit":201}),
         json!({"limit":"10"}),
+        json!({"columns": ["unknown_column"]}),
+        json!({"columns": ["status", "status"]}),
     ] {
         let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
             .send()
@@ -135,9 +139,12 @@ async fn verify_clickhouse_proxy() {
         (13, "response id", true),
         (14, "upstream response exceeds", true),
         (15, "HTTP 307", true),
+        (16, "custom rows", false),
     ] {
         let args = if limit == 0 {
             json!({})
+        } else if limit == 16 {
+            json!({"limit": limit, "columns": ["status", "job_name"], "order_by": "job_name", "order_direction": "asc"})
         } else {
             json!({"limit":limit})
         };
@@ -155,7 +162,7 @@ async fn verify_clickhouse_proxy() {
             "{text}"
         );
     }
-    assert_eq!(counters.closed.load(Ordering::Relaxed), 7);
+    assert_eq!(counters.closed.load(Ordering::Relaxed), 8);
     broker.abort();
     remote.abort();
 }
@@ -194,6 +201,9 @@ async fn clickhouse(State(counters): State<Arc<Counters>>, request: Request) -> 
     let args = request["params"]["arguments"].as_object().unwrap();
     assert_eq!(args.len(), 1);
     let query = args["query"].as_str().unwrap();
+    if query == CUSTOM_SELECT {
+        return Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"custom rows"}]}})).into_response();
+    }
     let limit = query.strip_prefix(SELECT).expect(query);
     let result = match limit {
         "10" => serde_json::from_str(r#"{"content":[{"type":"text","text":"unprojected"}],"structuredContent":{"rows":[{"started_at_ns":9223372036854775809}]}}"#).unwrap(),

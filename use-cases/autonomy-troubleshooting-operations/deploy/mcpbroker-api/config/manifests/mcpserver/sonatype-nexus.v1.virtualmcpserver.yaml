@@ -1,0 +1,108 @@
+# Adapted from MCPFather's sonatypenexus-example-config.yaml.
+# Set a Nexus API endpoint with read access to the repositories to be searched.
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: sonatype-nexus
+  annotations:
+    mcpbroker.io/description: Find recent Maven artifact versions in Nexus Repository.
+spec:
+  backends:
+    default:
+      kind: upstream
+      endpoint: https://nexus.example.com
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+  nativeTools:
+    - name: ListSearch
+      exposed: false
+      method: GET
+      path: /service/rest/v1/search
+      parameters:
+        - name: maven.groupId
+          in: query
+        - name: maven.artifactId
+          in: query
+        - name: format
+          in: query
+        - name: sort
+          in: query
+        - name: direction
+          in: query
+      inputSchema:
+        type: object
+        properties:
+          maven.groupId: &id001
+            type: string
+          maven.artifactId: *id001
+          format: *id001
+          sort: *id001
+          direction: *id001
+        required:
+          - maven.groupId
+          - maven.artifactId
+  virtualTools:
+    - name: find_maven_any_version
+      enabled: true
+      description: |
+        Resolve the top 5 versions (latest first) for a Maven artifact given its groupId and artifactId. No firewall quarantine safe filtering.
+      annotations:
+        readOnlyHint: true
+        destructiveHint: false
+        idempotentHint: true
+        openWorldHint: true
+      inputSchema:
+        type: object
+        required:
+          - mavenGroupId
+          - mavenArtifactId
+        properties:
+          mavenGroupId:
+            type: string
+            description: Maven group ID, e.g. "com.fasterxml.jackson.core".
+          mavenArtifactId:
+            type: string
+            description: Maven artifact ID, e.g. "jackson-databind".
+      pipeline:
+        - id: search
+          kind: call
+          spec:
+            tool: ListSearch
+            parse: json
+            args:
+              maven.groupId: $input.mavenGroupId
+              maven.artifactId: $input.mavenArtifactId
+              format: maven2
+              sort: version
+              direction: desc
+        - id: top5
+          kind: jq
+          spec:
+            from: $search
+            expr: |
+              [.items[:5] | .[] | {
+                group,
+                name,
+                version,
+                repository,
+                downloadUrl: (((.assets // [])[0] // {}) | .downloadUrl)
+              }]
+        - id: result
+          kind: return
+          spec:
+            from: $top5
+            vars:
+              groupId: $input.mavenGroupId
+              artifactId: $input.mavenArtifactId
+            expr: |
+              {
+                coordinate: "\($groupId):\($artifactId)",
+                totalFound: (. | length),
+                versions: [.[] | .version],
+                components: .
+              }

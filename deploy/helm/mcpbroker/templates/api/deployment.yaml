@@ -1,5 +1,5 @@
 {{- if .Values.mcpbroker.api.enabled }}
-{{- $role := dict "root" . "role" "api" "container" "mcp-broker-api" }}
+{{- $role := dict "root" . "role" "api" "container" "mcpbroker-api" }}
 {{- $bundle := include "mcpbroker.roleSecretName" $role }}
 {{- $provider := include "mcpbroker.secretsProvider" . }}
 {{- $config := include "mcpbroker.config" . | fromYaml }}
@@ -37,7 +37,7 @@ spec:
       securityContext:
         {{- include "mcpbroker.podSecurityContext" . | nindent 8 }}
       containers:
-        - name: mcp-broker-api
+        - name: mcpbroker-api
           image: {{ include "mcpbroker.image" . | quote }}
           imagePullPolicy: {{ .Values.mcpbroker.image.pullPolicy }}
           args:
@@ -77,7 +77,7 @@ spec:
               mountPath: /etc/mcpbroker
               readOnly: true
             - name: sqlite
-              mountPath: /opt/mcp-broker/.sqlite
+              mountPath: /opt/mcpbroker/.sqlite
             {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
             - name: credentials
               mountPath: /var/run/secrets/mcpbroker-csi

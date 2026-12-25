@@ -1,0 +1,45 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: native-file-transfer
+  annotations:
+    mcpbroker.io/description: Verify native binary upload, signed download and upstream session handling.
+spec:
+  deployment: host
+  auth:
+    oidc:
+      enabled: false
+  backends:
+    default:
+      kind: upstream
+      endpoint: http://mock-business-customer-api-service:8080
+      auth:
+        oidc:
+          enabled: false
+    private:
+      kind: upstream
+      endpoint: http://mock-business-customer-api-service:8080
+      enable_mcp_session_forward: false
+      auth:
+        oidc:
+          enabled: false
+  nativeTools:
+    - name: Download
+      method: GET
+      path: /fixture/files/download
+    - name: CheckPrivateSession
+      method: GET
+      path: /fixture/files/session
+      upstream: private
+    - name: SlowResponse
+      method: GET
+      path: /fixture/files/slow
+    - name: Upload
+      method: POST
+      path: /fixture/files/upload
+      bodyContentTypes: [multipart/form-data]
+      inputSchema:
+        type: object
+        required: [body]
+        properties:
+          body: {type: string, format: binary}

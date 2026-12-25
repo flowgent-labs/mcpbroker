@@ -1,0 +1,82 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: clickhouse-proxy
+  annotations:
+    mcpbroker.io/description: Read recent ETL job runs through an approved ClickHouse MCP server.
+spec:
+  backends:
+    mcp-relay-proxy:
+      kind: relay
+      endpoint: http://127.0.0.1:8080/
+      # relay_protocol: connect  # Requires a direct relay and an approved HTTPS origin.
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+    clickhouse-mcp:
+      kind: upstream
+      endpoint: https://clickhouse-mcp.internal.example.com/mcp
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+  virtualTools:
+    - name: clickhouse_etl_job_runs_recent
+      description: Read recent ETL job runs from the configured ClickHouse table.
+      annotations: {readOnlyHint: true}
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          database: {type: string, enum: [etl_dev], default: etl_dev}
+          table_name: {type: string, enum: [job_runs], default: job_runs}
+          columns:
+            type: array
+            description: Columns to return from the approved table.
+            items:
+              type: string
+              enum: &job_run_columns [job_name, status, &default_order_column started_at]
+            minItems: 1
+            uniqueItems: true
+            default: *job_run_columns
+          order_by:
+            type: string
+            description: Sort column among the selected columns. Defaults to started_at when selected, otherwise the first selected column.
+            enum: *job_run_columns
+          order_direction: {type: string, enum: [asc, desc], default: desc}
+          limit: {type: integer, minimum: 1, maximum: 200, default: 10}
+      pipeline:
+        - id: sql
+          kind: jq
+          spec:
+            from: $input
+            vars:
+              default_order_by: *default_order_column
+            expr: |
+              def quoted: "`" + . + "`";
+              .columns as $columns
+              | (.order_by // (if $columns | any(.[]; . == $default_order_by) then $default_order_by else $columns[0] end)) as $order
+              | if $columns | any(.[]; . == $order)
+                then "SELECT \($columns | map(quoted) | join(", ")) FROM \(.database | quoted).\(.table_name | quoted) ORDER BY \($order | quoted) \(.order_direction | ascii_upcase) LIMIT \(.limit)"
+                else error("order_by must be included in columns") end
+        - id: rows
+          kind: proxy
+          spec:
+            relay: mcp-relay-proxy
+            upstream: clickhouse-mcp
+            tool: run_query
+            vars: {query: $sql}
+            timeout: 20s
+            maxResponseBytes: 1048576
+        - id: done
+          kind: return
+          spec:
+            from: $rows
+            expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'

@@ -13,7 +13,7 @@ use axum::{
 };
 use futures::StreamExt;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use mcp_broker_common::config::{ArtifactConfig, SecretConfig};
+use mcpbroker_common::config::{ArtifactConfig, SecretConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{fs::File, io::AsyncReadExt, sync::Semaphore};
@@ -140,13 +140,20 @@ impl Artifacts {
         else {
             return next.run(request).await;
         };
+        self.download(&token, None).await
+    }
+
+    pub(crate) async fn download(&self, token: &str, name: Option<&str>) -> Response {
         if token.len() > 2048 {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let Ok(claims) = decode::<Claims>(&token, &self.decode_key, &self.validation) else {
+        let Ok(claims) = decode::<Claims>(token, &self.decode_key, &self.validation) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         let claims = claims.claims;
+        if name.is_some_and(|name| name != claims.name) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let Ok(permit) = self.downloads.clone().try_acquire_owned() else {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         };
@@ -186,7 +193,7 @@ impl Artifacts {
                 && name.len() <= 255
                 && name
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)),
             "invalid artifact filename"
         );
         let path = self.directory.join(name);

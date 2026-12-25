@@ -1,5 +1,5 @@
 [package]
-name = "mcp-broker-relay"
+name = "mcpbroker-relay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +19,7 @@ hex.workspace = true
 hmac.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
-mcp-broker-common.workspace = true
+mcpbroker-common.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true

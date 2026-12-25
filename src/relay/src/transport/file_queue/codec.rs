@@ -6,7 +6,7 @@ use aes_gcm::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
-use mcp_broker_common::config::FileQueueConfig;
+use mcpbroker_common::config::FileQueueConfig;
 use sha2::{Digest, Sha256};
 
 use super::encryption::{self, MailboxEncryption};

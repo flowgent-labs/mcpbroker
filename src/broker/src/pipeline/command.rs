@@ -1,21 +1,22 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{BrokerConfig, CommandConfig, CommandPermissions, HttpRoleConfig, ServerMode},
     model::{
-        command::decode_command_stdin,
-        relay_tool_name,
-        rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
-        url, BackendKind, ManifestSpec, StepSpec, Upstream,
+        command::decode_command_stdin, relay_tool_name, rpc::JsonRpcRequest, url, BackendKind,
+        ManifestSpec, StepSpec,
     },
-    route::response::collect_http,
+    route::mcp::read_reply,
 };
-use mcp_broker_relay::LocalCommand;
+use mcpbroker_relay::LocalCommand;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::artifact::Artifacts;
+use crate::{
+    artifact::Artifacts,
+    upstream::{connect_client, Credentials},
+};
 
 use super::context::{parse_response, Scope};
 
@@ -28,7 +29,12 @@ pub(crate) struct CommandClient {
 
 enum CommandBackend {
     Local(LocalCommand),
-    Relay(Upstream, Option<Duration>),
+    Relay {
+        endpoint: reqwest::Url,
+        tunnel: Option<reqwest::Client>,
+        credentials: Credentials,
+        timeout: Option<Duration>,
+    },
 }
 
 impl CommandClient {
@@ -78,7 +84,23 @@ impl CommandClient {
                         .as_deref()
                         .map(humantime::parse_duration)
                         .transpose()?;
-                    CommandBackend::Relay(spec.resolve_command_backend(name)?, timeout)
+                    let upstream = spec.resolve_command_backend(name)?;
+                    CommandBackend::Relay {
+                        endpoint: url(&upstream.endpoint)?,
+                        tunnel: backend
+                            .relay
+                            .as_ref()
+                            .map(|name| {
+                                let peer = spec
+                                    .backends
+                                    .get(name)
+                                    .context("unknown command CONNECT relay")?;
+                                connect_client(&peer.endpoint)
+                            })
+                            .transpose()?,
+                        credentials: Credentials::new(upstream.auth),
+                        timeout,
+                    }
                 };
                 Ok((name.clone(), command_backend))
             })
@@ -143,16 +165,27 @@ impl CommandClient {
             CommandBackend::Local(local) => tokio::time::timeout(timeout, local.execute(params))
                 .await?
                 .map_err(command_error)?,
-            CommandBackend::Relay(relay, limit) => {
+            CommandBackend::Relay {
+                endpoint,
+                tunnel,
+                credentials,
+                timeout: limit,
+            } => {
                 let name = relay_tool_name(&spec.via, &spec.backend, tool_name);
                 let request = JsonRpcRequest::tool_call(json!(Uuid::new_v4()), name, params);
                 let timeout = limit.map_or(timeout, |limit| limit.min(timeout));
-                self.execute_rpc(relay, &request, timeout)
-                    .await?
-                    .get_mut("structuredContent")
-                    .map(Value::take)
-                    .filter(Value::is_object)
-                    .context("relay returned no command result")?
+                self.execute_rpc(
+                    tunnel.as_ref().unwrap_or(&self.client),
+                    endpoint,
+                    credentials,
+                    &request,
+                    timeout,
+                )
+                .await?
+                .get_mut("structuredContent")
+                .map(Value::take)
+                .filter(Value::is_object)
+                .context("relay returned no command result")?
             }
         };
         let output = &expected_output;
@@ -188,43 +221,31 @@ impl CommandClient {
 
     async fn execute_rpc(
         &self,
-        upstream: &Upstream,
+        client: &reqwest::Client,
+        endpoint: &reqwest::Url,
+        credentials: &Credentials,
         request: &JsonRpcRequest,
         timeout: Duration,
     ) -> Result<Value> {
-        let mut client = self
-            .client
-            .post(url(&upstream.endpoint)?)
+        let response = client
+            .post(endpoint.clone())
             .timeout(timeout)
-            .json(request);
-        let auth = &upstream.auth;
-        if let Some(env) = auth
-            .env
-            .as_deref()
-            .or(auth.static_auth.web_token_env.as_deref())
-        {
-            let value = std::env::var(env).context("read relay backend credential")?;
-            let name = auth.header.as_deref().unwrap_or("authorization");
-            if name.eq_ignore_ascii_case("authorization") && !value.starts_with("Bearer ") {
-                client = client.bearer_auth(value);
-            } else {
-                client = client.header(name, value);
-            }
-        }
-        let response = client.send().await?;
-        let status = response.status();
-        let reply: JsonRpcResponse =
-            serde_json::from_slice(&collect_http(response, self.max_bytes).await?)
-                .with_context(|| format!("invalid relay response ({status})"))?;
-        ensure!(
-            reply.jsonrpc == "2.0" && id_key(&reply.id) == request.id.as_ref().and_then(id_key),
-            "relay response ID mismatch"
-        );
+            .headers(credentials.headers(client).await?)
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(request)
+            .send()
+            .await?;
+        let reply = read_reply(response, request.id.as_ref(), self.max_bytes)
+            .await?
+            .context("missing relay response")?;
         reply.into_result().map_err(command_error)
     }
 }
 
-fn command_error(error: mcp_broker_common::model::rpc::RpcError) -> anyhow::Error {
+fn command_error(error: mcpbroker_common::model::rpc::RpcError) -> anyhow::Error {
     match error.data {
         Some(data) => anyhow::anyhow!("{}: {data}", error.message),
         None => anyhow::anyhow!("{}", error.message),

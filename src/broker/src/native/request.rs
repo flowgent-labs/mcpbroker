@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     model::{Location, NativeTool, Parameter},
     utils::json::string,
 };

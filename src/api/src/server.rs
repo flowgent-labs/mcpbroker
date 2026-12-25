@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::Authenticator,
     cache::Cache,

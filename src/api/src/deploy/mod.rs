@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
 
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{Config, InstanceConfig, MgmtConfig},
     model::{DeploymentMode, Manifest},
 };
@@ -44,7 +44,7 @@ impl Deployers {
 }
 
 pub fn workload_name(name: &str) -> String {
-    format!("mcp-broker-{name}")
+    format!("mcpbroker-{name}")
 }
 
 fn render(
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn host_workload_inherits_otel_without_binding_the_control_plane_management_port() {
         let manifest = Manifest::parse(include_str!(
-            "../../../../etc/manifests/mcpserver/httpbin-mcp-example.yaml"
+            "../../../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"
         ))
         .unwrap();
         let mut config = Config::default();

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{CommandConfig, RelayBackend, RelayConfig, RelayPeer, RelayUpstream},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
@@ -97,13 +97,13 @@ impl Dispatch {
             "tools/call" => self.call(request, &id).await,
             "tools/list" => self.list().await,
             "initialize" => {
-                use mcp_broker_common::route::mcp::{LATEST_PROTOCOL, SUPPORTED_PROTOCOLS};
+                use mcpbroker_common::route::mcp::{LATEST_PROTOCOL, SUPPORTED_PROTOCOLS};
                 let version = request.params["protocolVersion"]
                     .as_str()
                     .filter(|version| SUPPORTED_PROTOCOLS.contains(version))
                     .unwrap_or(LATEST_PROTOCOL);
                 Ok(
-                    json!({"protocolVersion":version,"serverInfo":{"name":"mcp-broker-relay","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}}}),
+                    json!({"protocolVersion":version,"serverInfo":{"name":"mcpbroker-relay","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}}}),
                 )
             }
             "ping" => Ok(json!({})),

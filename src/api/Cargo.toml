@@ -1,5 +1,5 @@
 [package]
-name = "mcp-broker-api"
+name = "mcpbroker-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ base64.workspace = true
 bollard.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
-mcp-broker-common.workspace = true
+mcpbroker-common.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

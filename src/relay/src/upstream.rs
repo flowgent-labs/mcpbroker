@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::RelayUpstream,
     model::{
         rpc::{id_key, JsonRpcRequest, JsonRpcResponse, RpcError},
@@ -166,7 +166,7 @@ impl Route {
         for _ in 0..2 {
             if session.is_none() {
                 *session = Some(RelaySession {
-                    transport: transport.initialize("mcp-broker-relay").await?,
+                    transport: transport.initialize("mcpbroker-relay").await?,
                     used_ids: HashSet::new(),
                 });
             }

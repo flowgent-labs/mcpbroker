@@ -69,7 +69,7 @@ impl Default for RedisConfig {
             nodes: vec![],
             username: "default".into(),
             password: String::new(),
-            key_prefix: "mcp-broker".into(),
+            key_prefix: "mcpbroker".into(),
             connection_timeout: Duration::from_secs(3),
             response_timeout: Duration::from_secs(6),
             retries: 8,

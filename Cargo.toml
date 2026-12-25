@@ -67,14 +67,14 @@ tower-http = { version = "0.6", features = ["fs", "trace", "timeout"] }
 tracing = "0.1"
 tracing-opentelemetry = "0.33"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 nix = { version = "0.30", features = ["signal", "process"] }
 
-mcp-broker-api = { path = "src/api" }
-mcp-broker-common = { path = "src/common" }
-mcp-broker-controller = { path = "src/controller" }
-mcp-broker-relay = { path = "src/relay" }
-mcp-broker-runtime = { path = "src/broker" }
+mcpbroker-api = { path = "src/api" }
+mcpbroker-common = { path = "src/common" }
+mcpbroker-controller = { path = "src/controller" }
+mcpbroker-relay = { path = "src/relay" }
+mcpbroker-runtime = { path = "src/broker" }
 
 [profile.dev]
 debug = 0

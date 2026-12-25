@@ -5,9 +5,17 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
-  upstream:
+  backends:
     default:
+      kind: upstream
       endpoint: https://httpbin.org
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
   nativeTools:
     - name: GetUuid
       description: Generate a UUID through HTTPBin.
@@ -36,7 +44,7 @@ spec:
         type: object
         additionalProperties: false
         properties:
-          tag: {type: string, default: mcp-broker, minLength: 1, maxLength: 64}
+          tag: {type: string, default: mcpbroker, minLength: 1, maxLength: 64}
       pipeline:
         - id: trace
           kind: call

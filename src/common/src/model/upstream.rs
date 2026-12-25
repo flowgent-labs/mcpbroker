@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Upstream {
     pub endpoint: String,
+    #[serde(default = "super::tool::enabled")]
+    pub enable_mcp_session_forward: bool,
     #[serde(default)]
     pub auth: UpstreamAuth,
 }

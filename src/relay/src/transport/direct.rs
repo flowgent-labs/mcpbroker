@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hyper_util::rt::TokioIo;
-use mcp_broker_common::model::url;
+use mcpbroker_common::model::url;
 use reqwest::Url;
 use tokio::{
     io::{AsyncRead, AsyncWrite},

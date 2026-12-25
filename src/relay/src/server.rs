@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json, Router,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{RelayConfig, TransportKind},
     model::rpc::JsonRpcRequest,
     route::server::serve,

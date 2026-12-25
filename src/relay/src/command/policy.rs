@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{CommandConfig, CommandPermissions, CommandRule},
     model::rpc::RpcError,
 };

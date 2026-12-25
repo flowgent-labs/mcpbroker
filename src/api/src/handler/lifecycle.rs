@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::http::StatusCode;
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::Config,
     model::{DeploymentMode, Manifest},
     storage::{VirtualServerRecord, VirtualServerStore},

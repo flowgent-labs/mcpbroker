@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     auth::oidc::Identity,
     config::{BrokerConfig, HttpRoleConfig},
     model::{
@@ -18,6 +18,7 @@ use crate::{
     input::InputSchemas,
     native::NativeTools,
     pipeline::{Caller, CommandClient, Executor},
+    tfs::Tfs,
     upstream::HttpClient,
 };
 
@@ -37,6 +38,7 @@ impl ToolService {
         http: &HttpRoleConfig,
         config: &BrokerConfig,
         artifacts: Option<Arc<Artifacts>>,
+        tfs: Option<Arc<Tfs>>,
     ) -> Result<Self> {
         let mut spec = manifest.spec;
         for tool in &mut spec.virtual_tools {
@@ -50,14 +52,14 @@ impl ToolService {
         }
         let http_client = HttpClient::new(&spec, http, config)?;
         let command = CommandClient::new(&spec, http, config, artifacts)?;
-        let separator = mcp_broker_common::model::namespace_separator(&spec.namespace_separator)?;
+        let separator = mcpbroker_common::model::namespace_separator(&spec.namespace_separator)?;
         for tool in &mut spec.virtual_tools {
             if let Some(namespace) = &tool.namespace {
-                mcp_broker_common::model::validate_namespace(namespace, separator)?;
+                mcpbroker_common::model::validate_namespace(namespace, separator)?;
                 tool.tool.name = format!("{namespace}{separator}{}", tool.tool.name);
             }
         }
-        let native = NativeTools::new(spec.native_tools)?;
+        let native = NativeTools::new(spec.native_tools, tfs)?;
         let virtual_schemas = InputSchemas::new(
             spec.virtual_tools
                 .iter()
@@ -91,6 +93,7 @@ impl ToolService {
         &self,
         request: &JsonRpcRequest,
         identity: Identity,
+        session_id: Option<reqwest::header::HeaderValue>,
     ) -> std::result::Result<Value, RpcError> {
         let name = request.params["name"]
             .as_str()
@@ -102,7 +105,13 @@ impl ToolService {
         };
         let result = if let Some(native) = self.native.find_exposed(name) {
             self.native
-                .execute(&self.http, native, arguments, &identity)
+                .execute(
+                    &self.http,
+                    native,
+                    arguments,
+                    &identity,
+                    session_id.as_ref(),
+                )
                 .await
         } else if let Some(tool) = self
             .virtual_tools
@@ -116,6 +125,7 @@ impl ToolService {
             );
             let caller = Caller {
                 identity,
+                session_id,
                 tool_name: tool.tool.name.clone(),
                 request_id: request.id.as_ref().map(string).unwrap_or_default(),
             };

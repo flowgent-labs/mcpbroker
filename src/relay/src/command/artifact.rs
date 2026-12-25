@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Result};
-use mcp_broker_common::utils::json::string;
+use mcpbroker_common::utils::json::string;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;

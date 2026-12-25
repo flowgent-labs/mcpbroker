@@ -1,0 +1,106 @@
+services:
+  clickhouse-proxy-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: clickhouse-proxy
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://clickhouse-proxy-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-bq-query-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: gcp-bq-query
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://gcp-bq-query-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/gcp-bq-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-logging-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: gcp-log-query
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://gcp-logging-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-pg-query-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: gcp-pg-query
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://gcp-pg-query-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/gcp-pg-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-storage-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: gcp-storage
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://gcp-storage-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/gcp-storage.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  k8s-basic-diagnosis-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: k8s-basic-diagnosis
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://k8s-basic-diagnosis-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  k8s-flink-diagnosis-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: k8s-flink-diagnosis
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://k8s-flink-diagnosis-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  sonarqube-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: sonarqube
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://sonarqube-mcp:8081/mcp
+      SONAR_OIDC_SECRET: fixture
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  sonatype-iq-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: sonatype-iq
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://sonatype-iq-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/sonatype-iq.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  sonatype-nexus-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: sonatype-nexus
+      MCPBROKER__BROKER__SETTINGS__PUBLIC_MCP_URL: http://sonatype-nexus-mcp:8081/mcp
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/sonatype-nexus.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  native-file-metrics-mcp:
+    extends:
+      file: docker-compose.yaml
+      service: broker-fixture
+    environment:
+      MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME: native-file-transfer
+      MCPBROKER__BROKER__SETTINGS__WRITE_TIMEOUT_SECONDS: 1
+      MCPBROKER__MGMT__ENABLED: "true"
+      MCPBROKER__MGMT__HOST: 0.0.0.0
+    volumes:
+      - ../deploy/mcpbroker-api/config/manifests/mcpserver/native-file-transfer.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro

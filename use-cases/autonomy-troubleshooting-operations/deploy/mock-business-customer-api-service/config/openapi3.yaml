@@ -1,0 +1,50 @@
+openapi: 3.0.3
+info:
+  title: Customer Configuration API
+  version: '1'
+  description: Verifies the online manifest import and workload creation.
+servers:
+  - url: http://mock-business-customer-api-service:8080
+paths:
+  /ping:
+    get:
+      operationId: get_ping
+      parameters:
+        - $ref: '#/components/parameters/Tag'
+      responses:
+        '200':
+          description: Ping result
+  /v1/customers/{customerId}/configuration:
+    get:
+      operationId: get_customer_configuration
+      summary: Look up a customer's settlement configuration
+      parameters:
+        - name: customerId
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Customer configuration
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerConfiguration'}
+        '404':
+          description: Unknown customer
+components:
+  parameters:
+    Tag:
+      name: tag
+      in: query
+      schema:
+        type: array
+        items: {type: string}
+  schemas:
+    CustomerConfiguration:
+      type: object
+      required: [customerId, region, settlementCurrency, settlementTimeZone]
+      properties:
+        customerId: {type: string, example: cust-1001}
+        region: {type: string, example: eu-west-1}
+        settlementCurrency: {type: string, example: EUR}
+        settlementTimeZone: {type: string, example: Europe/Paris}

@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::Config,
     model::{url, validate_name},
 };
@@ -28,7 +28,7 @@ pub async fn run(config: &Config, endpoint: Option<String>) -> Result<()> {
     let mut lines = io::stdin().lock().lines();
     loop {
         if tty {
-            print!("mcp-broker> ");
+            print!("mcpbroker> ");
             io::stdout().flush()?;
         }
         let Some(line) = lines.next() else {

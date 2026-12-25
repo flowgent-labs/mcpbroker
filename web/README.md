@@ -14,7 +14,7 @@ The console runs independently at the root of the API origin. For development, r
 | Field | Value |
 | --- | --- |
 | Remote name | `mcp_broker` |
-| Entry | `/assets/mcp-broker-remoteEntry.js` |
+| Entry | `/assets/mcpbroker-remoteEntry.js` |
 | Sidebar | `mcp_broker/SidebarMenu`, default React component |
 | Profile | `mcp_broker/ProfileMenu`, default React component |
 | Shared singletons | `react`, `react-dom`, `react/jsx-runtime` |

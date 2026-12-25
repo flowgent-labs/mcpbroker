@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
-use mcp_broker_common::{config::CommandPermissions, model::rpc::RpcError};
+use mcpbroker_common::{config::CommandPermissions, model::rpc::RpcError};
 use regex::Regex;
 
 use super::policy::denied;

@@ -1,4 +1,4 @@
-use mcp_broker_common::model::rpc::RpcError;
+use mcpbroker_common::model::rpc::RpcError;
 use regex::Regex;
 
 use super::{

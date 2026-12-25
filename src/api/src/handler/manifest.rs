@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
     config::{AuthConfig, Config, Performance, ServerMode},
     model::{
         url, validate_name, BackendKind, DeploymentMode, Manifest, ManifestSpec, Metadata,
@@ -70,6 +70,7 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
                 "default".into(),
                 Upstream {
                     endpoint: imported.endpoint,
+                    enable_mcp_session_forward: true,
                     auth: request.upstream_auth,
                 },
             )]

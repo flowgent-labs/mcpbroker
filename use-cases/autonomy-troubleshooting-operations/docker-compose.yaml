@@ -1,0 +1,35 @@
+name: autonomy-troubleshooting-operations
+
+include:
+  - util/docker-compose.brokers.yaml
+  - deploy/mcpbroker-api/docker-compose.yaml
+  - deploy/mcpbroker-relay-bridge/docker-compose.yaml
+  - deploy/mcpbroker-relay-server/docker-compose.yaml
+  - deploy/keycloak/docker-compose.yaml
+  - deploy/mock-business-customer-api-service/docker-compose.yaml
+  - deploy/clickhouse-server/docker-compose.yaml
+  - deploy/clickhouse-mcp/docker-compose.yaml
+  - deploy/mock-gcp-logging-service/docker-compose.yaml
+  - deploy/mock-gcp-storage-service/docker-compose.yaml
+  - deploy/mock-openai-service/docker-compose.yaml
+  - deploy/mock-etl-flink/docker-compose.yaml
+
+services:
+  verifier:
+    extends:
+      file: util/docker-compose.yaml
+      service: fixtures
+    user: "0:0" # The harness writes reports to the host checkout.
+    profiles: [verify]
+    network_mode: "service:mcpbroker-api"
+    working_dir: /use-cases/autonomy-troubleshooting-operations
+    entrypoint: ["python3", "runner.py"]
+    command: ["--inside-compose"]
+    environment:
+      BROKER_API: http://127.0.0.1:8081/api
+    volumes:
+      - ../:/use-cases
+      - relay-workspace:/workspace:ro
+
+volumes:
+  relay-workspace:

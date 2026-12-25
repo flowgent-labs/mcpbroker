@@ -109,7 +109,7 @@ impl Scope<'_> {
         match value {
             Value::String(text) if text.contains("{{") => self
                 .template(text, |value| {
-                    Ok(mcp_broker_common::utils::json::string(&value))
+                    Ok(mcpbroker_common::utils::json::string(&value))
                 })
                 .map(Value::String),
             Value::String(text) if text.starts_with('$') => {
@@ -157,9 +157,10 @@ pub fn navigate<'a>(mut value: &'a Value, path: &str) -> Result<&'a Value> {
 }
 
 pub(crate) struct Caller {
-    pub(crate) identity: mcp_broker_common::auth::oidc::Identity,
+    pub(crate) identity: mcpbroker_common::auth::oidc::Identity,
     pub(crate) request_id: String,
     pub(crate) tool_name: String,
+    pub(crate) session_id: Option<reqwest::header::HeaderValue>,
 }
 
 pub(super) fn parse_response(data: &[u8], mode: &str) -> Result<Value> {

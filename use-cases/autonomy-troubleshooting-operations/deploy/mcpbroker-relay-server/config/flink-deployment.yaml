@@ -1,0 +1,41 @@
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: demo
+  namespace: flink
+spec:
+  image: mcpbroker-mock-etl-flink:local
+  imagePullPolicy: Never
+  flinkVersion: v2_2
+  serviceAccount: flink-runner
+  ingress:
+    template: "{{name}}.{{namespace}}.flink.example.com/"
+    className: nginx
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: "2"
+    restart-strategy.type: fixed-delay
+    restart-strategy.fixed-delay.attempts: "3"
+    restart-strategy.fixed-delay.delay: "10s"
+  logConfiguration:
+    log4j-console.properties: |
+      rootLogger.level = INFO
+      rootLogger.appenderRef.console.ref = Console
+      appender.console.name = Console
+      appender.console.type = Console
+      appender.console.layout.type = PatternLayout
+      appender.console.layout.pattern = %d{ISO8601} %-5p %c - %m%n
+  jobManager:
+    resource:
+      cpu: 0.5
+      memory: "1024m"
+  taskManager:
+    resource:
+      cpu: 1
+      memory: "1536m"
+  job:
+    jarURI: local:///opt/flink/usrlib/website-growth-v2.jar
+    entryClass: io.mcpbroker.e2e.autonomy_troubleshooting.VisitGrowthFlinkJobV2
+    args: ["http://clickhouse-server:8123"]
+    parallelism: 1
+    upgradeMode: stateless
+    state: running

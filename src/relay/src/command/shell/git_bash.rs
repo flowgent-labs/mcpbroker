@@ -8,7 +8,7 @@ use std::{
 use std::collections::BTreeMap;
 
 #[cfg(windows)]
-use mcp_broker_common::model::rpc::RpcError;
+use mcpbroker_common::model::rpc::RpcError;
 
 #[cfg(windows)]
 use super::{
