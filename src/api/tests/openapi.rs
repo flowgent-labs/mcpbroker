@@ -3,8 +3,8 @@ use mcpbroker_api::openapi;
 #[test]
 fn imported_openapi_versions_preserve_native_tool_identity() {
     for document in [
-        include_str!("../../../use-cases/autonomy-troubleshooting-operations/deploy/mock-business-customer-api-service/config/openapi2.yaml"),
-        include_str!("../../../use-cases/autonomy-troubleshooting-operations/deploy/mock-business-customer-api-service/config/openapi3.yaml"),
+        include_str!("../../../use-cases/autonomy-operations/deploy/mock-business-customer-api-service/config/openapi2.yaml"),
+        include_str!("../../../use-cases/autonomy-operations/deploy/mock-business-customer-api-service/config/openapi3.yaml"),
     ] {
         let imported = openapi::import(document, None).expect("import OpenAPI");
         assert_eq!(imported.tools.len(), 2);

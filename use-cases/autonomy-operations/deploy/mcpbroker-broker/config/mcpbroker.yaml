@@ -1,0 +1,7 @@
+server:
+  broker:
+    bind: "0.0.0.0:8081"
+broker:
+  artifacts:
+    directory: /workspace/.cache/artifacts
+    secret_ref: MCPBROKER_ARTIFACT_SIGNING_KEY

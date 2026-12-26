@@ -2,6 +2,7 @@ mod backend;
 pub mod command;
 mod egress;
 mod manifest;
+pub mod permissions;
 mod pipeline;
 pub mod resource;
 pub mod rpc;

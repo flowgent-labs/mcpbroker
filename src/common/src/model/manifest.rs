@@ -11,10 +11,11 @@ use crate::config::{AuthConfig, Performance};
 
 use super::{
     backend::{
-        namespace_separator, validate_namespace, Backend, BackendKind, RELAY_NAMESPACE_SEPARATOR,
+        validate_backend_name, validate_namespace, Backend, BackendKind, NamespaceSeparator,
+        RELAY_NAMESPACE_SEPARATOR,
     },
     egress::HttpMiddleware,
-    pipeline::{validate_pipeline, VirtualTool},
+    pipeline::{validate_hops, validate_pipeline, VirtualTool},
     tool::NativeTool,
     upstream::{url, Upstream},
 };
@@ -65,11 +66,6 @@ pub struct ManifestSpec {
     pub upstream: BTreeMap<String, Upstream>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub backends: BTreeMap<String, Backend>,
-    #[serde(
-        alias = "namespace_separator",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub namespace_separator: String,
     pub native_tools: Vec<NativeTool>,
     pub virtual_tools: Vec<VirtualTool>,
     pub middleware: HttpMiddleware,
@@ -79,35 +75,39 @@ impl ManifestSpec {
     pub fn effective_upstreams(&self) -> Result<BTreeMap<String, Upstream>> {
         let mut result = self.upstream.clone();
         for (name, backend) in &self.backends {
-            if backend.kind != BackendKind::Command {
+            if backend.kind != BackendKind::Upstream {
+                result.remove(name);
+                continue;
+            }
+            if self
+                .transport_relay(backend)?
+                .is_some_and(|(_, relay)| relay.relay_protocol.is_none())
+            {
+                result.remove(name);
+            } else {
                 result.insert(name.clone(), backend.upstream()?);
             }
         }
         Ok(result)
     }
 
-    pub fn resolve_command_backend(&self, name: &str) -> Result<Upstream> {
-        let backend = self.backends.get(name).context("unknown command backend")?;
+    pub fn transport_relay<'a>(
+        &'a self,
+        backend: &'a Backend,
+    ) -> Result<Option<(&'a str, &'a Backend)>> {
+        let Some(name) = backend.relay_name() else {
+            return Ok(None);
+        };
+        validate_backend_name(name)?;
+        let relay = self
+            .backends
+            .get(name)
+            .with_context(|| format!("unknown relay transport {name}"))?;
         ensure!(
-            backend.kind == BackendKind::Command,
-            "spec.backend must name a command backend"
+            relay.kind == BackendKind::Relay,
+            "transport {name} must reference a relay backend"
         );
-        if let Some(relay) = self.backends.get(&backend.endpoint) {
-            ensure!(
-                relay.kind == BackendKind::Relay,
-                "command backend endpoint must name a relay backend"
-            );
-            if backend.auth_env.is_none()
-                && backend.auth.env.is_none()
-                && backend.auth.static_auth.web_token_env.is_none()
-            {
-                return relay.upstream();
-            }
-            let mut target = backend.clone();
-            target.endpoint = relay.endpoint.clone();
-            return target.upstream();
-        }
-        backend.upstream()
+        Ok(Some((name, relay)))
     }
 }
 
@@ -214,61 +214,12 @@ impl Manifest {
             self.spec.performance.max_concurrency != Some(0),
             "max_concurrency must be positive"
         );
-        let effective = self.spec.effective_upstreams()?;
-        let separator = namespace_separator(&self.spec.namespace_separator)?;
         for (name, backend) in &self.spec.backends {
-            validate_namespace(name, RELAY_NAMESPACE_SEPARATOR)?;
-            ensure!(
-                backend
-                    .relay_protocol
-                    .as_deref()
-                    .is_none_or(|protocol| protocol == "connect")
-                    && (backend.relay_protocol.is_none() || backend.kind == BackendKind::Relay),
-                "relay_protocol must be connect on a relay backend"
-            );
-            if let Some(timeout) = &backend.timeout {
-                ensure!(
-                    !humantime::parse_duration(timeout)?.is_zero(),
-                    "backend timeout must be positive"
-                );
-            }
-            ensure!(
-                backend.file_max_bytes != Some(0),
-                "backend file_max_bytes must be positive"
-            );
-            if backend.kind == BackendKind::Command {
-                if backend.endpoint.is_empty() {
-                    ensure!(
-                        backend.allow_executables.is_some(),
-                        "local command requires allow_executables"
-                    );
-                } else {
-                    ensure!(
-                        backend.allow_executables.is_none()
-                            && backend.prefix_envs.is_none()
-                            && backend.file_max_bytes.is_none(),
-                        "delegated command cannot configure local execution policy"
-                    );
-                    self.spec.resolve_command_backend(name)?;
-                }
-            }
-            if let Some(relay) = &backend.relay {
-                ensure!(
-                    matches!(backend.kind, BackendKind::Upstream | BackendKind::Command)
-                        && self
-                            .spec
-                            .backends
-                            .get(relay)
-                            .is_some_and(|peer| peer.kind == BackendKind::Relay
-                                && peer.relay_protocol.as_deref() == Some("connect")),
-                    "backend relay must refer to a CONNECT relay backend"
-                );
-                ensure!(
-                    url(&backend.endpoint)?.scheme() == "https",
-                    "CONNECT requires an HTTPS upstream endpoint"
-                );
-            }
+            validate_backend_name(name)?;
+            self.validate_backend(backend)
+                .with_context(|| format!("backend {name}"))?;
         }
+        let effective = self.spec.effective_upstreams()?;
         for upstream in effective.values() {
             url(&upstream.endpoint)?;
             if upstream.auth.oidc.enabled {
@@ -302,14 +253,11 @@ impl Manifest {
                 "invalid tool name {}",
                 tool.name
             );
-            let exposed = if let Some(namespace) = namespace {
-                validate_namespace(namespace, separator)?;
-                format!("{namespace}{separator}{}", tool.name)
-            } else {
-                tool.name.clone()
-            };
+            if let Some(namespace) = namespace {
+                validate_namespace(namespace, RELAY_NAMESPACE_SEPARATOR)?;
+            }
             ensure!(
-                names.insert(exposed),
+                names.insert((namespace, tool.name.as_str())),
                 "duplicate published tool name {}",
                 tool.name
             );
@@ -343,6 +291,155 @@ impl Manifest {
             }
             validate_pipeline(&self.spec, &virtual_tool.pipeline, false, 0)
                 .with_context(|| format!("tool {}", virtual_tool.tool.name))?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_routing(&self, separator: NamespaceSeparator) -> Result<()> {
+        let separator = separator.as_str();
+        for (name, backend) in &self.spec.backends {
+            validate_namespace(name, separator)?;
+            for hop in &backend.via {
+                validate_namespace(hop, separator)?;
+            }
+        }
+        let mut names: BTreeSet<_> = self
+            .spec
+            .native_tools
+            .iter()
+            .map(|tool| tool.tool.name.clone())
+            .collect();
+        for tool in &self.spec.virtual_tools {
+            let mut pipeline = vec![tool.pipeline.as_slice()];
+            while let Some(steps) = pipeline.pop() {
+                for step in steps {
+                    for hop in &step.spec.via {
+                        validate_namespace(hop, separator)?;
+                    }
+                    pipeline.push(&step.spec.pipeline);
+                }
+            }
+            let name = if let Some(namespace) = &tool.namespace {
+                validate_namespace(namespace, separator)?;
+                format!("{namespace}{separator}{}", tool.tool.name)
+            } else {
+                tool.tool.name.clone()
+            };
+            ensure!(
+                names.insert(name.clone()),
+                "duplicate published tool name {name}"
+            );
+        }
+        Ok(())
+    }
+    fn validate_backend(&self, backend: &Backend) -> Result<()> {
+        let relay = self.spec.transport_relay(backend)?;
+        let connect =
+            relay.is_some_and(|(_, peer)| peer.relay_protocol.as_deref() == Some("connect"));
+        ensure!(
+            backend
+                .relay_protocol
+                .as_deref()
+                .is_none_or(|protocol| backend.kind == BackendKind::Relay && protocol == "connect"),
+            "relay_protocol must be connect on a relay backend"
+        );
+        if let Some(timeout) = &backend.timeout {
+            ensure!(
+                !humantime::parse_duration(timeout)?.is_zero(),
+                "backend timeout must be positive"
+            );
+        }
+        ensure!(
+            backend.file_max_bytes != Some(0),
+            "backend file_max_bytes must be positive"
+        );
+        ensure!(
+            backend.kind == BackendKind::Command
+                || (backend.permissions.is_none() && backend.file_max_bytes.is_none()),
+            "permissions and file_max_bytes require a command backend"
+        );
+        if backend.kind == BackendKind::Relay {
+            ensure!(
+                backend.transport.is_none(),
+                "relay cannot specify transport"
+            );
+        }
+        ensure!(
+            backend.kind == BackendKind::Upstream || backend.strip_meta.is_none(),
+            "strip_meta requires an upstream backend"
+        );
+        if backend.kind == BackendKind::Command {
+            ensure!(
+                backend.transport.is_some(),
+                "command backend requires transport"
+            );
+            if relay.is_none() {
+                ensure!(
+                    backend.endpoint.is_empty() && backend.auth.is_none() && backend.tls.is_none(),
+                    "local command cannot configure endpoint, auth or tls"
+                );
+                ensure!(
+                    backend.permissions.is_some(),
+                    "local command requires permissions"
+                );
+            } else {
+                ensure!(
+                    connect == !backend.endpoint.is_empty(),
+                    "command endpoint is required for CONNECT and reserved for CONNECT"
+                );
+            }
+            if let Some(permissions) = &backend.permissions {
+                super::permissions::Permissions::new(permissions.clone().into())?;
+            }
+        }
+        if !backend.via.is_empty() {
+            let (name, _) = relay.context("backend via requires a relay transport")?;
+            ensure!(
+                !connect,
+                "CONNECT uses the relay topology for additional hops"
+            );
+            validate_hops(name, &backend.via, RELAY_NAMESPACE_SEPARATOR)?;
+        }
+        let target = if backend.kind != BackendKind::Command || connect {
+            let upstream = backend.upstream()?;
+            let endpoint = url(&upstream.endpoint)?;
+            ensure!(
+                !connect || endpoint.scheme() == "https",
+                "CONNECT requires an HTTPS target"
+            );
+            Some(endpoint)
+        } else {
+            relay.map(|(_, peer)| url(&peer.endpoint)).transpose()?
+        };
+        if let Some(tls) = &backend.tls {
+            tls.validate(
+                target
+                    .as_ref()
+                    .context("backend TLS requires an endpoint")?,
+            )?;
+        }
+        if let Some((_, peer)) = relay.filter(|_| connect) {
+            if url(&peer.endpoint)?.scheme() == "https" {
+                ensure!(
+                    peer.tls.as_ref().is_none_or(|tls| !tls.customized())
+                        && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),
+                    "HTTPS CONNECT requires system TLS trust on both hops"
+                );
+            }
+        }
+        if let Some(auth) = backend.auth.as_ref().filter(|auth| auth.oidc.enabled) {
+            url(&auth.oidc.discovery_url)?;
+            ensure!(
+                !auth.oidc.client_id.is_empty(),
+                "upstream OIDC requires a client_id"
+            );
+        }
+        if relay.is_some() && !connect {
+            ensure!(
+                backend.auth.as_ref().is_none_or(|auth| !auth.configured())
+                    && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),
+                "RPC relay target TLS and credentials belong in relayer.backends; configure the channel on the relay backend"
+            );
         }
         Ok(())
     }

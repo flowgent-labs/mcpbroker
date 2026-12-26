@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Serve deterministic Compose outputs or call the live scenario’s Google REST fixtures."""
+
+import json
+from pathlib import Path
+import sys
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+def compose_response(args):
+    if args == ["version"]:
+        print("fixture gcloud")
+        print("fixture stderr", file=sys.stderr)
+    elif args[:2] == ["logging", "read"]:
+        assert args[2:7] == ["--project=fixture", "--limit=100", "--format=json", "--quiet", "--"]
+        print(json.dumps([{"severity": "ERROR", "message": "fixture log", "filter": args[-1]}]))
+    elif args[:3] == ["alpha", "bq", "query"]:
+        assert args[3] == "--project=xxx-12345-platdev"
+        assert args[-5:-1] == ["--format=json", "--quiet", "--no-use-legacy-sql", "--"]
+        sql = args[-1]
+        assert sql.startswith("SELECT ")
+        if "EXTERNAL_QUERY" in sql:
+            assert args[4] == "--location=europe-west2"
+            assert "'projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01'" in sql
+            assert "events" in sql
+        else:
+            assert "xxx-12345-platdev" in sql and "etl_dev" in sql and "events" in sql
+        print(json.dumps([{"diagnostic": "fixture", "query": " ".join(sql.split())}]))
+    elif args[:3] == ["storage", "cat", "--range=0-65536"]:
+        assert args[3] == "--" and args[4].startswith("gs://")
+        if args[4].endswith("/large.txt"):
+            sys.stdout.write("x" * 65537)
+        else:
+            assert args[4].endswith("/jobs/deployed.json")
+            sys.stdout.write('{"status":"fixture"}')
+    elif args[:5] == ["storage", "cp", "--quiet", "--verbosity=error", "--"]:
+        assert args[6:] == ["-"]
+        if args[5].endswith("/jobs/oversized.bin"):
+            sys.stdout.buffer.write(b"x" * (1048576 + 1))
+        elif args[5].endswith("/jobs/incomplete.bin"):
+            sys.stdout.buffer.write(b"partial")
+            print("fixture transfer failed", file=sys.stderr)
+            sys.exit(7)
+        else:
+            assert args[5].endswith("/jobs/flink job.jar")
+            print("fixture transfer status", file=sys.stderr)
+            sys.stdout.buffer.write(b"PK\x00\xfffixture")
+    else:
+        sys.exit(2)
+
+
+def rest_response(args, endpoints):
+    options, operands = args[2:], []
+    if "--" in options:
+        index = options.index("--")
+        options, operands = options[:index], options[index + 1:]
+    flags = dict(flag[2:].split("=", 1) for flag in options if flag.startswith("--") and "=" in flag)
+    if args[:2] == ["logging", "read"] and len(operands) == 1:
+        wire = {"resourceNames": ["projects/" + flags["project"]], "filter": operands[0],
+                "pageSize": int(flags.get("limit", "100")), "orderBy": "timestamp desc"}
+        request = Request(endpoints["LOGGING_API"] + "/v2/entries:list",
+                          json.dumps(wire).encode(), {"Content-Type": "application/json"})
+        with urlopen(request, timeout=10) as response:
+            print(json.dumps(json.load(response).get("entries", [])))
+        return
+    if args[:2] in (["storage", "cat"], ["storage", "cp"]) and operands:
+        bucket, name = operands[0].removeprefix("gs://").split("/", 1)
+        path = f"/storage/v1/b/{quote(bucket, safe='')}/o/{quote(name, safe='')}?alt=media"
+        headers = {"Range": "bytes=" + flags["range"]} if "range" in flags else {}
+        with urlopen(Request(endpoints["STORAGE_API"] + path, headers=headers), timeout=10) as response:
+            sys.stdout.buffer.write(response.read())
+        return
+    raise SystemExit("Unsupported fixture gcloud command")
+
+
+if __name__ == "__main__":
+    config = Path(__file__).with_name("endpoints.json")
+    if config.is_file():
+        rest_response(sys.argv[1:], json.loads(config.read_text()))
+    else:
+        compose_response(sys.argv[1:])

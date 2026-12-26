@@ -16,6 +16,7 @@ use super::{key, log::active, FileQueueTransport, Side};
 pub(in crate::transport) struct FileQueueProvider<'a> {
     config: &'a FileQueueConfig,
     bridge: &'a BridgeConfig,
+    configured_key: String,
     mailbox: OnceCell<HostMailbox>,
 }
 
@@ -27,10 +28,15 @@ struct HostMailbox {
 }
 
 impl<'a> FileQueueProvider<'a> {
-    pub(in crate::transport) fn new(config: &'a FileQueueConfig, bridge: &'a BridgeConfig) -> Self {
+    pub(in crate::transport) fn new(
+        config: &'a FileQueueConfig,
+        bridge: &'a BridgeConfig,
+        configured_key: String,
+    ) -> Self {
         Self {
             config,
             bridge,
+            configured_key,
             mailbox: OnceCell::new(),
         }
     }
@@ -46,7 +52,7 @@ impl<'a> FileQueueProvider<'a> {
                 let (_, relative) = vm_mailbox(&vm)?;
                 let root = host_workspace(host, &relative)?;
                 let mailbox = prepare_mailbox(&root, &relative)?;
-                let key = key::provision(&mailbox, &root, &self.config.encrypt_key)?;
+                let key = key::provision(&mailbox, &root, &self.configured_key)?;
                 Ok(HostMailbox {
                     root,
                     relative,
@@ -72,13 +78,8 @@ impl TransportProvider for FileQueueProvider<'_> {
         let (project, queue, mailbox_key) = if let Some(vm) = &self.config.mbox_vm_path {
             let (root, relative) = vm_mailbox(vm)?;
             let queue = prepare_mailbox(&root, &relative)?;
-            let mailbox_key = key::wait(
-                &queue,
-                &self.config.encrypt_key,
-                self.bridge.timeout,
-                interval,
-            )
-            .await?;
+            let mailbox_key =
+                key::wait(&queue, &self.configured_key, self.bridge.timeout, interval).await?;
             (root, queue, Some(mailbox_key))
         } else {
             let queue = absolute(Path::new(".cache"))?;
@@ -90,7 +91,7 @@ impl TransportProvider for FileQueueProvider<'_> {
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
-                self.config,
+                &self.configured_key,
                 &project,
                 &queue,
                 Side::Proxy,
@@ -125,7 +126,7 @@ impl TransportProvider for FileQueueProvider<'_> {
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
-                self.config,
+                &self.configured_key,
                 &workspace.project,
                 queue,
                 Side::Server,

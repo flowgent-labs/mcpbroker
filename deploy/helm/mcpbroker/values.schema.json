@@ -35,12 +35,25 @@
     },
     "secrets": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "provider": {"enum": ["kubernetes", "gcp", "aws", "azure", "alicloud", "vault"]},
+        "kubernetes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "apiSecretName": {"type": "string"},
+            "controllerSecretName": {"type": "string"},
+            "workloadSecretName": {"type": "string"}
+          }
+        },
         "gcp": {
           "type": "object",
           "properties": {"providerName": {"enum": ["gcp", "gke"]}}
         },
+        "aws": {"type": "object"},
+        "azure": {"type": "object"},
+        "alicloud": {"type": "object"},
         "vault": {
           "type": "object",
           "properties": {

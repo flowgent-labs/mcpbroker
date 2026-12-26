@@ -6,13 +6,13 @@ pub use docker::DockerBrokerDeployer;
 pub use host::HostBrokerDeployer;
 pub use kubernetes::EnvoyKubernetesBrokerDeployer;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
 
 use mcpbroker_common::{
-    config::{Config, InstanceConfig, MgmtConfig},
+    config::{Config, MgmtConfig},
     model::{DeploymentMode, Manifest},
 };
 
@@ -50,7 +50,6 @@ pub fn workload_name(name: &str) -> String {
 fn render(
     manifest: &Manifest,
     defaults: &Config,
-    path: &Path,
     port: u16,
     host: bool,
     public_url: Option<&str>,
@@ -65,12 +64,8 @@ fn render(
     server.tls = Default::default();
     let mut broker = defaults.broker.clone();
     if let Some(public_url) = public_url {
-        broker.settings.public_mcp_url = Some(public_url.into());
+        broker.public_mcp_url = Some(public_url.into());
     }
-    broker.virtual_mcp_server = InstanceConfig {
-        name: manifest.metadata.name.clone(),
-        manifest: path.to_owned(),
-    };
     let config = Config {
         server,
         mgmt: if manifest.spec.deployment == DeploymentMode::K8sEnvoy {
@@ -83,7 +78,6 @@ fn render(
         },
         logging: defaults.logging.clone(),
         cache: defaults.cache.clone(),
-        secret: defaults.secret.clone(),
         broker,
         ..Config::default()
     };
@@ -137,20 +131,18 @@ mod tests {
         config.mgmt.otel.enabled = true;
         config.mgmt.otel.endpoint = "https://collector.example.com:4317".into();
         config.mgmt.otel.sample_rate = 0.25;
+        config.broker.protocol.namespace_separator =
+            mcpbroker_common::model::NamespaceSeparator::Single;
 
-        let (yaml, _) = render(
-            &manifest,
-            &config,
-            Path::new("manifest.yaml"),
-            8081,
-            true,
-            None,
-        )
-        .unwrap();
+        let (yaml, _) = render(&manifest, &config, 8081, true, None).unwrap();
         let workload: Config = serde_yaml::from_slice(&yaml).unwrap();
         assert!(!workload.mgmt.enabled);
         assert!(workload.mgmt.otel.enabled);
         assert_eq!(workload.mgmt.otel.endpoint, config.mgmt.otel.endpoint);
         assert_eq!(workload.mgmt.otel.sample_rate, 0.25);
+        assert_eq!(
+            workload.broker.protocol.namespace_separator,
+            config.broker.protocol.namespace_separator
+        );
     }
 }

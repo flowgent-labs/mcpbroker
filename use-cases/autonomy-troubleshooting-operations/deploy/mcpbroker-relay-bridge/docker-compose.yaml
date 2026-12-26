@@ -1,9 +1,0 @@
-services:
-  mcpbroker-relay-bridge:
-    extends:
-      file: ../docker-compose.yaml
-      service: runtime
-    command: ["-c", "/config.yaml", "relay", "--bridge"]
-    volumes:
-      - ./config/mcpbroker.yaml:/config.yaml:ro
-      - relay-workspace:/workspace

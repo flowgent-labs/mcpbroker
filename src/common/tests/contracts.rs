@@ -2,7 +2,7 @@ use mcpbroker_common::{
     config::{Config, TransportKind},
     model::{
         rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
-        Manifest, API_VERSION, GROUP, KIND, PLURAL, VERSION,
+        Manifest, NamespaceSeparator, API_VERSION, GROUP, KIND, PLURAL, VERSION,
     },
 };
 use serde_json::json;
@@ -22,7 +22,19 @@ fn example_and_configuration_match_the_public_contract() {
         Some(sqlite_url)
     );
     assert_eq!(document["server"].as_mapping().unwrap().len(), 3);
-    assert_eq!(document["broker"].as_mapping().unwrap().len(), 1);
+    assert_eq!(document["broker"].as_mapping().unwrap().len(), 3);
+    assert_eq!(
+        document["broker"]["deploy"]["allowed_modes"][0].as_str(),
+        Some("host")
+    );
+    assert_eq!(
+        document["broker"]["protocol"]["namespace_separator"].as_str(),
+        Some("__")
+    );
+    assert_eq!(
+        document["server"]["broker"]["write_timeout"].as_str(),
+        Some("60s")
+    );
     let sections: Vec<_> = config_source
         .lines()
         .filter(|line| line.ends_with(':') && !line.starts_with(' '))
@@ -30,7 +42,7 @@ fn example_and_configuration_match_the_public_contract() {
         .collect();
     assert_eq!(
         sections,
-        ["server", "mgmt", "logging", "cache", "storage", "secret", "broker", "relayer"]
+        ["server", "mgmt", "logging", "cache", "storage", "broker", "relayer"]
     );
     let schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../etc/manifests/schema/virtualmcpserver.v1.schema.json"
@@ -55,8 +67,11 @@ fn example_and_configuration_match_the_public_contract() {
     let validator = jsonschema::validator_for(&schema).expect("compile manifest schema");
     let examples =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc/manifests/mcpserver");
-    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver");
+    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver",
+    );
+    let shared_catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver");
     let mut manifests: Vec<_> = std::fs::read_dir(examples)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -71,6 +86,14 @@ fn example_and_configuration_match_the_public_contract() {
         .collect();
     assert!(!resources.is_empty());
     for resource in &resources {
+        assert!(std::fs::symlink_metadata(resource).unwrap().is_symlink());
+        assert_eq!(
+            resource.canonicalize().unwrap(),
+            shared_catalog
+                .join(resource.file_name().unwrap())
+                .canonicalize()
+                .unwrap()
+        );
         let document: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(resource).unwrap()).unwrap();
         let name = document["metadata"]["name"].as_str().unwrap();
@@ -101,6 +124,143 @@ fn example_and_configuration_match_the_public_contract() {
     }
 }
 
+#[test]
+fn backend_transport_selects_an_explicit_route() {
+    let source = include_str!(
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
+    );
+    let mut manifest = Manifest::parse(source).unwrap();
+    let spec = &manifest.spec;
+    assert!(!spec
+        .effective_upstreams()
+        .unwrap()
+        .contains_key("clickhouse-mcp"));
+    let (name, relay) = spec
+        .transport_relay(&spec.backends["clickhouse-mcp"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "relay-bridge");
+    assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
+    assert!(Manifest::parse(
+        &source.replace("transport: relay-bridge", "transport: clickhouse-mcp")
+    )
+    .is_err());
+    assert!(
+        Manifest::parse(&source.replace("transport: relay-bridge", "transport: absent")).is_err()
+    );
+    assert!(Manifest::parse(&source.replace("relay-bridge", "relay-proxy")).is_err());
+    assert!(
+        Manifest::parse(&source.replace("backend: clickhouse-mcp", "backend: relay-bridge"))
+            .is_err()
+    );
+
+    manifest
+        .spec
+        .backends
+        .get_mut("relay-bridge")
+        .unwrap()
+        .relay_protocol = Some("connect".into());
+    manifest.validate().unwrap();
+    assert_eq!(
+        manifest.spec.effective_upstreams().unwrap()["clickhouse-mcp"].endpoint,
+        "https://clickhouse-mcp.internal/mcp"
+    );
+}
+
+#[test]
+fn command_permissions_and_tls_follow_the_backend_kind() {
+    let source = r#"
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata: {name: backend-contract}
+spec:
+  backends:
+    relay-bridge:
+      kind: relay
+      endpoint: https://relay.example.com/mcp
+      tls: {enabled: true, verify: true, server_name: relay.example.com}
+    direct-upstream:
+      kind: upstream
+      endpoint: https://service.example.com/mcp
+      transport: local
+    remote-command:
+      kind: command
+      transport: relay-bridge
+      timeout: 30s
+      file_max_bytes: 4096
+      permissions:
+        prefix_envs: [KUBE_, KUBECONFIG]
+        allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
+        deny: ['Read(./.env)']
+    local-command:
+      kind: command
+      transport: local
+      permissions: {allow: ['Bash(echo *)']}
+"#;
+    let manifest = Manifest::parse(source).unwrap();
+    assert_eq!(
+        manifest.spec.backends["local-command"].transport.as_deref(),
+        Some("local")
+    );
+    assert!(
+        manifest.spec.backends["relay-bridge"]
+            .tls
+            .as_ref()
+            .unwrap()
+            .verify
+    );
+    assert!(manifest
+        .spec
+        .effective_upstreams()
+        .unwrap()
+        .contains_key("direct-upstream"));
+
+    for (from, to, message) in [
+        (
+            "      transport: relay-bridge\n",
+            "",
+            "command backend requires transport",
+        ),
+        (
+            "      transport: local\n      permissions",
+            "      transport: local\n      auth: {}\n      permissions",
+            "local command cannot configure",
+        ),
+        (
+            "      transport: local\n      permissions",
+            "      transport: local\n      tls: {}\n      permissions",
+            "local command cannot configure",
+        ),
+        (
+            "      kind: relay\n",
+            "      kind: relay\n      transport: local\n",
+            "relay cannot specify transport",
+        ),
+        (
+            "server_name: relay.example.com",
+            "server_name: wrong.example.com",
+            "TLS server_name",
+        ),
+        (
+            "verify: true",
+            "verify: false",
+            "certificate verification is required",
+        ),
+        (
+            "verify: true",
+            "verify: true, client_cert: invalid",
+            "requires both client_cert and client_key",
+        ),
+        ("verify: true", "verify: true, ca_cert: invalid", "ca_cert"),
+        ("Bash(echo *)", "Bash(echo", "command permission"),
+    ] {
+        let error = Manifest::parse(&source.replace(from, to))
+            .err()
+            .expect(message);
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}
+
 #[tokio::test]
 async fn bundled_examples_import_into_the_local_catalog() {
     use mcpbroker_common::storage::{import_manifests, VirtualServerStore};
@@ -108,15 +268,29 @@ async fn bundled_examples_import_into_the_local_catalog() {
     let work = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     config.storage.sqlite.url = format!("sqlite://{}", work.path().join("broker.db").display());
-    let store = VirtualServerStore::connect(&config.storage, &config.secret)
+    let store = VirtualServerStore::connect(&config.storage, &config.secrets)
         .await
         .unwrap();
     let examples =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc/manifests/mcpserver");
-    import_manifests(&store, &examples).await.unwrap();
+    import_manifests(
+        &store,
+        &examples,
+        config.broker.protocol.namespace_separator,
+    )
+    .await
+    .unwrap();
     let entry = store.get("httpbin-mcp").await.unwrap().unwrap();
     assert_eq!(entry.status, "imported");
     assert!(entry.endpoint.is_none());
+    let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver",
+    );
+    import_manifests(&store, &cases, config.broker.protocol.namespace_separator)
+        .await
+        .unwrap();
+    let entry = store.get("clickhouse-proxy").await.unwrap().unwrap();
+    assert_eq!(entry.status, "imported");
 }
 
 #[tokio::test]
@@ -130,9 +304,9 @@ async fn registry_preserves_identity_and_rejects_stale_desired_updates() {
         config.storage.provider = StorageProvider::Postgres;
         config.storage.postgres.url = url;
         config.storage.postgres.username = "broker_test".into();
-        config.storage.postgres.password = "${MCP_BROKER_TEST_POSTGRES_PASSWORD}".into();
+        config.storage.postgres.secret_ref = "MCP_BROKER_TEST_POSTGRES_PASSWORD".into();
     }
-    let store = VirtualServerStore::connect(&config.storage, &config.secret)
+    let store = VirtualServerStore::connect(&config.storage, &config.secrets)
         .await
         .unwrap();
     let mut manifest = Manifest::parse(include_str!(
@@ -222,7 +396,7 @@ async fn registry_preserves_identity_and_rejects_stale_desired_updates() {
 
 #[test]
 fn command_backend_serializes_with_its_canonical_name() {
-    let source = include_str!("../../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml");
+    let source = include_str!("../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml");
     let manifest = Manifest::parse(source).unwrap();
     let legacy = Manifest::parse(&source.replace(
         "backend: command-exec",
@@ -255,7 +429,21 @@ fn command_backend_serializes_with_its_canonical_name() {
 #[test]
 fn relayed_tool_calls_use_the_mcp_method_and_double_underscore_route() {
     let hops = ["west".into(), "edge".into()];
-    let name = mcpbroker_common::model::relay_tool_name(&hops, "command-exec", "gcp_log_download");
+    let name = mcpbroker_common::model::relay_tool_name(
+        NamespaceSeparator::Double,
+        &hops,
+        "command-exec",
+        "gcp_log_download",
+    );
+    assert_eq!(
+        mcpbroker_common::model::relay_tool_name(
+            NamespaceSeparator::Single,
+            &hops,
+            "command-exec",
+            "gcp_log_download"
+        ),
+        "west_edge_command-exec_gcp_log_download"
+    );
     let arguments = json!({"command":"gcloud", "args":["version"]});
     let request = JsonRpcRequest::tool_call(json!(42), name, arguments.clone());
     assert_eq!(
@@ -301,14 +489,16 @@ fn relay_configuration_is_shared_by_both_roles() {
     std::fs::write(
         file.path(),
         r#"
+broker:
+  protocol:
+    namespace_separator: "__"
 relayer:
   transport:
-    type: file
+    type: FILE
     file:
       mbox_vm_path: /workspace/mailbox
       mbox_host_path: /srv/team/mailbox
       poll_interval: 40ms
-  namespace_separator: "__"
   backends:
     command-exec:
       kind: command
@@ -318,7 +508,7 @@ relayer:
     sample:
       kind: upstream
       url: https://example.org/mcp
-      auth_env: UPSTREAM_FIXTURE_TOKEN
+      secret_ref: UPSTREAM_FIXTURE_TOKEN
     west:
       kind: relay
       endpoint: https://relay.example.org/mcp
@@ -350,7 +540,7 @@ logging:
     assert!(matches!(&relay.backends["command-exec"],
         RelayBackend::Command(command) if command.permissions.as_ref().unwrap().deny == Some(Vec::new())));
     assert!(matches!(&relay.backends["sample"],
-        RelayBackend::Upstream(upstream) if upstream.auth_env.as_deref() == Some("UPSTREAM_FIXTURE_TOKEN")));
+        RelayBackend::Upstream(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
     assert!(matches!(&relay.backends["west"],
         RelayBackend::Relay(peer) if peer.timeout.unwrap().as_secs() == 45));
     assert_eq!(config.logging.level, "INFO");

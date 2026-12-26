@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use mcpbroker_common::{
-    config::RelayUpstream,
+    auth::upstream::Credentials,
+    config::{RelayUpstream, Secrets},
     model::{
         rpc::{id_key, JsonRpcRequest, JsonRpcResponse, RpcError},
         url,
@@ -30,6 +31,8 @@ pub struct Upstreams {
 struct Route {
     url: reqwest::Url,
     authorization: Option<(header::HeaderName, header::HeaderValue)>,
+    credentials: Option<Credentials>,
+    tls_client: Option<reqwest::Client>,
     strip_meta: bool,
     timeout: Option<Duration>,
     session: Mutex<Option<RelaySession>>,
@@ -41,7 +44,7 @@ struct RelaySession {
 }
 
 impl Upstreams {
-    pub fn new(targets: &BTreeMap<String, RelayUpstream>) -> Result<Self> {
+    pub fn new(targets: &BTreeMap<String, RelayUpstream>, secrets: &Secrets) -> Result<Self> {
         let timeout = Duration::from_secs(30);
         let client = reqwest::Client::builder()
             .timeout(timeout)
@@ -49,7 +52,7 @@ impl Upstreams {
             .build()?;
         let routes = targets
             .iter()
-            .map(|(name, target)| Ok((name.clone(), Route::new(target)?)))
+            .map(|(name, target)| Ok((name.clone(), Route::new(target, secrets)?)))
             .collect::<Result<_>>()?;
         Ok(Self {
             client,
@@ -100,7 +103,7 @@ impl Upstreams {
 }
 
 impl Route {
-    fn new(config: &RelayUpstream) -> Result<Self> {
+    fn new(config: &RelayUpstream, secrets: &Secrets) -> Result<Self> {
         let name = header::HeaderName::from_bytes(config.auth_header.as_bytes())?;
         ensure!(
             !matches!(
@@ -109,13 +112,9 @@ impl Route {
             ),
             "upstream.auth_header conflicts with the MCP transport"
         );
-        let secret = config
-            .auth_env
-            .as_ref()
-            .map(|env| {
-                std::env::var(env).with_context(|| format!("read relay upstream credential {env}"))
-            })
-            .transpose()?;
+        let secret = secrets
+            .resolve_optional(&config.secret_ref)
+            .context("read relay upstream credential")?;
         let authorization = secret
             .map(|secret| -> Result<_> {
                 ensure!(!secret.is_empty(), "upstream authentication value is empty");
@@ -127,6 +126,17 @@ impl Route {
         Ok(Self {
             url: url(&config.url)?,
             authorization,
+            credentials: config.auth.clone().map(Credentials::new),
+            tls_client: config
+                .tls
+                .as_ref()
+                .map(|tls| {
+                    let builder = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(30))
+                        .redirect(reqwest::redirect::Policy::none());
+                    Ok::<_, anyhow::Error>(tls.configure(builder)?.build()?)
+                })
+                .transpose()?,
             strip_meta: config.strip_meta.unwrap_or(true),
             timeout: config.timeout,
             session: Mutex::new(None),
@@ -138,7 +148,11 @@ impl Route {
         client: &reqwest::Client,
         request: &JsonRpcRequest,
     ) -> Result<Option<JsonRpcResponse>> {
-        let mut headers = header::HeaderMap::new();
+        let client = self.tls_client.as_ref().unwrap_or(client);
+        let mut headers = match &self.credentials {
+            Some(credentials) => credentials.headers(client).await?,
+            None => header::HeaderMap::new(),
+        };
         if let Some((name, value)) = &self.authorization {
             headers.insert(name.clone(), value.clone());
         }

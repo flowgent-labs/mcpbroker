@@ -8,4 +8,4 @@ mod server;
 mod tfs;
 mod upstream;
 
-pub use server::run;
+pub use server::{run, BrokerSource};

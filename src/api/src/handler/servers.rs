@@ -69,10 +69,11 @@ pub(crate) async fn console_settings(State(app): State<ControlPlane>) -> Json<Va
     let server = &app.config.server;
     let broker = &app.config.broker;
     Json(json!({
-        "mode":broker.settings.mode,"oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
-        "authguardRemote":broker.settings.authguard_remote,"performance":{
-            "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":broker.settings.write_timeout_seconds,
-            "idle_timeout_seconds":broker.settings.idle_timeout_seconds,"max_concurrency":server.broker.max_in_flight_requests
+        "mode":if broker.allow_local_commands { "local" } else { "online" },
+        "oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
+        "authguardRemote":broker.authguard_remote,"performance":{
+            "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":server.broker.write_timeout.as_secs(),
+            "idle_timeout_seconds":server.broker.idle_timeout.as_secs(),"max_concurrency":server.broker.max_in_flight_requests
         }
     }))
 }

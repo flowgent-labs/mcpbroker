@@ -1,0 +1,108 @@
+server:
+  api:
+    bind: "0.0.0.0:8081"
+    max_message_bytes: 8388608
+    response_max_message_bytes: 8388608
+    timeout: 30s
+    trusted_proxies: []
+    worker_threads: 2
+    max_in_flight_requests: 64
+    shutdown_timeout: 5s
+  broker:
+    bind: "127.0.0.1:8081"
+    max_message_bytes: 8388608
+    response_max_message_bytes: 8388608
+    timeout: 30s
+    write_timeout: 60s  # Upper bound for writing an MCP response.
+    idle_timeout: 120s  # Idle connection timeout.
+    trusted_proxies: []
+    worker_threads: 2
+    max_in_flight_requests: 64
+    shutdown_timeout: 5s
+  tls:
+    certificate_base64: ""
+    secret_ref: ""  # Base64-encoded private key when native TLS is enabled.
+
+mgmt:
+  enabled: false
+  host: 127.0.0.1
+  port: 9090
+  context_path: "/"
+  health:
+    liveness_path: "/healthz"
+    readiness_path: "/readyz"
+  metrics:
+    enabled: true
+    path: "/metrics"
+  otel:
+    enabled: false
+    endpoint: "https://otel-collector.observability.svc:4317"
+    protocol: grpc
+    timeout: 5s
+    sample_rate: 1.0
+
+logging:
+  mode: HUMAN
+  level: info
+
+cache:
+  provider: Memory
+  memory:
+    initial_capacity: 32
+    max_capacity: 65535
+    ttl: 5m
+    eviction_policy: LRU
+  redis:
+    nodes: []
+    username: "default"
+    secret_ref: MCPBROKER_CACHE_REDIS_PASSWORD
+    key_prefix: mcpbroker
+    connection_timeout: 3s
+    response_timeout: 6s
+    retries: 8
+    max_retry_wait: 65s
+    min_retry_wait: 1280ms
+    read_from_replica: false
+
+storage:
+  provider: SQLite
+  sqlite:
+    url: "sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db"
+    max_connections: 5
+    connect_timeout: 5s
+  postgres:
+    url: postgresql://postgresql.example.com:5432/mcpbroker?sslmode=verify-full
+    username: mcpbroker
+    secret_ref: MCPBROKER_STORAGE_POSTGRES_PASSWORD
+    max_connections: 20
+    min_connections: 0
+    connect_timeout: 5s
+    idle_timeout: 10m
+    validate_on_acquire: true
+
+broker:
+  manifests_dir: etc/manifests/mcpserver
+  protocol:
+    namespace_separator: "__"  # Shared by Broker and Relay when routing namespaced MCP calls.
+  tfs:
+    directory: /tmp/mcpbroker-tfs
+    secret_ref: MCPBROKER_TFS_SIGNING_KEY
+    ttl: 30s
+    max_bytes: 32
+  import_manifests_on_start: false
+  allow_local_commands: false
+  web_root: /opt/mcpbroker/web/dist
+  allowed_upstream_hosts: [mock-business-customer-api-service, keycloak]
+  auth:
+    oidc:
+      enabled: true
+      discovery_url: http://keycloak:8080/realms/mcpbroker-e2e/.well-known/openid-configuration
+      audience: mcpbroker
+      required_scope: broker.manage
+  deploy:
+    allowed_modes: [host]
+    state_dir: /tmp/workloads
+    startup_timeout_seconds: 30
+    workload_env: [MCPBROKER_TFS_SIGNING_KEY]
+
+relayer: {}

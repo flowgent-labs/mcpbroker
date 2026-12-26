@@ -1,9 +1,16 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{ensure, Result};
 use mcpbroker_common::{
     config::{CommandConfig, CommandStdinPolicy},
-    model::{command::decode_command_stdin, rpc::RpcError},
+    model::{
+        command::decode_command_stdin,
+        permissions::{denied, Permissions},
+        rpc::RpcError,
+    },
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,7 +19,7 @@ use super::{
     artifact::{self, Artifacts},
     policy::{invalid, normalize_shell, Policy},
     process::Process,
-    stdin,
+    shell, stdin,
 };
 
 pub(crate) struct Runner {
@@ -44,6 +51,33 @@ struct Output {
     stream: String,
     path: String,
     max_bytes: usize,
+}
+
+pub(crate) fn screen_remote(
+    permissions: &Permissions,
+    arguments: &Value,
+    project: &Path,
+) -> Result<(), RpcError> {
+    let params =
+        Params::deserialize(arguments).map_err(|_| invalid("invalid command arguments"))?;
+    let mode = normalize_shell(&params.shell).ok_or_else(|| invalid("unknown shell"))?;
+    let tool = match mode {
+        "bash" => "Bash",
+        "powershell" => "PowerShell",
+        _ => "WinDOS",
+    };
+    let target = shell::target(mode, &params.command);
+    permissions.authorize(
+        tool,
+        &[&params.command, target],
+        shell::basename(target),
+        &params.args,
+        project,
+    )?;
+    if params.env.keys().any(|key| !permissions.allows_env(key)) {
+        return Err(denied("command environment variable is not approved"));
+    }
+    Ok(())
 }
 
 impl Runner {

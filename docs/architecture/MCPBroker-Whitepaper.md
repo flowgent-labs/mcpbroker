@@ -39,7 +39,7 @@ MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY carry their BCP 14 meanings only whe
 | Data plane | Each broker loads one manifest, exposes an MCP endpoint, and executes tools. |
 | Relay | A proxy and host server exchange requests, results, and artifact references over a pluggable transport. |
 
-Local and Online are creation modes. Host, Docker, and K8S-Envoy are workload deployment modes. Local mode uses the manifest directory as an entry point and can run with SQLite and a local broker. Online mode creates and reconciles managed workloads through the API, which can use OIDC at its ingress.
+Directory imports and the management API are two creation paths. A local broker can use SQLite and the manifest directory. The management API creates and reconciles managed workloads and can use OIDC at its ingress. Host, Docker, and K8S-Envoy select the workload runtime through `spec.deployment`, subject to `broker.deploy.allowed_modes`.
 
 ### 2. Topology and runtime flow
 
@@ -69,7 +69,7 @@ The API lists and reads server metadata, previews OpenAPI imports, creates workl
 
 #### 3.2 Data plane
 
-The broker loads the selected manifest and validates its tool registry. The configured `broker.virtual_mcp_server.name` MUST match `metadata.name`. The broker applies the manifest's optional auth and performance settings to `server.*` before serving `/mcp`.
+The broker loads a manifest selected with `--manifest`, or a catalog resource selected with `--name`. It uses the resource's `metadata.name` as its identity and validates its tool registry. The broker applies the manifest's optional auth and performance settings before serving `/mcp`.
 
 The endpoint serves JSON-RPC initialization, notifications, ping, `tools/list`, and `tools/call`. Each call is independent of session storage. POST responses use JSON. For an authorized client with an allowed origin, GET returns HTTP 405. Initialization supports MCP protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`.
 
@@ -89,11 +89,13 @@ Pipeline references read `$input`, prior step outputs, or the current foreach it
 
 #### 3.3 Relay and transport
 
-`RelayTransport` sends a request, polls deliveries, and completes a delivery with an optional response. In `relayer.transport.type: file`, the queue provider discovers workspaces and acknowledges durable JSON-RPC records. `connect` uses an HTTP listener for JSON-RPC and CONNECT. The roles share the same backend dispatcher. [Transport interfaces](../../src/relay/src/transport/mod.rs) · [Direct transport](../../src/relay/src/transport/direct.rs)
+`RelayTransport` sends a request, polls deliveries, and completes a delivery with an optional response. With `relayer.transport.type: FILE`, the queue provider discovers workspaces and acknowledges durable JSON-RPC records. The `CONNECT` transport uses an HTTP listener for JSON-RPC and CONNECT. The roles share the same backend dispatcher. [Transport interfaces](../../src/relay/src/transport/mod.rs) · [Direct transport](../../src/relay/src/transport/direct.rs)
 
 A Relay Server resolves one namespace from `relayer.backends` on each MCP hop. A `kind: relay` backend points to the next proxy, a `kind: upstream` backend points to the MCP service, and a `kind: command` backend selects host execution. Relay uses the `__` separator in `params.name`, following the prefix strategy in the Internet-Draft. Broker proxy and command steps can prepend hop namespaces through `via`. [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
 
-For CONNECT, each proxy uses its configured next hop. The final server accepts only the exact HTTPS authorities configured in its backend table. TLS remains between the client and destination. Use `relay_protocol: connect` on a relay backend to tunnel a proxy step, or select that relay in an HTTPS upstream backend for native and HTTP steps. Plain HTTP stays on the configured direct or JSON-RPC path. The file transport carries complete RPC records.
+MCP proxy and command steps select their backend with `spec.backend`. An upstream backend uses its own URL and selects a route through `transport: local` or a named relay backend such as `relay-bridge`. A file-queue call sends a namespaced `tools/call` such as `clickhouse-mcp__run_query`. The bridge carries the request unchanged, and the Relay Server resolves its namespace and target credentials in `relayer.backends`. A local command uses the manifest permissions, while the Relay Server enforces its own permissions for every remote execution.
+
+With `relay_protocol: connect`, the target backend's `endpoint` supplies the HTTPS destination. Each CONNECT proxy uses its configured next hop. The final server accepts only the exact HTTPS authorities in its backend table, and the Broker uses the target backend's TLS and authentication for the tunneled request.
 
 `FileQueueTransport` stores requests and responses as newline-delimited records in `requests.jsonl` and `responses.jsonl`, with an independent decimal byte offset for each reader. Mailbox mode interoperates with the current MCP Relay `app.log` / `app.out` layout, workspace key bootstrap, and authenticated records. A reader waits for complete lines. A server publishes a response before committing the request offset. If a running worker can publish but cannot checkpoint, it retries checkpointing from the same delivery. A crash between publication and checkpoint can replay host side effects. Lifecycle tools should account for at-least-once delivery.
 
@@ -120,11 +122,10 @@ Workload names use `mcpbroker-<vms-name>`. Kubernetes labels use `app.kubernetes
 | `logging` | Structured or human-readable tracing and log filtering. |
 | `cache` | Memory or Redis Cluster for OIDC discovery and JWKS, with configurable lifetime. |
 | `storage` | SQLite or PostgreSQL with provider-specific connection settings. |
-| `secret` | Environment, file or Kubernetes Secret references, with approved workload credentials. |
-| `broker` | Selected virtual server and application settings for startup, authentication, artifacts and managed workloads. |
-| `relayer` | Transport settings and proxy/server roles. |
+| `broker` | Manifest directory, startup import, shared `protocol.namespace_separator`, authentication, artifacts, and workload policies. |
+| `relayer` | Transport settings and Bridge and Server roles. |
 
-The framework blocks follow the AuthGuard configuration shape. Role listeners use `server.api.bind` and `server.broker.bind`. Select storage and cache backends through `storage.provider` and `cache.provider`. The selected `secret.provider` resolves references when the subsystem needs them. SQLite defaults to `/opt/mcpbroker/.sqlite/mcpbroker.db`. [Deployment settings](../../deploy/README.md#framework-configuration)
+The framework blocks follow the AuthGuard configuration shape. Role listeners use `server.api.bind` and `server.broker.bind`. Select storage and cache backends through `storage.provider` and `cache.provider`. A subsystem reads the environment variable named by its `secret_ref`. Helm projects the role bundle to `/var/secret/mcpbroker/env`. SQLite defaults to `/opt/mcpbroker/.sqlite/mcpbroker.db`. [Deployment settings](../../deploy/README.md#framework-configuration)
 
 A `VirtualMCPServer` uses `apiVersion: mcpbroker.io/v1`, `kind`, `metadata`, and `spec`. Its description belongs in `metadata.annotations["mcpbroker.io/description"]`. Existing manifests can still use `spec.description`. The application parses the same resource shape from files, API payloads, and Kubernetes. Kubernetes-managed fields such as `resourceVersion` and `status` are excluded from the persisted desired spec. [Manifest example](../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml)
 
@@ -137,7 +138,7 @@ The [application JSON Schema](../../etc/manifests/schema/virtualmcpserver.v1.sch
 | Input | Authority | Application and update behavior |
 | --- | --- | --- |
 | Versioned DML | Reviewed SQL under `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | A migration writes the full resource to `virtual_mcp_servers.desired_manifest` and sets `desired_owner` to `migration`. The API reconciles from storage after startup and periodically. Updates increment `desired_generation`. Setting `desired_manifest` to SQL `NULL` requests removal. |
-| Manifest directory | Reviewed YAML or JSON under `broker.settings.manifests_dir`, which defaults to `etc/manifests/mcpserver` | Startup parses every document and imports the directory in one transaction. A repeated name from that directory updates its local record. The API imports by default in Local mode and can enable import in Online mode with `broker.settings.import_manifests_on_start`. A Local broker with an explicit manifest path reads that file directly. Otherwise, it imports the directory and loads the selected record from storage. |
+| Manifest directory | Reviewed YAML or JSON under `broker.manifests_dir`, which defaults to `etc/manifests/mcpserver` | With `broker.import_manifests_on_start: true`, the API and brokers started with `--name` validate and import the directory in one transaction. A repeated name from that directory updates its local record. A broker started with `--manifest` reads the selected file directly. |
 | Kubernetes GitOps | Namespaced `VirtualMCPServer` applied through Helm, kubectl, or a GitOps reconciler after change approval | `mcpbroker controller` watches the CR and calls the management API with namespace, UID, generation, and the manifest. The API persists the desired resource, validates deployment policy, and calls the selected deployer. The controller writes `status.observedGeneration`, readiness and endpoint. A finalizer waits for workload cleanup before deletion completes. |
 
 The Web wizard and management CLI also retain their direct API workflow. Each server name has one managing source. The API and storage reject cross-source replacement, and managed resources are edited or deleted through their source. The API persists Kubernetes ownership and rejects stale generations. Resource updates that change the manifest replace the workload under the same name. `virtual_mcp_servers` stores one row per instance with independent fields for desired state and the applied manifest so the API can resume interrupted replacements. The previous workload can be unavailable during replacement. Both the resource table and the migration ledger use UUIDv7 primary keys.
@@ -218,11 +219,11 @@ Settings-style permissions evaluate deny, ask, and allow rules in that order. Th
 | Verification scope | Registered case |
 | --- | --- |
 | Manifest contract | Checks the main configuration, application JSON Schema, representative manifests, and the CRD group, kind, and served/storage version. [Rust contract tests](../../src/common/tests/contracts.rs) |
-| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-troubleshooting-operations/verifier/scenarios.json) |
-| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-troubleshooting-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
-| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s30_broker_metrics.py) |
-| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-troubleshooting-operations/verifier/otel/s32_grafana.py) |
-| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-troubleshooting-operations/verifier/infra/s31_docker_lifecycle.py) |
+| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-operations/verifier/scenarios.json) |
+| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
+| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-operations/verifier/otel/s30_broker_metrics.py) |
+| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-operations/verifier/otel/s32_grafana.py) |
+| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-operations/verifier/infra/s31_docker_lifecycle.py) |
 
 The GCP and Flink fixtures follow MCPFather's Cloud Logging and Flink examples. The Flink fixture enables writes for its mock executable and validates the namespace and resource kind of manifests sent to stdin.
 

@@ -31,7 +31,7 @@ COPY --from=web-build /web/dist ./web/dist
 COPY etc ./etc
 USER 65532:65532
 ENTRYPOINT ["mcpbroker"]
-CMD ["broker"]
+CMD ["broker", "--manifest", "etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"]
 
 FROM broker-runtime AS fixtures
 USER root

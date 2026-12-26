@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use fs2::FileExt;
-use mcpbroker_common::{config::FileQueueConfig, utils::fs::write_atomic};
+use mcpbroker_common::utils::fs::write_atomic;
 use tokio::{
     io::{AsyncBufReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     sync::Mutex as AsyncMutex,
@@ -76,7 +76,7 @@ pub(super) struct Cursor {
 
 impl Files {
     pub(super) async fn open(
-        config: &FileQueueConfig,
+        configured_key: &str,
         project: &Path,
         dir: &Path,
         side: Side,
@@ -133,7 +133,7 @@ impl Files {
             .open(&lock_path)?;
         FileExt::try_lock_exclusive(&reader_lock)
             .context("relay queue already has an active reader for this role")?;
-        let keys = open_keys(config, project, mailbox_key).await?;
+        let keys = open_keys(configured_key, project, mailbox_key).await?;
         let path = dir.join(offset);
         let offset = match tokio::fs::read_to_string(&path).await {
             Ok(data) => data.trim().parse().context("invalid relay queue offset")?,

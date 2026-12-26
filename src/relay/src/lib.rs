@@ -1,7 +1,7 @@
 mod command;
 mod dispatch;
 mod local;
-pub use local::LocalCommand;
+pub use local::{authorize_remote, LocalCommand};
 mod bridge;
 mod server;
 pub mod transport;

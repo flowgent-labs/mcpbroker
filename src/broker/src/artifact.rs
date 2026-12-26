@@ -13,7 +13,7 @@ use axum::{
 };
 use futures::StreamExt;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use mcpbroker_common::config::{ArtifactConfig, SecretConfig};
+use mcpbroker_common::config::{ArtifactConfig, Secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::{fs::File, io::AsyncReadExt, sync::Semaphore};
@@ -47,7 +47,7 @@ struct Claims {
 impl Artifacts {
     pub(crate) fn new(
         settings: &ArtifactConfig,
-        secrets: &SecretConfig,
+        secrets: &Secrets,
         instance: &str,
         resource: reqwest::Url,
     ) -> Result<Self> {
@@ -59,7 +59,7 @@ impl Artifacts {
                     .any(|part| part == Component::ParentDir),
             "artifact directory must be absolute and cannot contain parent traversal"
         );
-        let secret = secrets.resolve(&settings.signing_key)?;
+        let secret = secrets.resolve(&settings.secret_ref)?;
         ensure!(
             secret.len() >= 32,
             "artifact signing key must be at least 32 bytes"

@@ -51,12 +51,17 @@ async fn verify_clickhouse_proxy() {
     let token = files.path().join("upstream-token");
     std::fs::write(&token, "fixture-gateway-token").unwrap();
     let mut manifest = Manifest::parse(include_str!(
-        "../../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
     let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();
     backend.endpoint = format!("http://{address}/mcp");
-    backend.auth.static_auth.web_token_file = Some(token.to_string_lossy().into_owned());
+    backend.transport = Some("local".into());
+    backend
+        .auth
+        .get_or_insert_with(Default::default)
+        .static_auth
+        .web_token_file = Some(token.to_string_lossy().into_owned());
     let tool = manifest
         .spec
         .virtual_tools
@@ -64,7 +69,6 @@ async fn verify_clickhouse_proxy() {
         .find(|tool| tool.tool.name == NAME)
         .unwrap();
     tool.tool.input_schema["additionalProperties"] = json!(true);
-    tool.pipeline[1].spec.relay.clear();
     let file = files.path().join("manifest.json");
     std::fs::write(&file, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
@@ -73,9 +77,10 @@ async fn verify_clickhouse_proxy() {
     drop(socket);
     let mut config = Config::default();
     config.server.broker.bind = listen;
-    config.broker.virtual_mcp_server.name = manifest.metadata.name;
-    config.broker.virtual_mcp_server.manifest = file;
-    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(config));
+    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(
+        config,
+        mcpbroker_runtime::BrokerSource::Manifest(file),
+    ));
     let client = reqwest::Client::new();
     let health = format!("http://{listen}/healthz");
     tokio::time::timeout(Duration::from_secs(5), async {

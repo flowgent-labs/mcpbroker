@@ -18,6 +18,10 @@ pub struct HttpRoleConfig {
     pub response_max_message_bytes: usize,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
+    #[serde(with = "humantime_serde")]
+    pub write_timeout: Duration,
+    #[serde(with = "humantime_serde")]
+    pub idle_timeout: Duration,
     pub trusted_proxies: Vec<super::TrustedProxy>,
     pub worker_threads: usize,
     pub max_in_flight_requests: usize,
@@ -32,6 +36,8 @@ impl Default for HttpRoleConfig {
             max_message_bytes: 8 * 1024 * 1024,
             response_max_message_bytes: 8 * 1024 * 1024,
             timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(60),
+            idle_timeout: Duration::from_secs(120),
             trusted_proxies: Vec::new(),
             worker_threads: 2,
             max_in_flight_requests: 64,
@@ -44,11 +50,11 @@ impl Default for HttpRoleConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
     pub certificate_base64: String,
-    pub private_key_base64: String,
+    pub secret_ref: String,
 }
 
 impl TlsConfig {
     pub fn enabled(&self) -> bool {
-        !self.certificate_base64.is_empty() || !self.private_key_base64.is_empty()
+        !self.certificate_base64.is_empty() || !self.secret_ref.is_empty()
     }
 }

@@ -299,13 +299,9 @@ spec:
                                 type: string
                               command:
                                 type: string
-                              relay:
-                                type: string
-                              transport:
-                                type: string
                               backend:
                                 type: string
-                                description: Named command backend from spec.backends.
+                                description: Named upstream backend for proxy steps or command backend for command steps.
                               target:
                                 type: string
                                 description: Deprecated alias for backend.
@@ -365,14 +361,87 @@ spec:
                                 enum: [inline, file]
                               output:
                                 x-kubernetes-preserve-unknown-fields: true
-              namespaceSeparator:
-                type: string
-                enum: ['_', '__']
               backends:
                 type: object
                 additionalProperties:
                   type: object
-                  x-kubernetes-preserve-unknown-fields: true
+                  required: [kind]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [relay, upstream, command]
+                    endpoint:
+                      type: string
+                      pattern: '^https?://'
+                    transport:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]+$'
+                    tls:
+                      type: object
+                      x-kubernetes-validations:
+                        - rule: "!has(self.verify) || self.verify"
+                          message: Backend TLS certificate verification is required.
+                      properties:
+                        enabled:
+                          type: boolean
+                        verify:
+                          type: boolean
+                        ca_cert:
+                          type: string
+                        client_cert:
+                          type: string
+                        client_key:
+                          type: string
+                        server_name:
+                          type: string
+                    strip_meta:
+                      type: boolean
+                    auth:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                    enable_mcp_session_forward:
+                      type: boolean
+                    relay_protocol:
+                      type: string
+                      enum: [connect]
+                    via:
+                      type: array
+                      maxItems: 4
+                      items:
+                        type: string
+                    timeout:
+                      type: string
+                    file_max_bytes:
+                      type: integer
+                      minimum: 1
+                    permissions:
+                      type: object
+                      properties:
+                        prefix_envs:
+                          type: array
+                          items:
+                            type: string
+                        allow:
+                          type: array
+                          items:
+                            type: string
+                        deny:
+                          type: array
+                          items:
+                            type: string
+                  x-kubernetes-validations:
+                    - rule: "self.kind == 'command' ? has(self.transport) : has(self.endpoint)"
+                      message: Commands require transport and upstream or relay backends require endpoint.
+                    - rule: "self.kind != 'relay' || (!has(self.transport) && !has(self.via))"
+                      message: Relay backends cannot select another transport.
+                    - rule: "self.kind == 'relay' || !has(self.relay_protocol)"
+                      message: relay_protocol is reserved for relay backends.
+                    - rule: "self.kind == 'upstream' || !has(self.strip_meta)"
+                      message: strip_meta is reserved for upstream backends.
+                    - rule: "self.kind == 'command' || (!has(self.permissions) && !has(self.file_max_bytes))"
+                      message: permissions and file_max_bytes are reserved for command backends.
+                    - rule: "self.kind != 'command' || !has(self.transport) || self.transport != 'local' || (has(self.permissions) && !has(self.auth) && !has(self.tls) && !has(self.endpoint) && !has(self.via))"
+                      message: Local commands require permissions and cannot specify auth, TLS, endpoint or via.
               middleware:
                 type: object
                 properties:

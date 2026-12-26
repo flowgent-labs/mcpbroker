@@ -19,9 +19,13 @@ pub async fn run(config: &Config, endpoint: Option<String>) -> Result<()> {
     let endpoint =
         url(&endpoint.unwrap_or_else(|| format!("{scheme}://{}", config.server.api.bind)))?;
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            config.broker.settings.write_timeout_seconds.max(60),
-        ))
+        .timeout(
+            config
+                .server
+                .api
+                .write_timeout
+                .max(std::time::Duration::from_secs(60)),
+        )
         .build()?;
     let token = std::env::var("MCP_BROKER_TOKEN").ok();
     let tty = io::stdin().is_terminal();

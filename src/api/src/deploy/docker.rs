@@ -44,7 +44,7 @@ impl BrokerDeployer for DockerBrokerDeployer {
             Err(error) => return Err(error.into()),
         }
         let mut env = Vec::new();
-        for name in &config.secret.workload_env {
+        for name in &settings.workload_env {
             env.push(format!(
                 "{name}={}",
                 std::env::var(name)
@@ -76,9 +76,15 @@ impl BrokerDeployer for DockerBrokerDeployer {
             image: Some(settings.image.clone()),
             entrypoint: Some(vec!["mcpbroker".into()]),
             cmd: Some(
-                ["--config", "/tmp/mcpbroker-config.yaml", "broker"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    "--config",
+                    "/tmp/mcpbroker-config.yaml",
+                    "broker",
+                    "--manifest",
+                    "/tmp/mcpbroker-manifest.yaml",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             env: Some(env),
             labels: Some(labels(&manifest.metadata.name)),
@@ -107,14 +113,8 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 )
             })?;
         let start = async {
-            let (rendered, manifest) = render(
-                manifest,
-                config,
-                Path::new("/tmp/mcpbroker-manifest.yaml"),
-                settings.container_port,
-                false,
-                None,
-            )?;
+            let (rendered, manifest) =
+                render(manifest, config, settings.container_port, false, None)?;
             let mut archive = tar::Builder::new(Vec::new());
             for (path, data) in [
                 ("mcpbroker-config.yaml", rendered),

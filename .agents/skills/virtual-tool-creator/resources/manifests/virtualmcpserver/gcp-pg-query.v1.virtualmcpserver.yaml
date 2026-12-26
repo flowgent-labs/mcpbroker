@@ -1,0 +1,289 @@
+# Adapted from MCPFather's gcp-pg-query-example-config.yaml.
+# Configure a read-only BigQuery connection to your Cloud SQL instance.
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: gcp-pg-query
+  annotations:
+    mcpbroker.io/description: Inspect Cloud SQL PostgreSQL through a BigQuery connection.
+spec:
+  backends:
+    relay-bridge:
+      kind: relay
+      endpoint: http://127.0.0.1:8080/
+      # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+    command-exec:
+      kind: command
+      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      transport: relay-bridge
+      # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+  virtualTools:
+    - name: gcp_pg_select_columns
+      description: List the columns, types, nullability and defaults of a Cloud SQL PostgreSQL table.
+      annotations: &id002
+        readOnlyHint: true
+      inputSchema:
+        type: object
+        required: &id005
+          - project_id
+          - instance_name
+          - database
+          - table_schema
+          - table_name
+        properties:
+          project_id: &id006
+            type: string
+            enum:
+              - xxx-12345-platdev
+              - xxx-12345-platuat
+          instance_name: &id007
+            type: string
+            enum:
+              - etl-pg-dev-01
+              - etl-pg-uat-01
+          database: &id008
+            type: string
+            description: PostgreSQL database mapped to a configured BigQuery connection.
+            enum:
+              - etl_dev
+              - etl_uat
+          table_schema: &id001
+            type: string
+            maxLength: 63
+            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          table_name: *id001
+        additionalProperties: false
+      pipeline:
+        - &id003
+          id: pg_connection
+          kind: jq
+          spec:
+            from: $input
+            vars:
+              connections:
+                xxx-12345-platdev:etl-pg-dev-01:etl_dev:
+                  location: europe-west2
+                  id: etl-pg-dev-01
+                xxx-12345-platuat:etl-pg-uat-01:etl_uat:
+                  location: europe-west2
+                  id: etl-pg-uat-01
+            expr: |
+              ([.project_id, .instance_name, .database] | join(":")) as $target
+              | $connections[$target] as $connection
+              | if $connection == null then error("no BigQuery connection configured for this PostgreSQL database")
+                elif ($connection.location | test("^[A-Za-z0-9-]+$") | not) or
+                     ($connection.id | test("^[A-Za-z0-9_-]+$") | not)
+                then error("invalid configured BigQuery connection location or ID")
+                else {location: $connection.location,
+                      name: ("projects/" + .project_id + "/locations/" + $connection.location + "/connections/" + $connection.id)}
+                end
+        - id: rows
+          kind: command
+          spec:
+            backend: command-exec
+            command: gcloud
+            parse: json
+            args:
+              - alpha
+              - bq
+              - query
+              - --project={{.input.project_id}}
+              - --location={{.pg_connection.location}}
+              - --format=json
+              - --quiet
+              - --no-use-legacy-sql
+              - --
+              - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.pg_connection.name}}', ''' SELECT
+                column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable,
+                CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns
+                WHERE table_catalog = '{{.input.database}}' AND table_schema = '{{.input.table_schema}}' AND
+                table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position
+        - &id004
+          id: done
+          kind: return
+          spec:
+            from: $rows
+            expr: |
+              if .exit_code != 0 then error(.stderr | if . == "" then "PostgreSQL query failed" else . end)
+              elif .truncated == true then error("query exceeded the inline output limit")
+              elif (.stdout | type) != "array" then error("expected a JSON array from PostgreSQL")
+              else .stdout end
+    - name: gcp_pg_select_group
+      description: Count rows grouped by selected columns, with an optional sort column and direction.
+      annotations: *id002
+      inputSchema:
+        type: object
+        required: *id005
+        properties:
+          project_id: *id006
+          instance_name: *id007
+          database: *id008
+          table_schema: *id001
+          table_name: *id001
+          limit: &id010
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 10
+          columns: &diagnostic_columns
+            type: array
+            description: Columns to return and group by. Configure the allowed columns for the target table.
+            items:
+              type: string
+              enum: &diagnostic_column_names [trace_id, &default_order_column version_id, business_date]
+            minItems: 1
+            uniqueItems: true
+            default: *diagnostic_column_names
+          order_by: &diagnostic_order_by
+            type: string
+            description: Sort column among the selected columns. Defaults to version_id when selected, otherwise the first selected column.
+            enum: *diagnostic_column_names
+          order_direction: &diagnostic_order_direction
+            type: string
+            enum: [asc, desc]
+            default: desc
+        additionalProperties: false
+      pipeline:
+        - *id003
+        - &group_projection
+          id: projection
+          kind: jq
+          spec:
+            from: $input
+            vars:
+              default_order_by: *default_order_column
+            expr: |
+              def quoted($delimiter): $delimiter + . + $delimiter;
+              .columns as $columns
+              | (.order_by // (if $columns | any(.[]; . == $default_order_by) then $default_order_by else $columns[0] end)) as $order
+              | if $columns | any(.[]; . == $order)
+                then {postgres_columns: ($columns | map(quoted("\"")) | join(", ")),
+                       bigquery_columns: ($columns | map(quoted("`")) | join(", ")),
+                       postgres_order: ($order | quoted("\"")),
+                       bigquery_order: ($order | quoted("`")),
+                       direction: (.order_direction | ascii_upcase)}
+                else error("order_by must be included in columns") end
+        - id: rows
+          kind: command
+          spec:
+            backend: command-exec
+            command: gcloud
+            parse: json
+            args: &id009
+              - alpha
+              - bq
+              - query
+              - --project={{.input.project_id}}
+              - --location={{.pg_connection.location}}
+              - --format=json
+              - --quiet
+              - --no-use-legacy-sql
+              - --
+              - >-
+                SELECT {{.projection.bigquery_columns}}, row_count
+                FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                SELECT {{.projection.postgres_columns}}, count(1) AS row_count
+                FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+                GROUP BY {{.projection.postgres_columns}}
+                ORDER BY {{.projection.postgres_order}} {{.projection.direction}}
+                LIMIT {{.input.limit}} ''')
+                ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
+        - *id004
+    - name: gcp_pg_select_group_platdev
+      description: Count rows grouped by selected columns in the configured platdev instance.
+      annotations: *id002
+      inputSchema:
+        type: object
+        required: *id005
+        properties:
+          <<: &platdev_target
+            project_id:
+              type: string
+              enum:
+                - xxx-12345-platdev
+              default: xxx-12345-platdev
+            instance_name:
+              type: string
+              enum:
+                - etl-pg-dev-01
+              default: etl-pg-dev-01
+            database:
+              type: string
+              enum:
+                - etl_dev
+              default: etl_dev
+            table_schema: *id001
+            table_name: *id001
+            limit: *id010
+          columns: *diagnostic_columns
+          order_by: *diagnostic_order_by
+          order_direction: *diagnostic_order_direction
+        additionalProperties: false
+      pipeline:
+        - *id003
+        - *group_projection
+        - id: rows
+          kind: command
+          spec:
+            backend: command-exec
+            command: gcloud
+            parse: json
+            args: *id009
+        - *id004
+    - name: gcp_pg_select_top_platdev
+      description: Read selected columns from up to limit rows in the configured platdev instance, in unspecified order.
+      annotations: *id002
+      inputSchema:
+        type: object
+        required: *id005
+        properties:
+          <<: *platdev_target
+          columns: *diagnostic_columns
+        additionalProperties: false
+      pipeline:
+        - *id003
+        - id: projection
+          kind: jq
+          spec:
+            from: $input.columns
+            expr: |
+              def quoted($delimiter): $delimiter + . + $delimiter;
+              {postgres_columns: (map(quoted("\"")) | join(", ")),
+               bigquery_columns: (map(quoted("`")) | join(", "))}
+        - id: rows
+          kind: command
+          spec:
+            backend: command-exec
+            command: gcloud
+            parse: json
+            args:
+              - alpha
+              - bq
+              - query
+              - --project={{.input.project_id}}
+              - --location={{.pg_connection.location}}
+              - --format=json
+              - --quiet
+              - --no-use-legacy-sql
+              - --
+              - >-
+                SELECT {{.projection.bigquery_columns}}
+                FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                SELECT {{.projection.postgres_columns}}
+                FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+                LIMIT {{.input.limit}} ''')
+        - *id004

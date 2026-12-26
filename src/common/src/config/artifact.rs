@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct ArtifactConfig {
     pub directory: PathBuf,
-    pub signing_key: String,
+    pub secret_ref: String,
     #[serde(default = "artifact_ttl", with = "humantime_serde")]
     pub ttl: Duration,
     #[serde(default = "artifact_limit")]

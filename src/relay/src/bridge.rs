@@ -8,14 +8,14 @@ use axum::{
     Json, Router,
 };
 use mcpbroker_common::{
-    config::{RelayConfig, TransportKind},
+    config::{RelayConfig, Secrets, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
     route::server::serve,
 };
 
 use crate::transport::{self, direct::DirectProxy, QueueError, Transport};
 
-pub async fn run(config: &RelayConfig) -> Result<()> {
+pub async fn run(config: &RelayConfig, secrets: &Secrets) -> Result<()> {
     if config.transport.kind == TransportKind::Connect {
         let peer = config
             .transport
@@ -32,7 +32,7 @@ pub async fn run(config: &RelayConfig) -> Result<()> {
             });
         return serve(router, config.bridge.listen).await;
     }
-    let proxy = transport::provider(config)?.proxy().await?;
+    let proxy = transport::provider(config, secrets)?.proxy().await?;
     let router = Router::new()
         .route("/", post(proxy_request))
         .route("/mcp", post(proxy_request))

@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use mcpbroker_common::{
-    config::{Config, SecretProvider},
+    config::Config,
     model::{url, Manifest},
 };
 
@@ -119,7 +119,6 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         let (rendered, manifest) = render(
             manifest,
             config,
-            Path::new("/etc/mcpbroker-instance/manifest.yaml"),
             settings.container_port,
             false,
             Some(&endpoint),
@@ -141,18 +140,21 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         if mgmt.enabled && mgmt.metrics.enabled {
             service_object["metadata"]["labels"]["mcpbroker.io/metrics"] = json!("true");
         }
-        let (env_from, mounts, volumes) = workload_volumes(config, &files);
+        let mut env_from = Vec::new();
+        if !settings.workload_secret_name.is_empty() {
+            env_from.push(json!({"secretRef":{"name":settings.workload_secret_name}}));
+        }
         let mut resources = vec![
             (&SECRET, files.as_str(), SECRET.object(&files, vms, json!({"type":"Opaque","data":{"config.yaml":STANDARD.encode(rendered),"manifest.yaml":STANDARD.encode(manifest)}}))),
             (&DEPLOYMENT, workload.as_str(), DEPLOYMENT.object(&workload, vms, json!({
                 "spec":{"replicas":config.broker.deployment.replica_count,"selector":{"matchLabels":selector},"template":{"metadata":{"labels":selector},"spec":{
                     "automountServiceAccountToken":false,
                     "containers":[{"name":"broker","image":settings.image,"imagePullPolicy":"IfNotPresent",
-                        "command":["mcpbroker"],"args":["--config","/etc/mcpbroker-instance/config.yaml","broker"],"envFrom":env_from,
+                        "command":["mcpbroker"],"args":["--config","/etc/mcpbroker-instance/config.yaml","broker","--manifest","/etc/mcpbroker-instance/manifest.yaml"],"envFrom":env_from,
                         "ports":container_ports,
                         "readinessProbe":{"httpGet":{"path":"/healthz","port":"mcp"}},
-                        "volumeMounts":mounts}],
-                    "volumes":volumes
+                        "volumeMounts":[{"name":"instance","mountPath":"/etc/mcpbroker-instance","readOnly":true}]}],
+                    "volumes":[{"name":"instance","secret":{"secretName":files}}]
                 }}}
             }))),
             (&SERVICE, service.as_str(), service_object),
@@ -330,22 +332,4 @@ fn check_owner(resource: &DynamicObject, vms: &str) -> Result<()> {
         resource.name_any()
     );
     Ok(())
-}
-
-fn workload_volumes(config: &Config, files: &str) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
-    let mut env = Vec::new();
-    let mut mounts =
-        vec![json!({"name":"instance","mountPath":"/etc/mcpbroker-instance","readOnly":true})];
-    let mut volumes = vec![json!({"name":"instance","secret":{"secretName":files}})];
-    let secrets = &config.secret.kubernetes;
-    if let Some(name) = &secrets.workload_env_secret {
-        env.push(json!({"secretRef":{"name":name}}));
-        if matches!(config.secret.provider, SecretProvider::Kubernetes) {
-            mounts.push(
-                json!({"name":"workload-secrets","mountPath":secrets.mount_path,"readOnly":true}),
-            );
-            volumes.push(json!({"name":"workload-secrets","secret":{"secretName":name}}));
-        }
-    }
-    (env, mounts, volumes)
 }

@@ -12,18 +12,18 @@ use kube::{
     Api, Client,
 };
 use mcpbroker_common::{
-    config::ControllerConfig,
+    config::{ControllerConfig, Secrets},
     model::{validate_name, GROUP, KIND, PLURAL, VERSION},
     utils::shutdown::shutdown,
 };
 
-pub async fn run(config: &ControllerConfig) -> Result<()> {
+pub async fn run(config: &ControllerConfig, secrets: &Secrets) -> Result<()> {
     validate_name(&config.namespace)?;
     ensure!(
         config.reconcile_interval_seconds > 0,
         "controller reconciliation interval must be positive"
     );
-    let broker = api::BrokerApi::new(config)?;
+    let broker = api::BrokerApi::new(config, secrets)?;
     let resource =
         ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk(GROUP, VERSION, KIND), PLURAL);
     let api: Api<DynamicObject> =

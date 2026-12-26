@@ -1,7 +1,4 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 use anyhow::{ensure, Result};
 use axum::{
@@ -16,7 +13,7 @@ use mcpbroker_common::{
     config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
-        Manifest,
+        Manifest, NamespaceSeparator,
     },
     route::request::{origin_allowed, read_body},
 };
@@ -32,7 +29,6 @@ pub(crate) struct McpState {
     permits: Semaphore,
     http: HttpRoleConfig,
     allowed_origins: Vec<String>,
-    write_timeout_seconds: u64,
     metrics: Arc<Metrics>,
 }
 
@@ -45,6 +41,7 @@ impl McpState {
         manifest: Manifest,
         http: HttpRoleConfig,
         config: &BrokerConfig,
+        separator: NamespaceSeparator,
         artifacts: Option<Arc<Artifacts>>,
         tfs: Option<Arc<Tfs>>,
         metrics: Arc<Metrics>,
@@ -55,11 +52,10 @@ impl McpState {
             "invalid server.broker.max_in_flight_requests"
         );
         Ok(Arc::new(Self {
-            tools: ToolService::new(manifest, &http, config, artifacts, tfs)?,
+            tools: ToolService::new(manifest, &http, config, separator, artifacts, tfs)?,
             permits: Semaphore::new(http.max_in_flight_requests),
             http,
             allowed_origins: config.allowed_origins.clone(),
-            write_timeout_seconds: config.settings.write_timeout_seconds,
             metrics,
         }))
     }
@@ -128,9 +124,9 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
     };
     let started = (request.method == "tools/call").then(Instant::now);
     let call = dispatch(&service.tools, &request, identity, session_id);
-    let seconds = service.write_timeout_seconds;
-    let outcome = if seconds > 0 {
-        match tokio::time::timeout(Duration::from_secs(seconds), call).await {
+    let timeout = service.http.write_timeout;
+    let outcome = if !timeout.is_zero() {
+        match tokio::time::timeout(timeout, call).await {
             Ok(outcome) => outcome,
             Err(_) => {
                 if let Some(started) = started {

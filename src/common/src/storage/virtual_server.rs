@@ -4,7 +4,7 @@ use sqlx::{AnyPool, FromRow};
 use uuid::Uuid;
 
 use crate::{
-    config::{SecretConfig, StorageConfig},
+    config::{Secrets, StorageConfig},
     model::Manifest,
 };
 
@@ -34,7 +34,7 @@ impl VirtualServerRecord {
 }
 
 impl VirtualServerStore {
-    pub async fn connect(config: &StorageConfig, secrets: &SecretConfig) -> Result<Self> {
+    pub async fn connect(config: &StorageConfig, secrets: &Secrets) -> Result<Self> {
         Ok(Self(connection::connect(config, secrets).await?))
     }
 

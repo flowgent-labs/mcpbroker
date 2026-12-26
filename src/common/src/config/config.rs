@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
 use super::{
-    BrokerConfig, CacheConfig, LoggingConfig, MgmtConfig, RelayConfig, SecretConfig, ServerConfig,
+    BrokerConfig, CacheConfig, LoggingConfig, MgmtConfig, RelayConfig, Secrets, ServerConfig,
     StorageConfig,
 };
 
@@ -13,8 +13,7 @@ const ENV_PREFIX: &str = "MCPBROKER__";
 
 #[derive(PartialEq, Eq)]
 enum Scope {
-    Instance,
-    ControlPlane,
+    Runtime,
     Relay,
 }
 
@@ -26,18 +25,15 @@ pub struct Config {
     pub logging: LoggingConfig,
     pub cache: CacheConfig,
     pub storage: StorageConfig,
-    pub secret: SecretConfig,
     pub broker: BrokerConfig,
     pub relayer: RelayConfig,
+    #[serde(skip)]
+    pub secrets: Secrets,
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        Self::read(path, Scope::Instance)
-    }
-
-    pub fn load_control_plane(path: &Path) -> Result<Self> {
-        Self::read(path, Scope::ControlPlane)
+        Self::read(path, Scope::Runtime)
     }
 
     pub fn load_relay(path: &Path) -> Result<Self> {
@@ -80,11 +76,6 @@ impl Config {
         for (key, raw) in overrides {
             let name = key.trim_start_matches(ENV_PREFIX);
             let path: Vec<_> = name.split("__").map(str::to_ascii_lowercase).collect();
-            if scope == Scope::ControlPlane
-                && path.starts_with(&["broker".into(), "virtual_mcp_server".into()])
-            {
-                continue;
-            }
             ensure!(
                 !path.iter().any(String::is_empty),
                 "invalid configuration override {key}"
@@ -96,20 +87,17 @@ impl Config {
                     path.iter()
                         .try_fold(&defaults, |node, part| node.get(part.as_str()))
                 });
-            let value = if typed.is_some_and(Value::is_string) || raw.is_empty() {
+            let value = if path.last().is_some_and(|leaf| leaf == "secret_ref")
+                || typed.is_some_and(Value::is_string)
+                || raw.is_empty()
+            {
                 Value::String(raw)
             } else {
                 serde_yaml::from_str(&raw).with_context(|| format!("invalid override {key}"))?
             };
             insert_override(&mut yaml, &path, value).with_context(|| format!("override {key}"))?;
         }
-        let mut config: Self = serde_yaml::from_value(yaml)?;
-        if scope == Scope::Instance {
-            crate::model::validate_name(&config.broker.virtual_mcp_server.name)
-                .context("broker.virtual_mcp_server.name")?;
-        } else if scope == Scope::ControlPlane {
-            config.broker.virtual_mcp_server = Default::default();
-        }
+        let config: Self = serde_yaml::from_value(yaml)?;
         for (name, role) in [
             ("api", &config.server.api),
             ("broker", &config.server.broker),
@@ -123,7 +111,9 @@ impl Config {
                 "invalid server.{name}.max_in_flight_requests"
             );
         }
-        config.relayer.validate()?;
+        config
+            .relayer
+            .validate(config.broker.protocol.namespace_separator)?;
         Ok(config)
     }
 }
@@ -171,11 +161,12 @@ server:
   api: {bind: "127.0.0.1:8081", timeout: 45s}
   broker: {bind: "127.0.0.1:8082", timeout: 25s}
 broker:
-  virtual_mcp_server: {name: original}
+  protocol:
+    namespace_separator: '__'
 "#;
         let config = parse(
             source,
-            Scope::Instance,
+            Scope::Runtime,
             &[
                 ("MCPBROKER__SERVER__API__BIND", "0.0.0.0:8090"),
                 ("MCPBROKER__SERVER__API__WORKER_THREADS", "3"),
@@ -184,15 +175,18 @@ broker:
                     "2048",
                 ),
                 ("MCPBROKER__SERVER__BROKER__TIMEOUT", "9s"),
+                ("MCPBROKER__SERVER__BROKER__WRITE_TIMEOUT", "650ms"),
+                ("MCPBROKER__SERVER__BROKER__IDLE_TIMEOUT", "25s"),
                 (
-                    "MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME",
-                    "env-instance",
+                    "MCPBROKER__CACHE__REDIS__SECRET_REF",
+                    "FIXTURE_REDIS_PASSWORD",
                 ),
                 (
-                    "MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__MANIFEST",
-                    "manifest.yaml",
+                    "MCPBROKER__BROKER__DEPLOY__WORKLOAD_SECRET_NAME",
+                    "fixture-workload",
                 ),
-                ("MCPBROKER__RELAYER__TRANSPORT__TYPE", "connect"),
+                ("MCPBROKER__BROKER__PROTOCOL__NAMESPACE_SEPARATOR", "_"),
+                ("MCPBROKER__RELAYER__TRANSPORT__TYPE", "CONNECT"),
                 (
                     "MCPBROKER__RELAYER__TRANSPORT__CONNECT__SERVER_ENDPOINT",
                     "http://127.0.0.1:8091",
@@ -202,6 +196,12 @@ broker:
                     "MCPBROKER__RELAYER__BACKENDS__WEST__ENDPOINT",
                     "https://relay.example.org/mcp",
                 ),
+                ("MCPBROKER__RELAYER__BACKENDS__SONAR__KIND", "upstream"),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__SONAR__URL",
+                    "https://sonar.example.org/mcp",
+                ),
+                ("MCPBROKER__RELAYER__BACKENDS__SONAR__SECRET_REF", "123"),
             ],
         )
         .unwrap();
@@ -211,10 +211,17 @@ broker:
         assert_eq!(config.server.broker.bind.port(), 8082);
         assert_eq!(config.server.broker.response_max_message_bytes, 2048);
         assert_eq!(config.server.broker.timeout.as_secs(), 9);
-        assert_eq!(config.broker.virtual_mcp_server.name, "env-instance");
+        assert_eq!(config.server.broker.write_timeout.as_millis(), 650);
+        assert_eq!(config.server.broker.idle_timeout.as_secs(), 25);
+        assert_eq!(config.server.api.write_timeout.as_secs(), 60);
+        assert_eq!(config.cache.redis.secret_ref, "FIXTURE_REDIS_PASSWORD");
         assert_eq!(
-            config.broker.virtual_mcp_server.manifest,
-            Path::new("manifest.yaml")
+            config.broker.deploy.workload_secret_name,
+            "fixture-workload"
+        );
+        assert_eq!(
+            config.broker.protocol.namespace_separator,
+            crate::model::NamespaceSeparator::Single
         );
         assert_eq!(
             config.relayer.transport.kind,
@@ -225,6 +232,10 @@ broker:
             Some("http://127.0.0.1:8091")
         );
         assert!(config.relayer.backends.contains_key("west"));
+        assert!(matches!(
+            &config.relayer.backends["sonar"],
+            super::super::RelayBackend::Upstream(backend) if backend.secret_ref == "123"
+        ));
     }
 
     #[test]
@@ -239,42 +250,53 @@ broker:
             ("server: {mode: online}", "mode"),
             ("server: {deploy: {}}", "deploy"),
             ("server: {artifacts: {}}", "artifacts"),
+            ("server: {tls: {private_key_base64: old}}", "private_key_base64"),
+            ("cache: {redis: {password: old}}", "password"),
+            ("storage: {postgres: {password: old}}", "password"),
+            ("secret: {provider: Env}", "secret"),
+            ("broker: {artifacts: {directory: /tmp, signing_key: old}}", "signing_key"),
+            ("broker: {controller: {api_token_env: OLD}}", "api_token_env"),
             ("broker: {mode: online}", "mode"),
+            ("broker: {settings: {manifests_dir: old}}", "settings"),
+            ("broker: {virtual_mcp_server: {name: old}}", "virtual_mcp_server"),
+            ("relayer: {namespace_separator: __}", "namespace_separator"),
+            ("settings: {namespace_separator: __}", "settings"),
+            ("broker: {protocol: {namespace_separator: '-'}}", "expected `_` or `__`"),
             ("relay: {}", "relay"),
             ("relayer: {auth: {}}", "auth"),
             ("relayer: {transport: {type: mqtt}}", "mqtt"),
+            ("relayer: {transport: {type: file}}", "expected `FILE` or `CONNECT`"),
+            ("relayer: {transport: {file: {encrypt_key: old}}}", "encrypt_key"),
             ("relayer: {transport: {file: {inbox_root_on_host: .}}}", "inbox_root_on_host"),
             ("relayer: {backends: {x: {kind: upstream, url: 'http://example.org', permissions: {}}}}", "permissions"),
             ("relayer: {backends: {x: {kind: relay, endpoint: 'https://example.org', auth_header: Authorization}}}", "auth_header"),
             ("relayer: {backends: {x: {kind: command, url: 'https://example.org'}}}", "url"),
         ] {
-            let error = parse(source, Scope::ControlPlane, &[]).err().expect("invalid configuration");
+            let error = parse(source, Scope::Runtime, &[]).err().expect("invalid configuration");
             assert!(error.to_string().contains(field), "{source}: {error:#}");
         }
         let error = parse(
             "{}",
-            Scope::ControlPlane,
+            Scope::Runtime,
             &[("MCPBROKER__SERVER__REQUEST__TIMEOUT", "5s")],
         )
         .err()
         .expect("reject legacy environment path");
         assert!(error.to_string().contains("request"));
-        assert!(parse("{}", Scope::Instance, &[])
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("broker.virtual_mcp_server.name"));
+        assert!(parse("{}", Scope::Runtime, &[]).is_ok());
     }
 
     #[test]
-    fn control_plane_reads_broker_settings_without_selecting_an_instance() {
+    fn loads_independent_broker_startup_and_access_controls() {
         let config = parse(
-            "broker: {virtual_mcp_server: {name: ignored}, settings: {mode: online}, deploy: {allowed_modes: [docker]}}",
-            Scope::ControlPlane,
-            &[("MCPBROKER__BROKER__VIRTUAL_MCP_SERVER__NAME", "also-ignored")],
-        ).unwrap();
-        assert!(config.broker.virtual_mcp_server.name.is_empty());
-        assert!(config.broker.settings.mode == super::super::ServerMode::Online);
+            "broker: {import_manifests_on_start: false, allow_local_commands: false, allowed_upstream_hosts: [], deploy: {allowed_modes: [docker]}}",
+            Scope::Runtime,
+            &[],
+        )
+        .unwrap();
+        assert!(!config.broker.import_manifests_on_start);
+        assert!(!config.broker.allow_local_commands);
+        assert_eq!(config.broker.allowed_upstream_hosts, Some(vec![]));
         assert_eq!(
             config.broker.deploy.allowed_modes,
             [crate::model::DeploymentMode::Docker]

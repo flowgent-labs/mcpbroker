@@ -18,7 +18,7 @@ cache:
   provider: Memory
   redis:
     nodes: [rediss://redis:6379]
-    password: "${MCPBROKER_CACHE_REDIS_PASSWORD}"
+    secret_ref: MCPBROKER_CACHE_REDIS_PASSWORD
 storage:
   provider: SQLite
   sqlite:
@@ -26,15 +26,10 @@ storage:
   postgres:
     url: postgresql://postgresql:5432/mcpbroker?sslmode=verify-full
     username: mcpbroker
-    password: "${MCPBROKER_STORAGE_POSTGRES_PASSWORD}"
-secret:
-  provider: Env
+    secret_ref: MCPBROKER_STORAGE_POSTGRES_PASSWORD
 broker:
-  virtual_mcp_server:
-    name: httpbin-mcp
-    manifest: etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml
-  settings:
-    mode: online
+  import_manifests_on_start: false
+  allow_local_commands: false
   auth:
     oidc:
       enabled: false

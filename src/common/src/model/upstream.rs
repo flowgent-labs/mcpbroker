@@ -23,6 +23,17 @@ pub struct UpstreamAuth {
     pub static_auth: StaticAuth,
 }
 
+impl UpstreamAuth {
+    pub fn configured(&self) -> bool {
+        self.oidc.enabled
+            || self.env.is_some()
+            || self.static_auth.web_token_env.is_some()
+            || self.static_auth.web_token_file.is_some()
+            || self.static_auth.cookie_token_env.is_some()
+            || self.static_auth.cookie_token_file.is_some()
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StaticAuth {

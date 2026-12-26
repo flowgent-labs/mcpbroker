@@ -9,8 +9,8 @@ use axum::{
     Json, Router,
 };
 use mcpbroker_common::{
-    config::{RelayConfig, TransportKind},
-    model::rpc::JsonRpcRequest,
+    config::{RelayConfig, Secrets, TransportKind},
+    model::{rpc::JsonRpcRequest, NamespaceSeparator},
     route::server::serve,
     utils::shutdown::shutdown,
 };
@@ -21,11 +21,15 @@ use crate::{
     transport::{self, direct, TransportProvider, Workspace},
 };
 
-pub async fn run(config: &RelayConfig) -> Result<()> {
+pub async fn run(
+    config: &RelayConfig,
+    secrets: &Secrets,
+    separator: NamespaceSeparator,
+) -> Result<()> {
     if config.transport.kind == TransportKind::Connect {
-        return run_connect(config).await;
+        return run_connect(config, secrets, separator).await;
     }
-    let factory = transport::provider(config)?;
+    let factory = transport::provider(config, secrets)?;
     let mut workers: BTreeMap<PathBuf, JoinHandle<()>> = BTreeMap::new();
     let mut workspaces = factory.servers().await?;
     let mut tick = tokio::time::interval(factory.interval());
@@ -50,7 +54,7 @@ pub async fn run(config: &RelayConfig) -> Result<()> {
             if workers.contains_key(&workspace.project) {
                 continue;
             }
-            match start_worker(factory.as_ref(), workspace, config).await {
+            match start_worker(factory.as_ref(), workspace, config, secrets, separator).await {
                 Ok(worker) => {
                     workers.insert(workspace.project.clone(), worker);
                 }
@@ -78,9 +82,11 @@ async fn start_worker(
     factory: &dyn TransportProvider,
     workspace: &Workspace,
     config: &RelayConfig,
+    secrets: &Secrets,
+    separator: NamespaceSeparator,
 ) -> Result<JoinHandle<()>> {
     let transport = factory.open(workspace).await?;
-    let dispatcher = Dispatch::new(config, workspace)?;
+    let dispatcher = Dispatch::new(config, workspace, secrets, separator)?;
     let interval = factory.interval();
     Ok(tokio::spawn(async move {
         loop {
@@ -103,11 +109,15 @@ async fn start_worker(
     }))
 }
 
-async fn run_connect(config: &RelayConfig) -> Result<()> {
+async fn run_connect(
+    config: &RelayConfig,
+    secrets: &Secrets,
+    separator: NamespaceSeparator,
+) -> Result<()> {
     let listen = config.transport.connect.listen;
     let timeout = config.transport.connect.timeout;
     let workspace = transport::file_queue::connect_workspace()?;
-    let dispatcher = Arc::new(Dispatch::new(config, &workspace)?);
+    let dispatcher = Arc::new(Dispatch::new(config, &workspace, secrets, separator)?);
     let router = Router::new()
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         .fallback(move |request: Request| {

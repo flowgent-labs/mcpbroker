@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use mcpbroker_common::{
-    config::{AuthConfig, Config, Performance, ServerMode},
+    config::{AuthConfig, Config, Performance},
     model::{
         url, validate_name, BackendKind, DeploymentMode, Manifest, ManifestSpec, Metadata,
         Upstream, UpstreamAuth, API_VERSION, DESCRIPTION_ANNOTATION, KIND,
@@ -85,16 +85,23 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
 
 pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
     let cfg = &config.broker;
+    manifest.validate_routing(cfg.protocol.namespace_separator)?;
     ensure!(
         cfg.deploy.allowed_modes.contains(&manifest.spec.deployment),
         "deployment mode is disabled on this control plane"
     );
-    if cfg.settings.mode == ServerMode::Online || !cfg.allowed_upstream_hosts.is_empty() {
+    ensure!(
+        cfg.allow_local_commands
+            || !manifest.spec.backends.values().any(|backend| {
+                backend.kind == BackendKind::Command && backend.relay_name().is_none()
+            }),
+        "local command backends are disabled"
+    );
+    if let Some(allowed_hosts) = &cfg.allowed_upstream_hosts {
         let check = |endpoint: &str| -> Result<()> {
             let endpoint = url(endpoint)?;
             ensure!(
-                endpoint.host_str().is_some_and(|host| cfg
-                    .allowed_upstream_hosts
+                endpoint.host_str().is_some_and(|host| allowed_hosts
                     .iter()
                     .any(|allowed| allowed.eq_ignore_ascii_case(host))),
                 "upstream host is not allowed: {}",
@@ -102,18 +109,26 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             );
             Ok(())
         };
-        let mut upstreams: Vec<_> = manifest.spec.effective_upstreams()?.into_values().collect();
-        for (name, backend) in &manifest.spec.backends {
-            if backend.kind != BackendKind::Command {
-                continue;
-            }
-            if backend.endpoint.is_empty() {
+        let mut upstreams: Vec<_> = manifest.spec.upstream.values().cloned().collect();
+        for backend in manifest.spec.backends.values() {
+            if let Some(tls) = backend
+                .tls
+                .as_ref()
+                .filter(|tls| !tls.client_key.is_empty())
+            {
+                let name = tls.client_key_env().context(
+                    "managed manifests require an environment reference for the TLS client key",
+                )?;
                 ensure!(
-                    cfg.settings.mode == ServerMode::Local,
-                    "local command backends require local mode"
+                    cfg.deploy
+                        .workload_env
+                        .iter()
+                        .any(|allowed| allowed == name),
+                    "credential environment variable {name} is not approved"
                 );
-            } else {
-                upstreams.push(manifest.spec.resolve_command_backend(name)?);
+            }
+            if !backend.endpoint.is_empty() {
+                upstreams.push(backend.upstream()?);
             }
         }
         for upstream in &upstreams {
@@ -127,7 +142,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
                 &auth.static_auth.web_token_file,
                 &auth.static_auth.cookie_token_file,
             ] {
-                ensure!(file.is_none(), "online manifests must reference approved environment variables for credentials");
+                ensure!(file.is_none(), "restricted manifests must reference approved environment variables for credentials");
             }
             for env in [
                 &auth.oidc.client_secret_env,
@@ -139,7 +154,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             .flatten()
             {
                 ensure!(
-                    config.secret.workload_env.contains(env),
+                    cfg.deploy.workload_env.contains(env),
                     "credential environment variable {env} is not approved"
                 );
             }
@@ -151,4 +166,40 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_upstream_and_local_command_permissions_are_independent() {
+        let manifest = |backends| {
+            Manifest::parse(&format!(
+                "apiVersion: mcpbroker.io/v1\nkind: VirtualMCPServer\nmetadata: {{name: fixture}}\nspec:\n  backends:\n{backends}"
+            ))
+            .unwrap()
+        };
+        let upstream =
+            manifest("    example: {kind: upstream, endpoint: 'https://example.org/'}\n");
+        let command = manifest(
+            "    direct-exec: {kind: command, transport: local, permissions: {allow: []}}\n",
+        );
+        let mut config = Config::default();
+        config.broker.allow_local_commands = false;
+        validate(&config, &upstream).unwrap();
+        assert!(validate(&config, &command)
+            .unwrap_err()
+            .to_string()
+            .contains("local command backends are disabled"));
+        config.broker.allow_local_commands = true;
+        config.broker.allowed_upstream_hosts = Some(Vec::new());
+        validate(&config, &command).unwrap();
+        assert!(validate(&config, &upstream)
+            .unwrap_err()
+            .to_string()
+            .contains("upstream host is not allowed"));
+        config.broker.allowed_upstream_hosts = Some(vec!["example.org".into()]);
+        validate(&config, &upstream).unwrap();
+    }
 }

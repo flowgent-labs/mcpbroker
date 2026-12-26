@@ -49,7 +49,7 @@ pub enum EvictionPolicy {
 pub struct RedisConfig {
     pub nodes: Vec<String>,
     pub username: String,
-    pub password: String,
+    pub secret_ref: String,
     pub key_prefix: String,
     #[serde(with = "humantime_serde")]
     pub connection_timeout: Duration,
@@ -68,7 +68,7 @@ impl Default for RedisConfig {
         Self {
             nodes: vec![],
             username: "default".into(),
-            password: String::new(),
+            secret_ref: String::new(),
             key_prefix: "mcpbroker".into(),
             connection_timeout: Duration::from_secs(3),
             response_timeout: Duration::from_secs(6),

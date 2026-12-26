@@ -30,7 +30,7 @@ AgentGateway 支持 CEL 改写 MCP 请求和响应、外部 ExtMCP 处理器，�
 
 两个产品都能把已部署的 MCP 服务接入同一入口。AgentGateway 使用 **Virtual MCP**，MCPBroker 使用命名后端。配置各上游的传输和认证后，Agent 可以在同一入口发现并调用工具。 [AgentGateway Virtual MCP](https://agentgateway.dev/docs/standalone/latest/integrations/mcp/servers/virtual/) · [MCPBroker 后端分发](../../src/relay/src/dispatch.rs)
 
-MCPBroker 的 `kind: proxy` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
+MCPBroker 的 `kind: proxy` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
 
 - DevSecOps 与软件交付
 
@@ -46,20 +46,20 @@ MCPBroker 在一份 manifest 中定义工具入参、步骤依赖和返回结构
 
 - 聚合 SonarQube 问题与源码片段
 
-> Agent 调用一次 `get_overall_issues`。流水线先查询项目问题，再提取问题 ID，并发调用源码片段 API，最后把问题和源码上下文合并为一份结果。 [SonarQube 工具配置](../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml)
+> Agent 调用一次 `get_overall_issues`。流水线先查询项目问题，再提取问题 ID，并发调用源码片段 API，最后把问题和源码上下文合并为一份结果。 [SonarQube 工具配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml)
 
 - 查询并下载 GCP 微服务日志
 
-> Agent 向 `gcp_log_download` 提供时间范围、命名空间、Deployment 或 Pod 标签及关键字。流水线用 `jq` 构造过滤条件，再执行获准的 `gcloud logging read`。启用产物服务后，Agent 收到 JSON 日志的签名下载链接。 [GCP 日志工具配置](../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml) · [GCP 用例](../../use-cases/autonomy-troubleshooting-operations)
+> Agent 向 `gcp_log_download` 提供时间范围、命名空间、Deployment 或 Pod 标签及关键字。流水线用 `jq` 构造过滤条件，再执行获准的 `gcloud logging read`。启用产物服务后，Agent 收到 JSON 日志的签名下载链接。 [GCP 日志工具配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml) · [GCP 用例](../../use-cases/autonomy-operations)
 
 - 下载 GCS 文件产物
 
-> Agent 选择配置允许访问的 GCS 对象。流水线用 `gcloud storage cp` 获取文件，将二进制内容保存在产物目录，再返回签名下载链接。 [GCS 下载工具配置](../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-storage.v1.virtualmcpserver.yaml)
+> Agent 选择配置允许访问的 GCS 对象。流水线用 `gcloud storage cp` 获取文件，将二进制内容保存在产物目录，再返回签名下载链接。 [GCS 下载工具配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-storage.v1.virtualmcpserver.yaml)
 
 - 排查 Flink 集群并按需重启作业
 
-> Agent 先查询 Deployment 状态、日志和告警事件。命名空间启用写权限后，`k8s_flink_deployment_apply` 接收 Base64 编码的 `FlinkDeployment` YAML。工具解码并校验资源，再通过 stdin 交给 `kubectl apply -f -`。当 `spec.restartNonce` 变化时，Flink Operator 按当前 `upgradeMode` 重启作业。 [Flink 流水线](../../use-cases/autonomy-troubleshooting-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) · [Flink 用例](../../use-cases/autonomy-troubleshooting-operations) · [Flink 重启机制](https://nightlies.apache.org/flink/flink-kubernetes-operator-docs-main/docs/managing/job-management/#restarting-without-a-spec-change)
+> Agent 先查询 Deployment 状态、日志和告警事件。命名空间启用写权限后，`k8s_flink_deployment_apply` 接收 Base64 编码的 `FlinkDeployment` YAML。工具解码并校验资源，再通过 stdin 交给 `kubectl apply -f -`。当 `spec.restartNonce` 变化时，Flink Operator 按当前 `upgradeMode` 重启作业。 [Flink 流水线](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) · [Flink 用例](../../use-cases/autonomy-operations) · [Flink 重启机制](https://nightlies.apache.org/flink/flink-kubernetes-operator-docs-main/docs/managing/job-management/#restarting-without-a-spec-change)
 
 ### 1.2.3 用 Relayer 跨越沙箱网络边界
 
-- 沙箱或 VM 无法直连业务上游时，Relay Bridge 通过共享目录把 JSON-RPC 请求交给宿主机上的 Relay Server。Server 按配置调用上游 MCP 服务或执行获准命令，再将响应和产物引用写回同一目录。文件队列保存读取进度，进程重启后可从已记录的 offset 继续。[Relay 部署](../../deploy/README.md#relay) · [文件队列验证](../../use-cases/autonomy-troubleshooting-operations)
+- 沙箱或 VM 无法直连业务上游时，Relay Bridge 通过共享目录把 JSON-RPC 请求交给宿主机上的 Relay Server。Server 按配置调用上游 MCP 服务或执行获准命令，再将响应和产物引用写回同一目录。文件队列保存读取进度，进程重启后可从已记录的 offset 继续。[Relay 部署](../../deploy/README.md#relay) · [文件队列验证](../../use-cases/autonomy-operations)

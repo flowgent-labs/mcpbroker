@@ -13,7 +13,7 @@
 - **虚拟工具** 组合 native call、命名 HTTP 上游、jq、并发受限的 foreach、emit 和 relay 命令。
 - **控制面** 提供 Axum 管理 API、React 创建向导和交互式命令行。
 - **工作负载** 可运行于宿主机进程、Docker 容器或可选独立 Envoy HTTPRoute 的 Kubernetes Deployment。
-- **Relay** 经持久化文件队列或直连 HTTP 转发命名 MCP 请求与宿主机命令。直连代理支持多跳 CONNECT 到获准的 HTTPS 目标。
+- **Relay** 经持久化文件队列或直连 HTTP 转发命名 MCP 请求与宿主机命令。Manifest 的 `transport` 显式选择 `relay-bridge` 等中继通道，或用 `local` 在 Broker 内直连和执行。CONNECT 支持访问获准的 HTTPS 目标。
 
 ## 架构
 
@@ -27,11 +27,10 @@
 
 ```sh
 cargo build --locked
-export MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db
-./target/debug/mcpbroker -c etc/mcpbroker.yaml broker
+./target/debug/mcpbroker -c etc/mcpbroker.yaml broker --manifest etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml
 ```
 
-本地模式扫描 [etc/manifests/mcpserver](etc/manifests/mcpserver) 并导入 `.sqlite/mcpbroker.db`，随后在 `http://127.0.0.1:8081/mcp` 运行 `httpbin-mcp`。
+Broker 从 manifest 的 `metadata.name` 读取实例名称，并在 `http://127.0.0.1:8081/mcp` 提供 `httpbin-mcp`。从目录库启动时可用 `broker --name httpbin-mcp`。启用启动导入后，Broker 会读取 `broker.manifests_dir` 下的清单。可通过 `MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db` 将目录库存放在当前项目中。
 
 ```sh
 curl -fsS http://127.0.0.1:8081/mcp \
@@ -74,7 +73,7 @@ cargo test --workspace --locked
 npm --prefix web run build
 ```
 
-通过 Docker Compose 启动并验证十个 MCP 服务。[线上故障排查用例](use-cases/autonomy-troubleshooting-operations)
+通过 Docker Compose 启动并验证十个 MCP 服务。[线上故障排查用例](use-cases/autonomy-operations)
 
 ## 许可证
 

@@ -1,9 +1,0 @@
-server:
-  broker:
-    bind: "0.0.0.0:8081"
-broker:
-  virtual_mcp_server:
-    manifest: /tmp/broker-fixture-manifest.yaml
-  artifacts:
-    directory: /workspace/.cache/artifacts
-    signing_key: "${MCPBROKER_ARTIFACT_SIGNING_KEY}"

@@ -3,19 +3,18 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, time::Duration}
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{url, validate_namespace, RELAY_NAMESPACE_SEPARATOR};
+use crate::model::{url, validate_namespace, BackendTls, NamespaceSeparator, UpstreamAuth};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayConfig {
-    pub namespace_separator: String,
     pub transport: TransportConfig,
     pub backends: BTreeMap<String, RelayBackend>,
     pub bridge: BridgeConfig,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransportKind {
     #[default]
     File,
@@ -32,12 +31,7 @@ pub struct TransportConfig {
 }
 
 impl RelayConfig {
-    pub(super) fn validate(&self) -> Result<()> {
-        ensure!(
-            self.namespace_separator.is_empty()
-                || self.namespace_separator == RELAY_NAMESPACE_SEPARATOR,
-            "relayer.namespace_separator must be __"
-        );
+    pub(super) fn validate(&self, separator: NamespaceSeparator) -> Result<()> {
         ensure!(
             !self.bridge.timeout.is_zero()
                 && self
@@ -56,10 +50,27 @@ impl RelayConfig {
             url(endpoint).context("relayer.transport.connect.server_endpoint")?;
         }
         for (name, backend) in &self.backends {
-            validate_namespace(name, RELAY_NAMESPACE_SEPARATOR)?;
+            validate_namespace(name, separator.as_str())?;
             match backend {
                 RelayBackend::Upstream(backend) => {
-                    url(&backend.url).with_context(|| format!("relayer.backends.{name}.url"))?;
+                    let endpoint = url(&backend.url)
+                        .with_context(|| format!("relayer.backends.{name}.url"))?;
+                    if let Some(tls) = &backend.tls {
+                        tls.validate(&endpoint)?;
+                    }
+                    if let Some(auth) = &backend.auth {
+                        ensure!(
+                            backend.secret_ref.is_empty() || !auth.configured(),
+                            "relayer.backends.{name} must choose auth or secret_ref"
+                        );
+                        if auth.oidc.enabled {
+                            url(&auth.oidc.discovery_url)?;
+                            ensure!(
+                                !auth.oidc.client_id.is_empty(),
+                                "Relay upstream OIDC requires a client_id"
+                            );
+                        }
+                    }
                 }
                 RelayBackend::Relay(peer) => {
                     url(&peer.endpoint)
@@ -74,6 +85,10 @@ impl RelayConfig {
                         !backend.timeout.is_zero() && backend.file_max_bytes > 0,
                         "relayer.backends.{name} timeout and file_max_bytes must be positive"
                     );
+                    if let Some(permissions) = &backend.permissions {
+                        crate::model::permissions::Permissions::new(permissions.clone())
+                            .with_context(|| format!("relayer.backends.{name}.permissions"))?;
+                    }
                     if let Some(endpoint) = &backend.endpoint {
                         ensure!(backend.permissions.is_none() && backend.allow_executables.is_none()
                             && backend.allowlist.is_empty() && backend.rules.is_empty()
@@ -119,7 +134,7 @@ impl Default for ConnectConfig {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileQueueConfig {
-    pub encrypt_key: String,
+    pub secret_ref: String,
     #[serde(with = "humantime_serde")]
     pub poll_interval: Duration,
     pub mbox_vm_path: Option<PathBuf>,
@@ -129,7 +144,7 @@ pub struct FileQueueConfig {
 impl Default for FileQueueConfig {
     fn default() -> Self {
         Self {
-            encrypt_key: String::new(),
+            secret_ref: String::new(),
             poll_interval: Duration::from_millis(500),
             mbox_vm_path: None,
             mbox_host_path: None,
@@ -171,8 +186,11 @@ pub struct UpstreamBackend {
     pub url: String,
     #[serde(default = "authorization")]
     pub auth_header: String,
-    pub auth_env: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub secret_ref: String,
     pub strip_meta: Option<bool>,
+    pub tls: Option<BackendTls>,
+    pub auth: Option<UpstreamAuth>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -186,9 +204,11 @@ pub struct RelayPeer {
 pub struct RelayUpstream {
     pub url: String,
     pub auth_header: String,
-    pub auth_env: Option<String>,
+    pub secret_ref: String,
     pub strip_meta: Option<bool>,
     pub timeout: Option<Duration>,
+    pub tls: Option<BackendTls>,
+    pub auth: Option<UpstreamAuth>,
 }
 
 impl From<&UpstreamBackend> for RelayUpstream {
@@ -196,9 +216,11 @@ impl From<&UpstreamBackend> for RelayUpstream {
         Self {
             url: settings.url.clone(),
             auth_header: settings.auth_header.clone(),
-            auth_env: settings.auth_env.clone(),
+            secret_ref: settings.secret_ref.clone(),
             strip_meta: settings.strip_meta,
             timeout: None,
+            tls: settings.tls.clone(),
+            auth: settings.auth.clone(),
         }
     }
 }
@@ -208,9 +230,11 @@ impl From<&RelayPeer> for RelayUpstream {
         Self {
             url: settings.endpoint.clone(),
             auth_header: authorization(),
-            auth_env: None,
+            secret_ref: String::new(),
             strip_meta: None,
             timeout: settings.timeout,
+            tls: None,
+            auth: None,
         }
     }
 }

@@ -59,7 +59,7 @@ impl BrokerDeployer for HostBrokerDeployer {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
-        let (rendered, data) = render(manifest, config, &manifest_path, 0, true, None)?;
+        let (rendered, data) = render(manifest, config, 0, true, None)?;
         write_atomic(&config_path, &rendered)?;
         write_atomic(&manifest_path, &data)?;
         let log = OpenOptions::new()
@@ -87,7 +87,8 @@ impl BrokerDeployer for HostBrokerDeployer {
                 .iter()
                 .any(|base| key.eq_ignore_ascii_case(base))
                     || config
-                        .secret
+                        .broker
+                        .deploy
                         .workload_env
                         .iter()
                         .any(|name| key == name.as_str())
@@ -96,7 +97,8 @@ impl BrokerDeployer for HostBrokerDeployer {
         command
             .args(["--config"])
             .arg(&config_path)
-            .arg("broker")
+            .args(["broker", "--manifest"])
+            .arg(&manifest_path)
             .env("MCP_BROKER_READY_FILE", &ready_path)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)

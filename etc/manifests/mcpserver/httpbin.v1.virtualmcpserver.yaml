@@ -9,6 +9,7 @@ spec:
     default:
       kind: upstream
       endpoint: https://httpbin.org
+      transport: local
       auth:
         oidc:
           enabled: false

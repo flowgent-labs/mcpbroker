@@ -24,6 +24,7 @@ opentelemetry-otlp.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 redis.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 rustls-pemfile.workspace = true
 rustls.workspace = true

@@ -1,0 +1,170 @@
+{
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "troubleshooting-fixture",
+        "object": "model",
+        "created": 0,
+        "owned_by": "fixture"
+      }
+    ]
+  },
+  "completion": {
+    "id": "chatcmpl-troubleshooting",
+    "created": 0,
+    "usage": {
+      "prompt_tokens": 16,
+      "completion_tokens": 8,
+      "total_tokens": 24
+    }
+  },
+  "scenarios": {
+    "flink-troubleshooting": {
+      "prompt_pattern": "(?i)\\bPlease\\s+help\\s+me\\s+troubleshoot\\s+the\\s+failed\\s+Flink\\s+job\\s*:\\s*(?P<namespace>[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/(?P<deployment>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/(?P<pod_name>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?=$|[\\s.!?,<])",
+      "warmup": {
+        "prompt_pattern": "(?i)\\bPrepare the troubleshooting tool catalog(?=$|[\\s.!?<])",
+        "message": {
+          "role": "assistant",
+          "content": "Troubleshooting catalog initialized."
+        }
+      },
+      "steps": [
+        {
+          "tool": "gcp_log_download",
+          "arguments": {
+            "pod_name": "${pod_name}",
+            "limit": 10
+          },
+          "id": "download-logs"
+        },
+        {
+          "requires": [
+            {
+              "result": 0,
+              "pattern": "https?://[^\\s\"\\\\]+\\?artifact=[^\\s\"\\\\]+",
+              "capture": "download_url",
+              "message": "Cloud Logging tool did not return a signed download"
+            }
+          ],
+          "tool": "webfetch",
+          "arguments": {
+            "url": "${download_url}",
+            "format": "text"
+          },
+          "id": "read-logs"
+        },
+        {
+          "id": "diagnose-flink",
+          "requires": [
+            {
+              "result": 1,
+              "pattern": "VISIT_DELTA_TYPE_MISMATCH",
+              "message": "Downloaded logs do not contain the Flink failure"
+            }
+          ],
+          "tool": "k8s_flink_deployment_list",
+          "arguments": {
+            "namespace": "${namespace}"
+          }
+        },
+        {
+          "requires": [
+            {
+              "result": 2,
+              "pattern": "\"name\"\\s*:\\s*\"[^\"]+\"",
+              "message": "Deployment not found through kubectl"
+            },
+            {
+              "result": 2,
+              "pattern": "\"job_state\"\\s*:",
+              "message": "Missing live Flink deployment status"
+            }
+          ],
+          "tool": "k8s_flink_deployment_apply",
+          "arguments": {
+            "manifest_stdin_base64": "${repair}"
+          },
+          "id": "apply-v2"
+        },
+        {
+          "id": "wait-for-recovery",
+          "requires": [
+            {
+              "result": 3,
+              "pattern": "\"exit_code\"\\s*:\\s*0",
+              "message": "Flink apply did not succeed"
+            },
+            {
+              "result": 3,
+              "pattern": "(configured|unchanged)",
+              "message": "Flink apply did not report convergence"
+            }
+          ],
+          "tool": "k8s_flink_deployment_list",
+          "arguments": {
+            "namespace": "${namespace}"
+          },
+          "repeat_until": {
+            "pattern": "\"job_state\"\\s*:\\s*\"(?:RUNNING|FINISHED)\"",
+            "max_attempts": 65,
+            "delay_seconds": 3,
+            "message": "The repaired Flink job did not start"
+          }
+        },
+        {
+          "tool": "run_query",
+          "arguments": {
+            "query": "SELECT period, count() AS records, sum(toUInt64(replaceAll(visits, ',', ''))) AS visits FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period"
+          },
+          "id": "verify-source"
+        },
+        {
+          "requires": [
+            {
+              "result": 5,
+              "pattern": "(?<!\\d)9600(?!\\d)",
+              "message": "Missing expected baseline visits"
+            },
+            {
+              "result": 5,
+              "pattern": "(?<!\\d)12000(?!\\d)",
+              "message": "Missing expected comparison visits"
+            }
+          ],
+          "tool": "run_query",
+          "arguments": {
+            "query": "SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth"
+          },
+          "repeat_until": {
+            "pattern": "(?<![\\d.])0\\.25(?![\\d.])",
+            "max_attempts": 90,
+            "delay_seconds": 3,
+            "message": "Flink did not produce a growth rate of 0.25"
+          },
+          "id": "verify-growth"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": "Normalized the visit counts, validated the recovered Flink job, and confirmed 25% growth across both 12-row periods."
+      },
+      "auxiliary": [
+        {
+          "instruction_pattern": "(?is)\\b(?:generate|create|provide|write)\\b.{0,100}\\b(?:short|concise|brief|session) title\\b|\\btitle generator\\b",
+          "message": {
+            "role": "assistant",
+            "content": "Recover failed Flink visit growth job"
+          }
+        },
+        {
+          "instruction_pattern": "(?is)\\b(?:summari[sz]e|compact)\\b.{0,100}\\b(?:conversation|session|context)\\b",
+          "message": {
+            "role": "assistant",
+            "content": "Diagnose the failing visit growth job, apply the reviewed V2 manifest, and verify the recovered output."
+          }
+        }
+      ]
+    }
+  }
+}

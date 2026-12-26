@@ -5,7 +5,7 @@ use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::Authenticator,
     cache::Cache,
-    config::{Config, ServerMode},
+    config::Config,
     route::{server::serve_http, tls},
     storage::{import_manifests, VirtualServerStore},
 };
@@ -14,22 +14,22 @@ use tokio::net::TcpListener;
 use crate::{handler::ControlPlane, router};
 
 pub async fn run(config: Config) -> Result<()> {
-    let store = VirtualServerStore::connect(&config.storage, &config.secret).await?;
-    if config
-        .broker
-        .settings
-        .import_manifests_on_start
-        .unwrap_or(config.broker.settings.mode == ServerMode::Local)
-    {
-        import_manifests(&store, &config.broker.settings.manifests_dir).await?;
+    let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
+    if config.broker.import_manifests_on_start {
+        import_manifests(
+            &store,
+            &config.broker.manifests_dir,
+            config.broker.protocol.namespace_separator,
+        )
+        .await?;
     }
     let limit = config.server.api.max_in_flight_requests;
     ensure!(
         limit > 0 && limit <= tokio::sync::Semaphore::MAX_PERMITS,
         "invalid server.api.max_in_flight_requests"
     );
-    let transport = tls::acceptor(&config.server.tls, &config.secret)?;
-    let cache = Cache::connect(&config.cache, &config.secret).await?;
+    let transport = tls::acceptor(&config.server.tls, &config.secrets)?;
+    let cache = Cache::connect(&config.cache, &config.secrets).await?;
     let state = ControlPlane::new(config, store.clone());
     let auth = Authenticator::new(state.config.broker.auth.oidc.clone(), cache)?;
     let metrics = Arc::new(Metrics::default());
@@ -52,14 +52,7 @@ pub async fn run(config: Config) -> Result<()> {
             }
         }
     });
-    let result = serve_http(
-        listener,
-        router,
-        &state.config.server.api,
-        state.config.broker.settings.idle_timeout_seconds,
-        transport,
-    )
-    .await;
+    let result = serve_http(listener, router, &state.config.server.api, transport).await;
     reconciliation.abort();
     result
 }

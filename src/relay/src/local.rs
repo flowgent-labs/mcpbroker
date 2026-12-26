@@ -1,10 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use mcpbroker_common::{config::CommandConfig, model::rpc::RpcError};
+use mcpbroker_common::{
+    config::CommandConfig,
+    model::{permissions::Permissions, rpc::RpcError},
+};
 use serde_json::Value;
 
-use crate::command::Runner;
+use crate::command::{screen_remote, Runner};
+
+pub fn authorize_remote(
+    permissions: &Permissions,
+    arguments: &Value,
+    project: &Path,
+) -> Result<(), RpcError> {
+    screen_remote(permissions, arguments, project)
+}
 
 pub struct LocalCommand(Runner);
 

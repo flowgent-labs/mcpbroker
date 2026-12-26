@@ -3,11 +3,11 @@ use std::path::Path;
 use anyhow::{ensure, Context, Result};
 use sqlx::{any::AnyPoolOptions, AnyPool};
 
-use crate::config::{SecretConfig, SqliteConfig, StorageConfig, StorageProvider};
+use crate::config::{Secrets, SqliteConfig, StorageConfig, StorageProvider};
 
 use super::migration;
 
-pub(super) async fn connect(config: &StorageConfig, secrets: &SecretConfig) -> Result<AnyPool> {
+pub(super) async fn connect(config: &StorageConfig, secrets: &Secrets) -> Result<AnyPool> {
     sqlx::any::install_default_drivers();
     let options = AnyPoolOptions::new();
     let pool = match config.provider {
@@ -21,14 +21,14 @@ pub(super) async fn connect(config: &StorageConfig, secrets: &SecretConfig) -> R
             );
             ensure!(
                 url.username().is_empty() && url.password().is_none(),
-                "set PostgreSQL credentials in storage.postgres.username and password"
+                "set PostgreSQL credentials in storage.postgres.username and secret_ref"
             );
             if !postgres.username.is_empty() {
                 url.set_username(&postgres.username)
                     .map_err(|_| anyhow::anyhow!("invalid PostgreSQL username"))?;
             }
-            let password = secrets.resolve(&postgres.password)?;
-            if !password.is_empty() {
+            let password = secrets.resolve_optional(&postgres.secret_ref)?;
+            if let Some(password) = password.filter(|value| !value.is_empty()) {
                 url.set_password(Some(&password))
                     .map_err(|_| anyhow::anyhow!("invalid PostgreSQL password"))?;
             }

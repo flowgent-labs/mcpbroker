@@ -13,7 +13,7 @@ Enterprise-grade stateless MCP broker. Creates virtual MCP servers from OpenAPI 
 - **Virtual tools** compose native calls, named HTTP backends, jq, bounded foreach, emitted values, and allowlisted relay commands.
 - **Control plane** provides an Axum management API, a React console with a creation wizard, and an interactive CLI.
 - **Workloads** run as host processes, Docker containers, or Kubernetes Deployments with optional per-instance Envoy HTTPRoutes.
-- **Relay** routes named MCP requests and host commands over durable file queues or direct HTTP. Direct proxies can chain CONNECT tunnels to approved HTTPS origins.
+- **Relay** routes named MCP requests and host commands over durable file queues or direct HTTP. In a manifest, `transport` selects a named relay such as `relay-bridge` or execution within the Broker with `local`. CONNECT supports approved HTTPS origins.
 
 ## Architecture
 
@@ -27,11 +27,10 @@ Use Rust 1.99.1 and run from the repository root.
 
 ```sh
 cargo build --locked
-export MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db
-./target/debug/mcpbroker -c etc/mcpbroker.yaml broker
+./target/debug/mcpbroker -c etc/mcpbroker.yaml broker --manifest etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml
 ```
 
-With the local SQLite override above, the broker scans [etc/manifests/mcpserver](etc/manifests/mcpserver), imports the manifests into `.sqlite/mcpbroker.db`, and serves the configured `httpbin-mcp` instance at `http://127.0.0.1:8081/mcp`.
+The broker takes its name from `metadata.name` and serves `httpbin-mcp` at `http://127.0.0.1:8081/mcp`. To start from the catalog, use `broker --name httpbin-mcp`. With startup import enabled, the broker imports manifests from `broker.manifests_dir`. For a checkout-local catalog, set `MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db`.
 
 ```sh
 curl -fsS http://127.0.0.1:8081/mcp \
@@ -74,7 +73,7 @@ cargo test --workspace --locked
 npm --prefix web run build
 ```
 
-Run Docker Compose and the verifiers from the [autonomy troubleshooting operations use case](use-cases/autonomy-troubleshooting-operations).
+Run Docker Compose and the verifiers from the [autonomy operations use case](use-cases/autonomy-operations).
 
 ## License
 

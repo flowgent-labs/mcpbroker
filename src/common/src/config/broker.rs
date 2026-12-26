@@ -2,58 +2,56 @@ use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::DeploymentMode;
+use crate::model::{DeploymentMode, NamespaceSeparator};
 
 use super::{ArtifactConfig, ControllerConfig, HttpRoleConfig};
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrokerConfig {
-    pub virtual_mcp_server: InstanceConfig,
-    pub settings: BrokerSettings,
+    pub protocol: BrokerProtocol,
+    pub manifests_dir: PathBuf,
+    pub import_manifests_on_start: bool,
+    pub allow_local_commands: bool,
+    pub web_root: PathBuf,
+    pub public_mcp_url: Option<String>,
+    pub authguard_remote: String,
     pub auth: AuthConfig,
     pub artifacts: Option<ArtifactConfig>,
     pub tfs: Option<ArtifactConfig>,
     pub allowed_origins: Vec<String>,
-    pub allowed_upstream_hosts: Vec<String>,
+    pub allowed_upstream_hosts: Option<Vec<String>>,
     pub deploy: DeployConfig,
     pub deployment: DeploymentConfig,
     pub controller: ControllerConfig,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BrokerSettings {
-    pub mode: ServerMode,
-    pub manifests_dir: PathBuf,
-    pub import_manifests_on_start: Option<bool>,
-    pub web_root: PathBuf,
-    pub public_mcp_url: Option<String>,
-    pub write_timeout_seconds: u64,
-    pub idle_timeout_seconds: u64,
-    pub authguard_remote: String,
-}
-
-impl Default for BrokerSettings {
+impl Default for BrokerConfig {
     fn default() -> Self {
         Self {
-            mode: ServerMode::Local,
+            protocol: BrokerProtocol::default(),
             manifests_dir: "etc/manifests/mcpserver".into(),
-            import_manifests_on_start: None,
+            import_manifests_on_start: true,
+            allow_local_commands: true,
             web_root: "web/dist".into(),
             public_mcp_url: None,
-            write_timeout_seconds: 60,
-            idle_timeout_seconds: 120,
             authguard_remote: String::new(),
+            auth: AuthConfig::default(),
+            artifacts: None,
+            tfs: None,
+            allowed_origins: Vec::new(),
+            allowed_upstream_hosts: None,
+            deploy: DeployConfig::default(),
+            deployment: DeploymentConfig::default(),
+            controller: ControllerConfig::default(),
         }
     }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct InstanceConfig {
-    pub name: String,
-    pub manifest: PathBuf,
+pub struct BrokerProtocol {
+    pub namespace_separator: NamespaceSeparator,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -66,13 +64,6 @@ impl Default for DeploymentConfig {
     fn default() -> Self {
         Self { replica_count: 1 }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServerMode {
-    Local,
-    Online,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -104,15 +95,15 @@ pub struct Performance {
 }
 
 impl Performance {
-    pub fn apply(&self, http: &mut HttpRoleConfig, settings: &mut BrokerSettings) {
+    pub fn apply(&self, http: &mut HttpRoleConfig) {
         if let Some(value) = self.read_timeout_seconds {
             http.timeout = Duration::from_secs(value);
         }
         if let Some(value) = self.write_timeout_seconds {
-            settings.write_timeout_seconds = value;
+            http.write_timeout = Duration::from_secs(value);
         }
         if let Some(value) = self.idle_timeout_seconds {
-            settings.idle_timeout_seconds = value;
+            http.idle_timeout = Duration::from_secs(value);
         }
         if let Some(value) = self.max_concurrency {
             http.max_in_flight_requests = value;
@@ -138,6 +129,8 @@ pub struct DeployConfig {
     pub gateway_hostname: String,
     pub gateway_scheme: String,
     pub gateway_port: Option<u16>,
+    pub workload_env: Vec<String>,
+    pub workload_secret_name: String,
 }
 
 impl Default for DeployConfig {
@@ -158,6 +151,8 @@ impl Default for DeployConfig {
             gateway_hostname: String::new(),
             gateway_scheme: "https".into(),
             gateway_port: None,
+            workload_env: Vec::new(),
+            workload_secret_name: String::new(),
         }
     }
 }

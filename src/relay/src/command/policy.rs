@@ -6,11 +6,11 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use mcpbroker_common::{
     config::{CommandConfig, CommandPermissions, CommandRule},
-    model::rpc::RpcError,
+    model::{permissions::Permissions, rpc::RpcError},
 };
-use serde_json::json;
 
-use super::{arguments, permissions::Permissions, shell};
+use super::{arguments, shell};
+pub(super) use mcpbroker_common::model::permissions::denied;
 
 pub(super) struct Policy {
     rules: BTreeMap<String, CommandRule>,
@@ -327,8 +327,4 @@ fn expand(input: &str) -> Result<String> {
 
 pub(super) fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(-32602, message)
-}
-pub(super) fn denied(message: &str) -> RpcError {
-    RpcError::new(-32000, message)
-        .data(json!({"reason":"permission_denied","exit_code":-1,"stdout":"","stderr":""}))
 }

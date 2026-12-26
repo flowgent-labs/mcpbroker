@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use mcpbroker_common::{
-    config::{CommandConfig, RelayBackend, RelayConfig, RelayPeer, RelayUpstream},
+    config::{CommandConfig, RelayBackend, RelayConfig, RelayPeer, RelayUpstream, Secrets},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
-        url, validate_namespace, RELAY_NAMESPACE_SEPARATOR,
+        url, validate_namespace, NamespaceSeparator,
     },
 };
 use serde_json::{json, Value};
@@ -17,11 +17,17 @@ pub(super) struct Dispatch {
     upstreams: Upstreams,
     commands: BTreeMap<String, Runner>,
     targets: BTreeMap<String, bool>,
+    separator: &'static str,
     pub(super) origins: BTreeSet<String>,
 }
 
 impl Dispatch {
-    pub(super) fn new(config: &RelayConfig, workspace: &Workspace) -> Result<Self> {
+    pub(super) fn new(
+        config: &RelayConfig,
+        workspace: &Workspace,
+        secrets: &Secrets,
+        separator: NamespaceSeparator,
+    ) -> Result<Self> {
         let runner = |command: CommandConfig| {
             Runner::new(
                 command,
@@ -34,8 +40,9 @@ impl Dispatch {
         let mut routes = BTreeMap::new();
         let mut targets = BTreeMap::new();
         let mut origins = BTreeSet::new();
+        let separator = separator.as_str();
         for name in config.backends.keys() {
-            validate_namespace(name, RELAY_NAMESPACE_SEPARATOR)?;
+            validate_namespace(name, separator)?;
         }
         for (name, backend) in &config.backends {
             let (target, delegated) = match backend {
@@ -77,9 +84,10 @@ impl Dispatch {
             routes.insert(name.clone(), target);
         }
         Ok(Self {
-            upstreams: Upstreams::new(&routes)?,
+            upstreams: Upstreams::new(&routes, secrets)?,
             commands,
             targets,
+            separator,
             origins,
         })
     }
@@ -117,10 +125,10 @@ impl Dispatch {
             .as_str()
             .context("tools/call requires params.name")
             .map_err(|error| RpcError::new(-32602, error.to_string()))?;
-        let Some((namespace, tool)) = name.split_once(RELAY_NAMESPACE_SEPARATOR) else {
+        let Some((namespace, tool)) = name.split_once(self.separator) else {
             return Err(RpcError::new(-32602, "expected a namespaced tool name"));
         };
-        if validate_namespace(namespace, RELAY_NAMESPACE_SEPARATOR).is_err() || tool.is_empty() {
+        if validate_namespace(namespace, self.separator).is_err() || tool.is_empty() {
             return Err(RpcError::new(-32602, "invalid namespaced tool"));
         }
         if let Some(command) = self.commands.get(namespace) {
@@ -160,7 +168,7 @@ impl Dispatch {
                         .as_str()
                         .filter(|name| !name.is_empty())
                         .ok_or_else(|| RpcError::new(-32000, "invalid backend tool name"))?;
-                    tool["name"] = json!(format!("{name}{RELAY_NAMESPACE_SEPARATOR}{tool_name}"));
+                    tool["name"] = json!(format!("{name}{}{tool_name}", self.separator));
                     tools.push(tool);
                 }
                 cursor = result["nextCursor"].clone();
@@ -193,6 +201,8 @@ mod tests {
                 vm_artifacts: project.join("artifacts"),
                 project,
             },
+            &Secrets::default(),
+            NamespaceSeparator::Double,
         )
         .unwrap();
 

@@ -1,0 +1,15 @@
+services:
+  mcpbroker-api:
+    extends:
+      file: ../compose-images.yaml
+      service: runtime
+    command: ["-c", "/config.yaml", "api"]
+    environment:
+      MCPBROKER_TFS_SIGNING_KEY: local-test-signing-key-for-native-file-transfer
+    volumes:
+      - ./config/mcpbroker.yaml:/config.yaml:ro
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      mock-business-customer-api-service:
+        condition: service_started

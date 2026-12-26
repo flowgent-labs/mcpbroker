@@ -6,7 +6,7 @@ use mcpbroker_common::{
     config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, RpcError},
-        Manifest, Tool, VirtualTool,
+        Manifest, NamespaceSeparator, Tool, VirtualTool,
     },
     utils::json::string,
 };
@@ -37,6 +37,7 @@ impl ToolService {
         manifest: Manifest,
         http: &HttpRoleConfig,
         config: &BrokerConfig,
+        separator: NamespaceSeparator,
         artifacts: Option<Arc<Artifacts>>,
         tfs: Option<Arc<Tfs>>,
     ) -> Result<Self> {
@@ -50,12 +51,11 @@ impl ToolService {
                 tool.tool.input_schema["additionalProperties"] = json!(false);
             }
         }
-        let http_client = HttpClient::new(&spec, http, config)?;
-        let command = CommandClient::new(&spec, http, config, artifacts)?;
-        let separator = mcpbroker_common::model::namespace_separator(&spec.namespace_separator)?;
+        let http_client = HttpClient::new(&spec, http, config, separator)?;
+        let command = CommandClient::new(&spec, http, config, separator, artifacts)?;
+        let separator = separator.as_str();
         for tool in &mut spec.virtual_tools {
             if let Some(namespace) = &tool.namespace {
-                mcpbroker_common::model::validate_namespace(namespace, separator)?;
                 tool.tool.name = format!("{namespace}{separator}{}", tool.tool.name);
             }
         }
@@ -128,6 +128,7 @@ impl ToolService {
                 session_id,
                 tool_name: tool.tool.name.clone(),
                 request_id: request.id.as_ref().map(string).unwrap_or_default(),
+                meta: request.params["_meta"].as_object().cloned(),
             };
             Executor::new(&self.native, &self.http, &self.command, &self.jq_workers)
                 .run(&tool.pipeline, &input, &caller)

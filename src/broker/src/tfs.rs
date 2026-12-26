@@ -15,7 +15,7 @@ use axum::{
 };
 use futures::{stream, StreamExt};
 use mcpbroker_common::{
-    config::{ArtifactConfig, SecretConfig},
+    config::{ArtifactConfig, Secrets},
     route::request::origin_allowed,
 };
 use reqwest::Url;
@@ -55,7 +55,7 @@ struct Download {
 impl Tfs {
     pub(crate) async fn new(
         settings: &ArtifactConfig,
-        secrets: &SecretConfig,
+        secrets: &Secrets,
         instance: &str,
         public: Url,
         allowed_origins: Vec<String>,

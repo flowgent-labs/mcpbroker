@@ -1,0 +1,547 @@
+# Adapted from MCPFather's sonatypeiq-example-config.yaml.
+# Set the IQ API endpoint. Use an authenticating upstream proxy for an IQ service that requires HTTP Basic.
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: sonatype-iq
+  annotations:
+    mcpbroker.io/description: Aggregate policy findings and remediation guidance for an IQ scan.
+spec:
+  backends:
+    default:
+      kind: upstream
+      endpoint: https://iq.example.com
+      transport: local
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+  middleware:
+    http_client_pool:
+      large:
+        max_idle_conns: 128
+        max_idle_conns_per_host: 32
+        max_conns_per_host: 64
+        dial_timeout: 10s
+        request_timeout: 60s
+  virtualTools:
+    - name: get_scan_all_issues_recommends
+      description: |
+        Retrieve policy violations and Open security vulnerabilities for a scan, then enrich affected components with remediation suggestions.
+      annotations:
+        readOnlyHint: true
+        destructiveHint: false
+        idempotentHint: true
+        openWorldHint: true
+      inputSchema:
+        type: object
+        required:
+          - applicationPublicId
+          - scanId
+        properties:
+          applicationPublicId:
+            type: string
+            default: your_project
+            description: Sonatype IQ application public id.
+          scanId:
+            type: string
+            default: b3a29500a885473ca6b4b5c759c39bf2
+            description: Report id / scan id to inspect.
+          minThreatLevel:
+            type: integer
+            default: 5
+            minimum: 5
+            maximum: 10
+            description: Minimum policy threat level used to keep violations and components.
+          includeWaived:
+            type: boolean
+            default: false
+            description: Include waived policy violations and non-Open Security vulnerabilities. When false,
+              return only current Open issues.
+      pipeline:
+        - id: policyPath
+          kind: jq
+          spec:
+            vars:
+              applicationPublicId: $input.applicationPublicId
+              scanId: $input.scanId
+            expr: '"/api/v2/applications/\($applicationPublicId)/reports/\($scanId)/policy"'
+        - id: policy
+          kind: http
+          spec:
+            upstream: default
+            method: GET
+            path: $policyPath
+            pool: large
+            parse: json
+            query:
+              includeViolationTimes: true
+        - id: appInternal
+          kind: jq
+          spec:
+            from: $policy.body
+            expr: .application.id
+          require:
+            nonEmpty: true
+            message: Cannot find internal application id in policy response.
+        - id: history
+          kind: jq
+          spec:
+            vars:
+              appInternal: $appInternal
+            expr: '"/api/v2/reports/applications/\($appInternal)/history"'
+        - id: reportHistory
+          kind: http
+          spec:
+            upstream: default
+            method: GET
+            path: $history
+            pool: large
+            parse: json
+            query:
+              limit: 100
+        - id: stage
+          kind: jq
+          spec:
+            from: $reportHistory.body
+            vars:
+              scanId: $input.scanId
+            expr: |
+              ([.reports[]
+                | select(.scanId == $scanId)
+                | .stage][0] // null)
+          require:
+            nonEmpty: true
+            message: Cannot find stage for scanId=$input.scanId.
+        - id: securityPagePath
+          kind: jq
+          spec:
+            vars:
+              applicationPublicId: $input.applicationPublicId
+            expr: '"/rest/ci/componentDetails/application/\($applicationPublicId)/vulnerabilities"'
+        - id: scanComponents
+          kind: jq
+          spec:
+            from: $policy.body
+            vars:
+              minThreatLevel: $input.minThreatLevel
+            expr: |
+              [
+                .components[]?
+                | [
+                    .violations[]?
+                    | select(.policyThreatLevel >= $minThreatLevel)
+                  ] as $violations
+                | {
+                    displayName,
+                    packageUrl,
+                    hash,
+                    sha256,
+                    componentIdentifier,
+                    maxThreatLevel:
+                      ($violations | map(.policyThreatLevel) | max // 0),
+                    violations:
+                    [
+                      $violations[]
+                      | {
+                          type: "policyViolation",
+                          id: .policyViolationId,
+                          policy: .policyName,
+                          level: .policyThreatLevel,
+                          category: .policyThreatCategory,
+                          conditions:
+                            [.constraints[]?.conditions[]?.conditionReason]
+                        }
+                    ],
+                    componentIdentifierJSON:
+                      (.componentIdentifier | tojson),
+                    remediationRequest:
+                    {
+                      packageUrl,
+                      hash,
+                      sha256,
+                      componentIdentifier,
+                      displayName,
+                      proprietary,
+                      thirdParty,
+                      originalPurl
+                    }
+                  }
+              ]
+        - id: policyViolationRefs
+          kind: jq
+          spec:
+            from: $scanComponents
+            expr: |
+              [
+                .[] as $component
+                | $component.violations[]?
+                | {
+                    hash: $component.hash,
+                    id: .id
+                  }
+              ]
+              | unique_by(.hash + "|" + .id)
+        - id: policyWaiverStates
+          kind: foreach
+          spec:
+            in: $policyViolationRefs
+            as: violation
+            concurrency: 32
+            preserveOrder: true
+            pipeline:
+              - id: applicableWaiverPath
+                kind: jq
+                spec:
+                  vars:
+                    violationId: $violation.id
+                  expr: '"/api/v2/policyViolations/\($violationId)/applicableWaivers"'
+              - id: applicableWaiver
+                kind: http
+                spec:
+                  upstream: default
+                  method: GET
+                  path: $applicableWaiverPath
+                  pool: large
+                  parse: json
+              - id: policyWaiverState
+                kind: emit
+                spec:
+                  from: $violation
+                  vars:
+                    applicableWaiver: $applicableWaiver.body
+                  expr: '. + {waived: ((($applicableWaiver.activeWaivers // []) | length) > 0)}'
+        - id: policyWaiverMap
+          kind: jq
+          spec:
+            from: $policyWaiverStates
+            expr: |
+              reduce .[] as $violation (
+                {};
+                .[($violation.hash + "|" + $violation.id)] =
+                  $violation.waived
+              )
+        - id: identifiableComponents
+          kind: jq
+          spec:
+            from: $scanComponents
+            expr: '[.[] | select(.componentIdentifier != null)]'
+        - id: policyOnlyComponents
+          kind: jq
+          spec:
+            from: $scanComponents
+            vars:
+              policyWaiverMap: $policyWaiverMap
+              includeWaived: $input.includeWaived
+            expr: |
+              [
+                .[] as $component
+                | [
+                    $component.violations[]? as $violation
+                    | $violation
+                      + {
+                          waived:
+                            (
+                              $policyWaiverMap[
+                                ($component.hash + "|" + $violation.id)
+                              ] // false
+                            )
+                        }
+                    | select($includeWaived or (.waived != true))
+                  ] as $visiblePolicyViolations
+                | select(
+                    $component.componentIdentifier == null
+                    and ($visiblePolicyViolations | length) > 0
+                  )
+                | $component + {
+                    violations: $visiblePolicyViolations,
+                    active: any($visiblePolicyViolations[]?; .waived != true),
+                    securityVulnerabilities: []
+                  }
+              ]
+        - id: discoveredComponents
+          kind: foreach
+          spec:
+            in: $identifiableComponents
+            as: component
+            concurrency: 32
+            preserveOrder: true
+            pipeline:
+              - id: securityPage
+                kind: http
+                spec:
+                  upstream: default
+                  method: GET
+                  path: $securityPagePath
+                  pool: large
+                  query:
+                    hash: $component.hash
+                    scanId: $input.scanId
+                    componentIdentifier: $component.componentIdentifierJSON
+                  parse: json
+              - id: discoveredComponent
+                kind: emit
+                spec:
+                  from: $component
+                  vars:
+                    securityPage: $securityPage
+                    policyWaiverMap: $policyWaiverMap
+                    includeWaived: $input.includeWaived
+                  expr: |
+                    . as $component
+                    | [
+                        $component.violations[]? as $violation
+                        | $violation
+                          + {
+                              waived:
+                                (
+                                  $policyWaiverMap[
+                                    ($component.hash + "|" + $violation.id)
+                                  ] // false
+                                )
+                            }
+                        | select($includeWaived or (.waived != true))
+                      ]
+                      | unique_by(.id)
+                      as $visiblePolicyViolations
+                    | [
+                        $securityPage.body.securityVulnerabilities[]?
+                        | select(
+                            $includeWaived
+                            or ((.status // "" | ascii_downcase) == "open")
+                          )
+                        | {
+                            type: "securityVulnerability",
+                            id: .refId,
+                            source: (.source // "cve"),
+                            status: (.status // "Unknown"),
+                            severity,
+                            cwe,
+                            summary
+                          }
+                      ]
+                      | unique_by(.id)
+                      as $visibleVulnerabilities
+                    | $component + {
+                        violations: $visiblePolicyViolations,
+                        active:
+                          (
+                            any($visiblePolicyViolations[]?; .waived != true)
+                            or any(
+                              $visibleVulnerabilities[]?;
+                              (.status // "" | ascii_downcase) == "open"
+                            )
+                          ),
+                        securityVulnerabilities: $visibleVulnerabilities
+                      }
+        - id: reportComponents
+          kind: jq
+          spec:
+            from: $discoveredComponents
+            vars:
+              policyOnlyComponents: $policyOnlyComponents
+            expr: |
+              [
+                .[]
+                | select(
+                    (.violations | length) > 0
+                    or (.securityVulnerabilities | length) > 0
+                  )
+              ]
+              + $policyOnlyComponents
+        - id: remediableReportComponents
+          kind: jq
+          spec:
+            from: $reportComponents
+            expr: '[.[] | select(.componentIdentifier != null or ((.packageUrl // "") | length) > 0)]'
+        - id: nonRemediableReportComponents
+          kind: jq
+          spec:
+            from: $reportComponents
+            expr: '[.[] | select(.componentIdentifier == null and ((.packageUrl // "") | length) == 0)]'
+        - id: remediatedComponents
+          kind: foreach
+          spec:
+            in: $remediableReportComponents
+            as: component
+            concurrency: 32
+            preserveOrder: true
+            pipeline:
+              - id: remediationPath
+                kind: jq
+                spec:
+                  vars:
+                    appInternal: $appInternal
+                  expr: '"/api/v2/components/remediation/application/\($appInternal)"'
+              - id: remediation
+                kind: http
+                spec:
+                  upstream: default
+                  method: POST
+                  path: $remediationPath
+                  pool: large
+                  parse: json
+                  query:
+                    stageId: $stage
+                    scanId: $input.scanId
+                    includeParentRemediation: true
+                  body: $component.remediationRequest
+              - id: enrichedComponent
+                kind: emit
+                spec:
+                  from: $component
+                  vars:
+                    remediation: $remediation.body
+                    currentPackageUrl: $component.packageUrl
+                  expr: |
+                    . as $component
+                    | ([
+                        $remediation.remediation.versionChanges[]?
+                        | select((.data.component.packageUrl // "") != $currentPackageUrl)
+                        | {
+                            version: .data.component.componentIdentifier.coordinates.version,
+                            type
+                          }
+                      ] | unique_by(.version + "|" + .type)) as $upgrades
+                    | {
+                        component: {
+                          hash: $component.hash,
+                          name: $component.displayName,
+                          purl: $component.packageUrl,
+                          format: $component.componentIdentifier.format,
+                          coordinates: $component.componentIdentifier.coordinates
+                        },
+                        active: $component.active,
+                        maxThreatLevel: $component.maxThreatLevel,
+                        policyViolations: $component.violations,
+                        securityVulnerabilities: $component.securityVulnerabilities,
+                        upgrade: {
+                          available: (($upgrades | length) > 0),
+                          recommendations: $upgrades
+                        }
+                      }
+        - id: nonRemediatedComponents
+          kind: jq
+          spec:
+            from: $nonRemediableReportComponents
+            expr: |
+              [
+                .[] as $component
+                | {
+                    component: {
+                      hash: $component.hash,
+                      name: $component.displayName,
+                      purl: $component.packageUrl,
+                      format: null,
+                      coordinates: null
+                    },
+                    active: $component.active,
+                    maxThreatLevel: $component.maxThreatLevel,
+                    policyViolations: $component.violations,
+                    securityVulnerabilities: $component.securityVulnerabilities,
+                    upgrade: {
+                      available: false,
+                      recommendations: []
+                    }
+                  }
+              ]
+        - id: components
+          kind: jq
+          spec:
+            from: $remediatedComponents
+            vars:
+              nonRemediatedComponents: $nonRemediatedComponents
+            expr: . + $nonRemediatedComponents
+        - id: report
+          kind: return
+          spec:
+            from: $components
+            vars:
+              appPublic: $input.applicationPublicId
+              appInternal: $appInternal
+              scanId: $input.scanId
+              stage: $stage
+              includeWaived: $input.includeWaived
+            expr: |
+              [
+                .[]
+                | {
+                    hash: .component.hash,
+                    name: .component.name,
+                    purl: .component.purl,
+                    active,
+                    upgrade: .upgrade,
+                    issues:
+                      (
+                        [
+                          .policyViolations[]?
+                          | {
+                              type,
+                              id,
+                              status: (if .waived then "waived" else "open" end),
+                              severity: .level,
+                              category,
+                              policy,
+                              reasons: .conditions
+                            }
+                        ]
+                        +
+                        [
+                          .securityVulnerabilities[]?
+                          | {
+                              type,
+                              id,
+                              status: (.status | ascii_downcase),
+                              severity,
+                              source,
+                              cwe
+                            }
+                        ]
+                        | unique_by(.type + "|" + .id)
+                      )
+                  }
+              ] as $compactComponents
+              | [
+                  $compactComponents[] as $component
+                  | $component.issues[]?
+                  | . + {componentHash: $component.hash}
+                ]
+                | unique_by(.componentHash + "|" + .type + "|" + .id)
+              as $allIssues
+              | {
+                  applicationId: $appPublic,
+                  scanId: $scanId,
+                  stage: $stage,
+                  includeWaived: $includeWaived,
+                  summary: {
+                    componentCount: ($compactComponents | length),
+                    issueCount: ($allIssues | length),
+                    openIssueCount:
+                      ([
+                        $allIssues[]
+                        | select(.status == "open")
+                      ] | length),
+                    policyViolationCount:
+                      ([
+                        $allIssues[]
+                        | select(.type == "policyViolation")
+                      ] | length),
+                    securityViolationCount:
+                      ([
+                        $allIssues[]
+                        | select(
+                            .type == "policyViolation"
+                            and .category == "SECURITY"
+                          )
+                      ] | length),
+                    securityVulnerabilityCount:
+                      ([
+                        $allIssues[]
+                        | select(.type == "securityVulnerability")
+                      ] | length)
+                  },
+                  components: $compactComponents
+                }

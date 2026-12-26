@@ -55,8 +55,6 @@ pub struct StepSpec {
     pub args: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub upstream: String,
-    #[serde(alias = "transport", skip_serializing_if = "String::is_empty")]
-    pub relay: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
     #[serde(alias = "target", skip_serializing_if = "String::is_empty")]
@@ -128,22 +126,6 @@ enum LegacyCommandMode {
 
 impl StepSpec {
     pub fn proxy_limits(&self) -> Result<(Duration, usize)> {
-        ensure!(
-            !self.upstream.is_empty()
-                && self
-                    .upstream
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
-            "proxy upstream must be a fixed upstream name"
-        );
-        ensure!(
-            (1..=128).contains(&self.tool.len())
-                && self
-                    .tool
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
-            "proxy tool must be a fixed MCP tool name"
-        );
         let timeout = humantime::parse_duration(self.timeout.as_deref().unwrap_or("30s"))?;
         let bytes = self.max_response_bytes.unwrap_or(1024 * 1024);
         ensure!(
@@ -214,41 +196,26 @@ pub(super) fn validate_pipeline(
             ),
             StepKind::Proxy => {
                 step.spec.proxy_limits()?;
-                let separator = super::RELAY_NAMESPACE_SEPARATOR;
-                super::validate_namespace(&step.spec.upstream, separator)?;
-                validate_hops(&step.spec.relay, &step.spec.via, separator)?;
-                if step.spec.relay.is_empty() {
-                    ensure!(
-                        step.spec.via.is_empty(),
-                        "relay hops require a relay backend"
-                    );
-                    ensure!(
-                        manifest
-                            .effective_upstreams()?
-                            .contains_key(&step.spec.upstream),
-                        "unknown MCP upstream"
-                    );
-                } else {
-                    let relay = manifest
+                ensure!(
+                    step.spec.upstream.is_empty() && step.spec.via.is_empty(),
+                    "proxy routes must use spec.backend and configure relay hops on the backend"
+                );
+                ensure!(
+                    manifest
                         .backends
-                        .get(&step.spec.relay)
-                        .context("unknown relay backend")?;
-                    ensure!(
-                        relay.kind == super::BackendKind::Relay,
-                        "proxy relay must be a relay backend"
-                    );
-                    if relay.relay_protocol.as_deref() == Some("connect") {
-                        let upstreams = manifest.effective_upstreams()?;
-                        let target = upstreams
-                            .get(&step.spec.upstream)
-                            .context("unknown CONNECT upstream")?;
-                        ensure!(
-                            step.spec.via.is_empty()
-                                && super::url(&target.endpoint)?.scheme() == "https",
-                            "CONNECT requires an HTTPS upstream and configured proxy topology"
-                        );
-                    }
-                }
+                        .get(&step.spec.backend)
+                        .is_some_and(|backend| backend.kind == super::BackendKind::Upstream),
+                    "proxy spec.backend must name an MCP upstream backend"
+                );
+                ensure!(
+                    step.spec.tool.len() <= 128
+                        && step
+                            .spec
+                            .tool
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+                    "proxy tool must be a fixed MCP tool name"
+                );
             }
             StepKind::Http => {
                 ensure!(
@@ -306,18 +273,22 @@ pub(super) fn validate_pipeline(
                     backend.kind == super::BackendKind::Command,
                     "spec.backend must name a command backend"
                 );
-                if backend.endpoint.is_empty() {
+                if let Some(relay) = backend.relay_name() {
+                    ensure!(
+                        step.spec.via.is_empty() || backend.via.is_empty(),
+                        "configure command relay hops on the backend or step"
+                    );
+                    ensure!(
+                        step.spec.via.is_empty()
+                            || manifest.backends[relay].relay_protocol.is_none(),
+                        "CONNECT uses the relay topology for additional hops"
+                    );
+                    validate_hops(relay, &step.spec.via, super::RELAY_NAMESPACE_SEPARATOR)?;
+                } else {
                     ensure!(
                         step.spec.via.is_empty(),
                         "local command cannot specify relay hops"
                     );
-                } else {
-                    manifest.resolve_command_backend(&step.spec.backend)?;
-                    validate_hops(
-                        &backend.endpoint,
-                        &step.spec.via,
-                        super::RELAY_NAMESPACE_SEPARATOR,
-                    )?;
                 }
                 ensure!(
                     !step.spec.command.is_empty(),
@@ -345,7 +316,7 @@ pub(super) fn validate_pipeline(
     Ok(())
 }
 
-fn validate_hops(peer: &str, via: &[String], separator: &str) -> Result<()> {
+pub(super) fn validate_hops(peer: &str, via: &[String], separator: &str) -> Result<()> {
     ensure!(via.len() <= 4, "relay route has too many hops");
     let mut seen = BTreeSet::from([peer]);
     for hop in via {

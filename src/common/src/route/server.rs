@@ -34,7 +34,6 @@ pub async fn serve_http(
     listener: TcpListener,
     app: Router,
     config: &HttpRoleConfig,
-    idle_timeout_seconds: u64,
     tls: Option<TlsAcceptor>,
 ) -> Result<()> {
     let stop = shutdown();
@@ -42,7 +41,7 @@ pub async fn serve_http(
     let (stopping, state) = watch::channel(false);
     let tracker = tokio_util::task::TaskTracker::new();
     let clients = ClientAddressResolver::new(&config.trusted_proxies);
-    let idle = Duration::from_secs(idle_timeout_seconds);
+    let idle = config.idle_timeout;
     let drain = config.shutdown_timeout;
     let handshake_timeout = if config.timeout.is_zero() {
         Duration::from_secs(30)

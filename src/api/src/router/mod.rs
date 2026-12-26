@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
@@ -25,7 +25,7 @@ pub(super) fn routes(
     auth: Arc<Authenticator>,
     metrics: Arc<Metrics>,
 ) -> Router {
-    let index = state.config.broker.settings.web_root.join("index.html");
+    let index = state.config.broker.web_root.join("index.html");
     let router = Router::new()
         .route("/servers", get(list).post(create))
         .route("/servers/{name}", get(details).delete(delete))
@@ -59,7 +59,7 @@ pub(super) fn routes(
         .fold(public, |router, path| {
             router.route_service(path, ServeFile::new(index.clone()))
         })
-        .fallback_service(ServeDir::new(&state.config.broker.settings.web_root))
+        .fallback_service(ServeDir::new(&state.config.broker.web_root))
     } else {
         public
     }
@@ -81,11 +81,11 @@ async fn management_limits(
         )
             .into_response();
     };
-    let timeout = app.config.broker.settings.write_timeout_seconds;
-    let response = if timeout == 0 {
+    let timeout = cfg.api.write_timeout;
+    let response = if timeout.is_zero() {
         next.run(request).await
     } else {
-        match tokio::time::timeout(Duration::from_secs(timeout), next.run(request)).await {
+        match tokio::time::timeout(timeout, next.run(request)).await {
             Ok(result) => result,
             Err(_) => (
                 StatusCode::GATEWAY_TIMEOUT,

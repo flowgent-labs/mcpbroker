@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 
 use mcpbroker_common::{
-    config::{RelayConfig, TransportKind},
+    config::{RelayConfig, Secrets, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
 };
 
@@ -50,11 +50,17 @@ pub enum QueueError {
     Timeout,
 }
 
-pub fn provider(config: &RelayConfig) -> Result<Box<dyn TransportProvider + '_>> {
+pub fn provider<'a>(
+    config: &'a RelayConfig,
+    secrets: &Secrets,
+) -> Result<Box<dyn TransportProvider + 'a>> {
     match config.transport.kind {
         TransportKind::File => Ok(Box::new(FileQueueProvider::new(
             &config.transport.file,
             &config.bridge,
+            secrets
+                .resolve_optional(&config.transport.file.secret_ref)?
+                .unwrap_or_default(),
         ))),
         TransportKind::Connect => bail!("CONNECT transport uses the HTTP relay listener"),
     }

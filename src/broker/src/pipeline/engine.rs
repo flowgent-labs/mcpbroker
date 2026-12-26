@@ -177,7 +177,13 @@ async fn run_step(
                 .collect::<Result<Map<_, _>>>()?;
             service
                 .http
-                .call_mcp(spec, arguments, caller.session_id.as_ref())
+                .call_mcp(
+                    spec,
+                    &caller.tool_name,
+                    arguments,
+                    caller.meta.as_ref(),
+                    caller.session_id.as_ref(),
+                )
                 .await
         }
         StepKind::Http => {

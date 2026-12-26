@@ -63,15 +63,23 @@ async fn verify() {
     drop(socket);
     let mut config = Config::default();
     config.server.broker.bind = listen;
-    config.broker.virtual_mcp_server.name = "native-files".into();
-    config.broker.virtual_mcp_server.manifest = path;
+    config.secrets = mcpbroker_common::config::Secrets::from_environment(
+        [(
+            "TFS_KEY".into(),
+            "fixture-native-file-transfer-test-key".into(),
+        )]
+        .into(),
+    );
     config.broker.tfs = Some(ArtifactConfig {
         directory: work.path().join("tfs"),
-        signing_key: "fixture-native-file-transfer-test-key".into(),
+        secret_ref: "TFS_KEY".into(),
         ttl: Duration::from_secs(30),
         max_bytes: 32,
     });
-    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(config));
+    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(
+        config,
+        mcpbroker_runtime::BrokerSource::Manifest(path),
+    ));
     let client = reqwest::Client::new();
     let base = format!("http://{listen}");
     tokio::time::timeout(Duration::from_secs(5), async {

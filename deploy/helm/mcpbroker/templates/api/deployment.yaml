@@ -48,13 +48,13 @@ spec:
             - {{ include "mcpbroker.roleEnvFile" $role }}
             {{- end }}
             - api
+          {{- with .Values.secrets.kubernetes.workloadSecretName }}
+          env:
+            - name: MCPBROKER__BROKER__DEPLOY__WORKLOAD_SECRET_NAME
+              value: {{ . | quote }}
+          {{- end }}
           securityContext:
             {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
-          {{- with .Values.secrets.api.existingSecret }}
-          envFrom:
-            - secretRef:
-                name: {{ . | quote }}
-          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.mcpbroker.api.port }}
@@ -66,7 +66,7 @@ spec:
             httpGet:
               path: /healthz
               port: http
-              scheme: {{ ternary "HTTPS" "HTTP" (not (empty (get $tls "certificate_base64"))) }}
+              scheme: {{ ternary "HTTPS" "HTTP" (not (empty (coalesce (get $tls "certificate_base64") (get $tls "secret_ref")))) }}
           resources:
             {{- toYaml .Values.mcpbroker.api.resources | nindent 12 }}
           volumeMounts:
@@ -78,11 +78,6 @@ spec:
               readOnly: true
             - name: sqlite
               mountPath: /opt/mcpbroker/.sqlite
-            {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
-            - name: credentials
-              mountPath: /var/run/secrets/mcpbroker-csi
-              readOnly: true
-            {{- end }}
       volumes:
         {{- if $bundle }}
         {{- include "mcpbroker.roleBundleVolume" $role | trim | nindent 8 }}
@@ -97,12 +92,4 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
-        - name: credentials
-          csi:
-            driver: secrets-store.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: {{ include "mcpbroker.roleName" $role }}
-        {{- end }}
 {{- end }}

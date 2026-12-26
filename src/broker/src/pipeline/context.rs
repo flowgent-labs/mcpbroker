@@ -161,6 +161,7 @@ pub(crate) struct Caller {
     pub(crate) request_id: String,
     pub(crate) tool_name: String,
     pub(crate) session_id: Option<reqwest::header::HeaderValue>,
+    pub(crate) meta: Option<Map<String, Value>>,
 }
 
 pub(super) fn parse_response(data: &[u8], mode: &str) -> Result<Value> {

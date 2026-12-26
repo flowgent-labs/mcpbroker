@@ -1,9 +1,10 @@
-mod auth;
 mod body;
 mod client;
 mod pool;
 mod retry;
+mod tunnel;
 
-pub(crate) use auth::Credentials;
 pub(crate) use body::binary_response;
-pub(crate) use client::{connect_client, HttpClient, HttpRequest, Reply};
+pub(crate) use client::{HttpClient, HttpRequest, Reply};
+pub(crate) use mcpbroker_common::auth::upstream::Credentials;
+pub(crate) use tunnel::Tunnel;
