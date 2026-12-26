@@ -73,13 +73,13 @@ Broker 通过 `--manifest` 加载清单，或通过 `--name` 从目录库读取�
 
 端点处理 JSON-RPC 初始化、通知、ping、`tools/list` 和 `tools/call`。工具调用独立于会话存储。POST 返回 JSON。对于已获准访问且 Origin 合规的客户端，GET 返回 HTTP 405。初始化支持 `2024-11-05`、`2025-03-26`、`2025-06-18` 和 `2025-11-25` 四个 MCP 协议版本。
 
-原生工具把 OpenAPI 参数与请求体映射到命名 HTTP 上游。OpenAPI 2 和 3 导入保留确定性工具名，合并路径和操作级参数、解析内部引用，并使用 Schema 上游 URL 或指定覆盖值。外部引用应预先打包。工具是否出现在客户端列表与能否被流水线 `call` 调用分别控制。
+`spec.nativeTools` 按组将 OpenAPI 2 或 3 Schema 绑定到命名 HTTP 后端。Schema 来自组内的 `openapi_path` 或后端关联配置。省略数组时，Broker 尝试使用 `backends.default` 的 Schema。导入器合并路径和操作级参数并解析内部引用，外部引用应预先打包。工具名由 operationId 转换为 1 至 64 字符的 ASCII snake_case，转换后重名会中止导入。公开规则匹配转换后的名称，隐藏工具仍可由流水线 `call` 节点调用。
 
 | 节点 | 行为 |
 | --- | --- |
 | `call` | 解析参数后调用原生工具。按配置或自动探测解析首个文本结果中的 JSON。 |
 | `proxy` | 将 `vars` 映射为指定上游 MCP 工具的参数，返回 `content` 和 `structuredContent` 供后续节点选取。 |
-| `http` | 调用命名上游并输出 `{body, headers}`。可通过 `spec.middleware` 引用连接池与重试策略。 |
+| `http` | 调用 `spec.backend` 指定的 HTTP 后端并输出 `{body, headers}`。可通过 `spec.middleware` 引用连接池与重试策略。 |
 | `jq` | 使用 `from` 和命名变量求值。零个、一个、多个结果分别对应 null、单值、数组。 |
 | `foreach` | 在并发限制内运行隔离的子流水线，有序模式保留输入顺序，忽略 null 输出。 |
 | `emit` / `return` | 结束子流水线或主流水线。主流水线结果按 MCP 文本内容返回。 |
@@ -138,10 +138,12 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 | 方式 | 权威来源 | 实现机制 |
 | --- | --- | --- |
 | Migration DML | 通过变更评审的 `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | DML 将完整资源写入 `virtual_mcp_servers.desired_manifest`，将 `desired_owner` 设为 `migration`。API 启动后及定期从数据库协调 workload。更新时递增 `desired_generation`，将 `desired_manifest` 设为 SQL `NULL` 表示删除。 |
-| 启动目录导入 | `broker.manifests_dir` 下经评审的 YAML 或 JSON，默认 `etc/manifests/mcpserver` | 开启 `broker.import_manifests_on_start` 后，API 和以 `--name` 启动的 Broker 在一个事务中导入或更新目录记录。以 `--manifest` 启动的 Broker 直接读取指定文件。 |
+| 启动目录导入 | `broker.manifests_dir` 下经评审的 YAML 或 JSON，默认 `etc/manifests/mcpserver` | 开启 `broker.import_manifests_on_start` 后，API 和使用目录库的 Broker 校验并导入清单目录或文件。目录库有多个实例时使用 `--name` 选择。直接使用 `--manifest` 时，本地 Broker 也会解析声明中的 OpenAPI 分组并保存结果。 |
 | Kubernetes GitOps | Git 中审批后的命名空间内 `VirtualMCPServer`，由 Helm、kubectl 或 GitOps 同步器应用 | `mcpbroker controller` watch 资源，向管理 API 提交 namespace、UID、generation 和 manifest。API 持久化期望状态、校验部署策略并调用选定 deployer。Controller 回写 `status.observedGeneration`、Ready 条件与 endpoint。删除时 finalizer 等待 workload 清理。 |
 
 现有 Web 向导和 CLI 继续通过管理 API 创建在线实例。每个名字只有一个管理来源，应用拒绝跨来源覆盖。Kubernetes 所有权由 namespace 与 UID 共同确定，API 拒绝过期 generation。声明式配置发生变化时，API 以同名替换 workload。`virtual_mcp_servers` 对每个实例保留一行，在同一行独立记录期望状态和已应用配置，以便恢复中断的替换。实例和迁移账本均使用 UUIDv7 主键。替换期间服务可能短暂不可用。
+
+已应用快照在同一条 `virtual_mcp_servers` 记录内保存后端、解析后的原生工具及虚拟工具。SQLite 与 PostgreSQL 使用相同的快照格式。Broker 将快照加载到内存工具注册表，受管副本接收已解析的快照。清单未变时复用已保存的快照。替换 OpenAPI 文件时同步更新清单或其版本注解。管理 API 在自己的 manifest 目录内解析受管资源的 OpenAPI 路径。
 
 迁移脚本按带时区的时间戳排序并在构建时内嵌。每个版本的 DDL、DML 和 checksum 记录在同一事务中提交。SQLite 使用立即写事务，PostgreSQL 使用事务级 advisory lock。新变更追加新版本。[迁移加载器](../../src/common/build.rs) · [迁移执行器](../../src/common/src/storage/migration.rs)
 
@@ -195,7 +197,7 @@ MCP Relay 以两个 Go 二进制分别运行沙箱 HTTP proxy 和 host executor�
 
 | 源模块 | Rust 模块 | 迁移边界 |
 | --- | --- | --- |
-| MCPFather `pkg/converter` 和客户端模板 | [OpenAPI 导入器](../../src/api/src/openapi/mod.rs)、[HTTP 客户端](../../src/broker/src/upstream/client.rs) | 从 OpenAPI 生成数据描述，在运行时绑定上游请求。 |
+| MCPFather `pkg/converter` 和客户端模板 | [OpenAPI 导入器](../../src/common/src/openapi/mod.rs)、[HTTP 客户端](../../src/broker/src/upstream/client.rs) | 从 OpenAPI 生成数据描述，在运行时绑定上游请求。 |
 | MCPFather `pkg/generator/mcpvirtual/{engine,node,pipeline}` | [Manifest 模型](../../src/common/src/model/manifest.rs)、[流水线执行器](../../src/broker/src/pipeline/engine.rs) | 使用 Tokio 和 jaq 运行，保留每次调用的上下文及终止节点语义。 |
 | MCP Relay `pkg/queue/` 和 `pkg/relay/rpc.go` | [文件队列](../../src/relay/src/transport/file_queue/mod.rs)、[JSON-RPC 模型](../../src/common/src/model/rpc.rs) | 保留完整记录读取、加密记录兼容、数字 ID 匹配和持久化 offset。 |
 | MCP Relay `pkg/{proxy,server}` | [Relay Bridge](../../src/relay/src/bridge.rs)、[宿主机 Server](../../src/relay/src/server.rs) 和 [命令执行器](../../src/relay/src/command/runner.rs) | 保留 proxy 与 host 分界，通过 transport 接口承载往返。 |

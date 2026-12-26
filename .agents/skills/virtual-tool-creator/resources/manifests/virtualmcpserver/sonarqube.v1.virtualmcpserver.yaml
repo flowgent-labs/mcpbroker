@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Aggregate SonarQube issues and source snippets.
 spec:
   backends:
-    default:
+    sonarqube:
       kind: upstream
       endpoint: https://sonarqube.example.com
       transport: local
@@ -21,55 +21,12 @@ spec:
           scopes: sonar.read
         env: SONARQUBE_TOKEN
   nativeTools:
-    - name: GetIssuesSearch
-      exposed: false
-      method: GET
-      path: /api/issues/search
-      parameters:
-        - name: components
-          in: query
-        - name: branch
-          in: query
-        - name: inNewCodePeriod
-          in: query
-        - name: resolved
-          in: query
-        - name: ps
-          in: query
-        - name: severities
-          in: query
-        - name: types
-          in: query
-      inputSchema:
-        type: object
-        properties:
-          components: &text
-            type: string
-          branch:
-            type: [string, 'null']
-          inNewCodePeriod:
-            type: boolean
-          resolved: *text
-          ps:
-            type: integer
-            minimum: 1
-          severities: *text
-          types: *text
-        required:
-          - components
-    - name: GetSourcesIssueSnippets
-      exposed: false
-      method: GET
-      path: /api/sources/issue_snippets
-      parameters:
-        - name: issueKey
-          in: query
-      inputSchema:
-        type: object
-        properties:
-          issueKey: *text
-        required:
-          - issueKey
+    # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
+    # Omit expose to discover all tools from tools/list.
+    - backend: sonarqube
+      openapi_path: ./openapi/sonarqube.yaml
+      expose:
+        excludes: [get_issues_search, get_sources_issue_snippets]
   virtualTools:
     - name: get_newcode_issues
       enabled: true
@@ -138,7 +95,7 @@ spec:
         - id: issueSeed
           kind: http
           spec:
-            upstream: default
+            backend: sonarqube
             method: GET
             path: /api/issues/search
             parse: json
@@ -175,7 +132,7 @@ spec:
               - id: issuePage
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonarqube
                   method: GET
                   path: /api/issues/search
                   parse: json
@@ -207,7 +164,7 @@ spec:
         - id: coverageSeed
           kind: http
           spec:
-            upstream: default
+            backend: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -243,7 +200,7 @@ spec:
               - id: coveragePage
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonarqube
                   method: GET
                   path: /api/measures/component_tree
                   parse: json
@@ -301,7 +258,7 @@ spec:
         - id: duplicateSeed
           kind: http
           spec:
-            upstream: default
+            backend: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -337,7 +294,7 @@ spec:
               - id: duplicatePage
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonarqube
                   method: GET
                   path: /api/measures/component_tree
                   parse: json
@@ -403,7 +360,7 @@ spec:
               - id: sourceLines
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonarqube
                   method: GET
                   path: /api/sources/lines
                   parse: json
@@ -475,7 +432,7 @@ spec:
               - id: snippet
                 kind: call
                 spec:
-                  tool: GetSourcesIssueSnippets
+                  tool: get_sources_issue_snippets
                   parse: json
                   args:
                     issueKey: $issue.key
@@ -635,7 +592,7 @@ spec:
         - id: rawIssues
           kind: call
           spec:
-            tool: GetIssuesSearch
+            tool: get_issues_search
             parse: json
             args:
               components: $opts.scope
@@ -660,7 +617,7 @@ spec:
               - id: snippet
                 kind: call
                 spec:
-                  tool: GetSourcesIssueSnippets
+                  tool: get_sources_issue_snippets
                   parse: json
                   args:
                     issueKey: $issue.key

@@ -64,6 +64,19 @@ def rest_response(args, endpoints):
         with urlopen(request, timeout=10) as response:
             print(json.dumps(json.load(response).get("entries", [])))
         return
+    if args[:2] == ["storage", "cp"] and len(operands) == 2 and operands[1].startswith("gs://"):
+        bucket, name = operands[1].removeprefix("gs://").split("/", 1)
+        if (bucket, name) != ("troubleshooting-fixtures", "jobs/website-growth-v2.jar"):
+            raise SystemExit("The repair fixture can only upload website-growth-v2.jar")
+        data = Path(operands[0]).read_bytes()
+        path = f"/upload/storage/v1/b/{quote(bucket, safe='')}/o?uploadType=media&name={quote(name, safe='')}"
+        request = Request(endpoints["STORAGE_API"] + path, data, {"Content-Type": "application/java-archive"})
+        with urlopen(request, timeout=20) as response:
+            metadata = json.load(response)
+        if metadata["size"] != str(len(data)):
+            raise SystemExit("Cloud Storage did not accept the complete repair JAR")
+        print(json.dumps(metadata))
+        return
     if args[:2] in (["storage", "cat"], ["storage", "cp"]) and operands:
         bucket, name = operands[0].removeprefix("gs://").split("/", 1)
         path = f"/storage/v1/b/{quote(bucket, safe='')}/o/{quote(name, safe='')}?alt=media"

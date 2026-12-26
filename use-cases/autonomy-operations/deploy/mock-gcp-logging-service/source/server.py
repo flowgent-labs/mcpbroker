@@ -10,6 +10,7 @@ from threading import Lock
 class LoggingService(BaseHTTPRequestHandler):
     entries = []
     lock = Lock()
+    severities = ("DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY")
 
     def respond(self, status, value):
         data = json.dumps(value).encode()
@@ -47,6 +48,13 @@ class LoggingService(BaseHTTPRequestHandler):
                 rows = [entry for entry in self.entries if any(entry["logName"].startswith(name + "/logs/") for name in resources)]
             for field, value in re.findall(r'resource\.labels\.(namespace_name|pod_name)\s*=\s*"([^"]+)"', expression):
                 rows = [entry for entry in rows if entry["resource"]["labels"].get(field) == value]
+            keywords = re.findall(r'(?:^|\sAND\s)("(?:[^"\\]|\\.)*")(?=\sAND\s|$)', expression)
+            for keyword in keywords:
+                needle = json.loads(keyword).casefold()
+                rows = [entry for entry in rows if needle in json.dumps(entry, ensure_ascii=False).casefold()]
+            if minimum := re.search(r"severity\s*>=\s*([A-Z]+)", expression):
+                accepted = self.severities[self.severities.index(minimum[1]):]
+                rows = [entry for entry in rows if entry.get("severity", "DEFAULT") in accepted]
             rows.sort(key=lambda item: (item["timestamp"], item["insertId"]), reverse=body.get("orderBy") == "timestamp desc")
             reply = {"entries": rows[offset:offset + limit]}
             if offset + limit < len(rows):

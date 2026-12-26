@@ -1,4 +1,4 @@
-package io.mcpbroker.e2e.autonomy_troubleshooting.source;
+package io.mcpbroker.e2e.autonomy_operations.source;
 
 import java.io.IOException;
 import java.net.URI;

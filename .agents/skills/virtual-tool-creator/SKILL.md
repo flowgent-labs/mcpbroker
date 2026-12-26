@@ -20,7 +20,7 @@ Build a complete `mcpbroker.io/v1` `VirtualMCPServer` manifest or extend the use
 | --- | --- |
 | `call` | Invoke a named native tool with `spec.tool` and `spec.args`. Use `parse: json` when a non-JSON reply should fail. |
 | `proxy` | Invoke a fixed tool on an MCP backend with `spec.backend`. Map arguments explicitly in `spec.vars`. |
-| `http` | Call a named HTTP upstream with `spec.upstream`, a fixed method, and an origin-relative path. Read the response through `$step.body` or `$step.headers`. |
+| `http` | Call a named HTTP backend with `spec.backend`, a fixed method, and an origin-relative path. Read the response through `$step.body` or `$step.headers`. |
 | `command` | Execute a fixed executable with a literal argv array through a named command backend. |
 | `jq` | Transform data from `spec.from` using `spec.expr` and optional `spec.vars`. |
 | `foreach` | Process an array with a bounded concurrent sub-pipeline. Set `preserveOrder` when the output must follow the input order. |
@@ -30,7 +30,7 @@ Keep step IDs unique within their pipeline. Use `$input.field` for input values,
 
 ## Backends and Credentials
 
-- An upstream backend declares its real `endpoint`. Use `transport: local` for a direct connection or `transport: relay-bridge` for a named `kind: relay` backend. Configure optional hop names in `via` on the upstream backend.
+- A `kind: upstream` backend declares its real `endpoint`. Register native tools in `spec.nativeTools` with an explicit `backend` and an OpenAPI document supplied by `openapi_path` or the backend. Without groups, the schema associated with `backends.default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `transport: local` for a direct connection or a relay backend with `relay_protocol: connect` for relayed HTTP operations.
 - A command backend declares `transport` explicitly. Use `direct-exec` by convention with `transport: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
 - A relay backend's `auth` authenticates the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
 - Relayed calls use standard MCP `tools/call`. Match `broker.protocol.namespace_separator` across the Broker and Relay Server, and on any additional relay hop. It defaults to `"__"`. Use `spec.tool` when the public virtual tool name differs from the upstream MCP tool name. The proxy reply exposes `content` and `structuredContent`. Use `timeout` and `maxResponseBytes` to bound the call.

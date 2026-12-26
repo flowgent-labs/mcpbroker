@@ -1,6 +1,6 @@
-package io.mcpbroker.e2e.autonomy_troubleshooting.sink;
+package io.mcpbroker.e2e.autonomy_operations.sink;
 
-import io.mcpbroker.e2e.autonomy_troubleshooting.source.ClickhouseSource.Connection;
+import io.mcpbroker.e2e.autonomy_operations.source.ClickhouseSource.Connection;
 import java.io.IOException;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.SinkWriter;

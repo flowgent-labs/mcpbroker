@@ -121,6 +121,33 @@ fn example_and_configuration_match_the_public_contract() {
         validator
             .validate(&json)
             .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        Manifest::read(&path).unwrap_or_else(|err| panic!("{}: {err:#}", path.display()));
+    }
+}
+
+#[test]
+fn http_steps_select_a_named_backend() {
+    let source = include_str!(
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonatype-iq.v1.virtualmcpserver.yaml"
+    );
+    let manifest = Manifest::parse(source).unwrap();
+    let document = serde_json::to_value(manifest).unwrap();
+    assert_eq!(
+        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backend"],
+        "sonatype-iq"
+    );
+    for (reference, error) in [
+        (
+            "backend: missing",
+            "HTTP spec.backend must name an HTTP backend",
+        ),
+        ("upstream: sonatype-iq", "unknown field `upstream`"),
+    ] {
+        let source = source.replacen("backend: sonatype-iq", reference, 1);
+        let err = Manifest::parse(&source)
+            .err()
+            .expect("reject invalid backend reference");
+        assert!(format!("{err:#}").contains(error), "{err:#}");
     }
 }
 
@@ -309,9 +336,10 @@ async fn registry_preserves_identity_and_rejects_stale_desired_updates() {
     let store = VirtualServerStore::connect(&config.storage, &config.secrets)
         .await
         .unwrap();
-    let mut manifest = Manifest::parse(include_str!(
-        "../../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"
-    ))
+    let mut manifest = Manifest::read(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"),
+    )
     .unwrap();
     manifest.metadata.name = format!("registry-{}", uuid::Uuid::now_v7());
     manifest

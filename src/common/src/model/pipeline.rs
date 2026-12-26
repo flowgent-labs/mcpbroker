@@ -53,8 +53,6 @@ pub struct StepSpec {
     pub parse: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub args: Value,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub upstream: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
     #[serde(alias = "target", skip_serializing_if = "String::is_empty")]
@@ -187,17 +185,18 @@ pub(super) fn validate_pipeline(
         );
         match step.kind {
             StepKind::Call => ensure!(
-                manifest
-                    .native_tools
-                    .iter()
-                    .any(|tool| tool.tool.name == step.spec.tool),
+                manifest.needs_native_tools()
+                    || manifest
+                        .native_tools
+                        .iter()
+                        .any(|tool| tool.tool.name == step.spec.tool),
                 "unknown native tool {}",
                 step.spec.tool
             ),
             StepKind::Proxy => {
                 step.spec.proxy_limits()?;
                 ensure!(
-                    step.spec.upstream.is_empty() && step.spec.via.is_empty(),
+                    step.spec.via.is_empty(),
                     "proxy routes must use spec.backend and configure relay hops on the backend"
                 );
                 ensure!(
@@ -221,9 +220,9 @@ pub(super) fn validate_pipeline(
                 ensure!(
                     manifest
                         .effective_upstreams()?
-                        .contains_key(&step.spec.upstream),
-                    "unknown HTTP upstream {}",
-                    step.spec.upstream
+                        .contains_key(&step.spec.backend),
+                    "HTTP spec.backend must name an HTTP backend, got {:?}",
+                    step.spec.backend
                 );
                 ensure!(
                     matches!(step.spec.pool.as_str(), "" | "default")

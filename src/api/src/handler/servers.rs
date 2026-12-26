@@ -123,7 +123,8 @@ pub(crate) async fn create(
         .unwrap_or_default()
         .to_owned();
     let bytes = read(&app, request).await?;
-    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes))
+    let root = app.config.broker.manifests_dir.clone();
+    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes, &root))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::bad)?;

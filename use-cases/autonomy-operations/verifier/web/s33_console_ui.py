@@ -58,11 +58,11 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         assert preview.value.ok, preview.value.status
         manifest = preview.value.json()
         assert manifest["metadata"]["name"] == "customer-configuration", manifest
-        assert {tool["name"] for tool in manifest["spec"]["nativeTools"]} >= {"GetCustomerConfiguration"}, manifest
+        assert {tool["name"] for tool in manifest["spec"]["resolvedNativeTools"]} >= {"get_customer_configuration"}, manifest
         expect(page.get_by_role("heading", name="Deployment mode")).to_be_visible()
         expect(page.locator('input[name="deployment"][value="k8s_envoy"]')).to_be_checked()
         page.get_by_text("Review manifest", exact=True).click()
-        expect(page.locator("pre")).to_contain_text("GetCustomerConfiguration")
+        expect(page.locator("pre")).to_contain_text("get_customer_configuration")
 
     def close(self):
         if hasattr(self, "release"):

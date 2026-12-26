@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Find recent Maven artifact versions in Nexus Repository.
 spec:
   backends:
-    default:
+    sonatype-nexus:
       kind: upstream
       endpoint: https://nexus.example.com
       transport: local
@@ -20,33 +20,12 @@ spec:
           client_secret_env: null
           scopes: ""
   nativeTools:
-    - name: ListSearch
-      exposed: false
-      method: GET
-      path: /service/rest/v1/search
-      parameters:
-        - name: maven.groupId
-          in: query
-        - name: maven.artifactId
-          in: query
-        - name: format
-          in: query
-        - name: sort
-          in: query
-        - name: direction
-          in: query
-      inputSchema:
-        type: object
-        properties:
-          maven.groupId: &id001
-            type: string
-          maven.artifactId: *id001
-          format: *id001
-          sort: *id001
-          direction: *id001
-        required:
-          - maven.groupId
-          - maven.artifactId
+    # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
+    # Omit expose to discover all tools from tools/list.
+    - backend: sonatype-nexus
+      openapi_path: ./openapi/sonatype-nexus.yaml
+      expose:
+        excludes: [list_search]
   virtualTools:
     - name: find_maven_any_version
       enabled: true
@@ -73,7 +52,7 @@ spec:
         - id: search
           kind: call
           spec:
-            tool: ListSearch
+            tool: list_search
             parse: json
             args:
               maven.groupId: $input.mavenGroupId

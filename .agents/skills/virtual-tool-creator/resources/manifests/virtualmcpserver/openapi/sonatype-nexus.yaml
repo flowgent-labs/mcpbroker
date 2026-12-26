@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: Sonatype Nexus Repository API
+  version: 1.0.0
+paths:
+  /service/rest/v1/search:
+    get:
+      operationId: ListSearch
+      parameters:
+      - name: maven.groupId
+        in: query
+        required: true
+        schema: &id001
+          type: string
+      - name: maven.artifactId
+        in: query
+        required: true
+        schema: *id001
+      - name: format
+        in: query
+        schema: *id001
+      - name: sort
+        in: query
+        schema: *id001
+      - name: direction
+        in: query
+        schema: *id001
+      responses:
+        '200':
+          description: Successful response

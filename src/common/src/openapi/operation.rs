@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::model::{Location, NativeTool, Parameter, Tool};
 use anyhow::{bail, ensure, Context, Result};
-use mcpbroker_common::model::{Location, NativeTool, Parameter, Tool};
 use serde_json::{json, Map, Value};
 
-use super::{resolve, schema::Schemas, tool_name};
+use super::{resolve, schema::Schemas};
 
 pub(super) fn convert(
     doc: &Value,
@@ -144,7 +144,7 @@ pub(super) fn convert(
         .unwrap_or(id);
     Ok(NativeTool {
         tool: Tool {
-            name: tool_name(id),
+            name: String::new(),
             description: description.into(),
             input_schema,
             annotations: Some(
@@ -152,7 +152,7 @@ pub(super) fn convert(
             ),
         },
         exposed: true,
-        upstream: "default".into(),
+        backend: String::new(),
         method: method.to_ascii_uppercase(),
         path: path.into(),
         parameters,

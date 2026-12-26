@@ -212,7 +212,7 @@ async fn run_step(
             };
             let reply = service
                 .http
-                .call(&spec.upstream, &http, &caller.identity)
+                .call(&spec.backend, &http, &caller.identity)
                 .await?;
             ensure!(
                 (200..300).contains(&reply.status),

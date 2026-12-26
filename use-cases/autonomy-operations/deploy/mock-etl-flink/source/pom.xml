@@ -9,6 +9,10 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>22</maven.compiler.release>
         <flink.version>2.2.2</flink.version>
+        <job.version>v1</job.version>
+        <job.package>io.mcpbroker.e2e.autonomy_operations</job.package>
+        <job.package.path>io/mcpbroker/e2e/autonomy_operations</job.package.path>
+        <job.sourceDirectory>${project.basedir}/src/main/java</job.sourceDirectory>
     </properties>
     <dependencies>
         <dependency>
@@ -25,8 +29,81 @@
         </dependency>
     </dependencies>
     <build>
-        <finalName>website-growth</finalName>
+        <finalName>website-growth-${job.version}</finalName>
+        <sourceDirectory>${project.build.directory}/job-sources/${job.version}</sourceDirectory>
+        <outputDirectory>${project.build.directory}/classes/${job.version}</outputDirectory>
+        <resources>
+            <resource><directory>src/main/resources</directory></resource>
+            <resource>
+                <directory>.fixture/repair-resources/${job.version}</directory>
+                <includes><include>META-INF/mcpbroker-repair-source.sha256</include></includes>
+            </resource>
+        </resources>
         <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.6.1</version>
+                <executions>
+                    <execution>
+                        <id>derive-job-entrypoint</id>
+                        <phase>validate</phase>
+                        <goals><goal>regex-property</goal></goals>
+                        <configuration>
+                            <name>job.entrypoint</name>
+                            <value>${job.version}</value>
+                            <regex>^v([1-9][0-9]*)$</regex>
+                            <replacement>VisitGrowthFlinkJobV$1</replacement>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.2.1</version>
+                <executions>
+                    <execution>
+                        <id>validate-job-version</id>
+                        <goals><goal>enforce</goal></goals>
+                        <configuration>
+                            <rules>
+                                <requireFilesExist>
+                                    <message>The selected Flink entry point is missing</message>
+                                    <files>
+                                        <file>${job.sourceDirectory}/${job.package.path}/${job.entrypoint}.java</file>
+                                    </files>
+                                </requireFilesExist>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>select-job-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.sourceDirectory}</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>${job.sourceDirectory}</directory>
+                                    <excludes><exclude>${job.package.path}/VisitGrowthFlinkJobV*.java</exclude></excludes>
+                                </resource>
+                                <resource>
+                                    <directory>${job.sourceDirectory}</directory>
+                                    <includes><include>${job.package.path}/${job.entrypoint}.java</include></includes>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
@@ -36,36 +113,13 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
                 <version>3.4.2</version>
-                <executions>
-                    <execution>
-                        <id>job-v1</id>
-                        <phase>package</phase>
-                        <goals><goal>jar</goal></goals>
-                        <configuration>
-                            <classifier>v1</classifier>
-                            <excludes><exclude>**/VisitGrowthFlinkJobV2.class</exclude></excludes>
-                            <archive>
-                                <manifest>
-                                    <mainClass>io.mcpbroker.e2e.autonomy_troubleshooting.VisitGrowthFlinkJobV1</mainClass>
-                                </manifest>
-                            </archive>
-                        </configuration>
-                    </execution>
-                    <execution>
-                        <id>job-v2</id>
-                        <phase>package</phase>
-                        <goals><goal>jar</goal></goals>
-                        <configuration>
-                            <classifier>v2</classifier>
-                            <excludes><exclude>**/VisitGrowthFlinkJobV1.class</exclude></excludes>
-                            <archive>
-                                <manifest>
-                                    <mainClass>io.mcpbroker.e2e.autonomy_troubleshooting.VisitGrowthFlinkJobV2</mainClass>
-                                </manifest>
-                            </archive>
-                        </configuration>
-                    </execution>
-                </executions>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <mainClass>${job.package}.${job.entrypoint}</mainClass>
+                        </manifest>
+                    </archive>
+                </configuration>
             </plugin>
         </plugins>
     </build>

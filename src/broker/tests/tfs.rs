@@ -45,16 +45,23 @@ async fn verify() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("manifest.json");
     let endpoint = format!("http://{upstream}");
+    let files = json!({
+        "openapi":"3.0.3", "paths":{
+            "/binary":{"get":{"operationId":"Download"}},
+            "/upload":{"post":{"operationId":"Upload", "requestBody":{"required":true,
+                "content":{"multipart/form-data":{"schema":{"type":"string","format":"binary"}}}}}}
+        }
+    });
+    let private =
+        json!({"openapi":"3.0.3","paths":{"/no-session":{"get":{"operationId":"NoSession"}}}});
     let manifest = json!({
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"native-files"},
         "spec":{
-            "upstream":{"default":{"endpoint":endpoint},"private":{"endpoint":endpoint,"enable_mcp_session_forward":false}},
-            "nativeTools":[
-                {"name":"Download", "method":"GET", "path":"/binary"},
-                {"name":"NoSession", "method":"GET", "path":"/no-session", "upstream":"private"},
-                {"name":"Upload", "method":"POST", "path":"/upload", "bodyContentTypes":["multipart/form-data"],
-                 "inputSchema":{"type":"object","required":["body"],"properties":{"body":{"type":"string","format":"binary"}}}}
-            ]
+            "backends":{
+                "files":{"kind":"upstream","endpoint":endpoint,"openapi":files},
+                "private":{"kind":"upstream","endpoint":endpoint,"openapi":private,"enable_mcp_session_forward":false}
+            },
+            "nativeTools":[{"backend":"files"},{"backend":"private"}]
         }
     });
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -63,6 +70,7 @@ async fn verify() {
     drop(socket);
     let mut config = Config::default();
     config.server.broker.bind = listen;
+    config.storage.sqlite.url = format!("sqlite://{}", work.path().join("catalog.db").display());
     config.secrets = mcpbroker_common::config::Secrets::from_environment(
         [(
             "TFS_KEY".into(),
@@ -103,6 +111,24 @@ async fn verify() {
             .get_version_num(),
         7
     );
+    let listed: Value = rpc("tools/list", json!({}))
+        .header("mcp-session-id", session.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut tools: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    tools.sort_unstable();
+    assert_eq!(tools, ["download", "no_session", "upload"]);
 
     let upload = client
         .post(format!("{base}/_/tfs/upload/fixture.bin"))
@@ -117,7 +143,7 @@ async fn verify() {
             .header("mcp-session-id", session.clone())
     };
     let reply = call(
-        "Upload",
+        "upload",
         json!({"file":format!("@{}", upload["path"].as_str().unwrap())}),
     )
     .send()
@@ -134,15 +160,15 @@ async fn verify() {
         404
     );
     assert_eq!(
-        content(call("NoSession", json!({})).send().await.unwrap()).await["forwarded"],
+        content(call("no_session", json!({})).send().await.unwrap()).await["forwarded"],
         false
     );
 
-    let download = content(call("Download", json!({})).send().await.unwrap()).await;
+    let download = content(call("download", json!({})).send().await.unwrap()).await;
     assert_eq!(download["kind"], "dl.tfs.mcpfather.com/v1");
     let url = download["url"].as_str().unwrap();
     assert!(
-        url.starts_with(&format!("{base}/_/tfs/download/Download/")),
+        url.starts_with(&format!("{base}/_/tfs/download/download/")),
         "{url}"
     );
     for _ in 0..2 {

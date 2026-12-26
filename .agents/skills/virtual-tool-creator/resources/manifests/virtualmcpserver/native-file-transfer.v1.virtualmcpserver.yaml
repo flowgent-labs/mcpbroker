@@ -10,7 +10,7 @@ spec:
     oidc:
       enabled: false
   backends:
-    default:
+    file-transfer:
       kind: upstream
       endpoint: http://mock-business-customer-api-service:8080
       transport: local
@@ -26,22 +26,9 @@ spec:
         oidc:
           enabled: false
   nativeTools:
-    - name: Download
-      method: GET
-      path: /fixture/files/download
-    - name: CheckPrivateSession
-      method: GET
-      path: /fixture/files/session
-      upstream: private
-    - name: SlowResponse
-      method: GET
-      path: /fixture/files/slow
-    - name: Upload
-      method: POST
-      path: /fixture/files/upload
-      bodyContentTypes: [multipart/form-data]
-      inputSchema:
-        type: object
-        required: [body]
-        properties:
-          body: {type: string, format: binary}
+    # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
+    # Omit expose to discover all tools from tools/list.
+    - backend: file-transfer
+      openapi_path: ./openapi/file-transfer.yaml
+    - backend: private
+      openapi_path: ./openapi/file-transfer-private.yaml

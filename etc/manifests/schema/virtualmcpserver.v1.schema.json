@@ -137,9 +137,10 @@
         "nativeTools": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/nativeTool"
+            "$ref": "#/$defs/nativeToolGroup"
           }
         },
+        "expose": {"$ref": "#/$defs/nativeToolExpose"},
         "virtualTools": {
           "type": "array",
           "items": {
@@ -185,6 +186,8 @@
       "properties": {
         "kind": {"enum": ["upstream", "relay", "command"]},
         "endpoint": {"type": "string", "pattern": "^https?://"},
+        "openapi_path": {"type": "string", "minLength": 1},
+        "openapi": {"type": "object"},
         "transport": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]+$",
@@ -201,6 +204,13 @@
         "permissions": {"$ref": "#/$defs/backendPermissions"}
       },
       "allOf": [
+        {
+          "if": {"anyOf": [{"required": ["openapi"]}, {"required": ["openapi_path"]}]},
+          "then": {
+            "properties": {"kind": {"const": "upstream"}},
+            "not": {"required": ["openapi", "openapi_path"]}
+          }
+        },
         {
           "if": {"properties": {"kind": {"const": "relay"}}},
           "then": {
@@ -397,109 +407,28 @@
         }
       }
     },
-    "nativeTool": {
+    "nativeToolGroup": {
+      "type": "object",
+      "required": ["backend"],
+      "additionalProperties": false,
+      "properties": {
+        "backend": {"type": "string", "minLength": 1},
+        "openapi_path": {"type": "string", "minLength": 1},
+        "expose": {"$ref": "#/$defs/nativeToolExpose"}
+      }
+    },
+    "nativeToolExpose": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "name",
-        "method",
-        "path"
-      ],
       "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "description": {
-          "type": "string"
-        },
-        "inputSchema": {
-          "type": "object",
-          "required": [
-            "type"
-          ],
-          "properties": {
-            "type": {
-              "const": "object"
-            }
-          }
-        },
-        "annotations": {
-          "anyOf": [
-            {
-              "type": "object",
-              "additionalProperties": {}
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "exposed": {
-          "type": "boolean"
-        },
-        "upstream": {
-          "type": "string"
-        },
-        "method": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string",
-          "pattern": "^/([^/]|$)"
-        },
-        "parameters": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "in"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "in": {
-                "enum": [
-                  "path",
-                  "query",
-                  "header",
-                  "cookie",
-                  "formData"
-                ]
-              },
-              "style": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "explode": {
-                "anyOf": [
-                  {
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "bodyContentTypes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
+        "includes": {"type": "array", "items": {"$ref": "#/$defs/nativeToolName"}},
+        "excludes": {"type": "array", "items": {"$ref": "#/$defs/nativeToolName"}}
       }
+    },
+    "nativeToolName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$",
+      "maxLength": 64
     },
     "virtualTool": {
       "type": "object",
@@ -558,15 +487,27 @@
         "kind",
         "spec"
       ],
-      "if": {"properties": {"kind": {"const": "proxy"}}},
-      "then": {
-        "properties": {
-          "spec": {
-            "required": ["backend"],
-            "not": {"anyOf": [{"required": ["upstream"]}, {"required": ["via"]}]}
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["http", "proxy"]}}},
+          "then": {
+            "properties": {
+              "spec": {
+                "required": ["backend"],
+                "properties": {"backend": {"minLength": 1}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "proxy"}}},
+          "then": {
+            "properties": {
+              "spec": {"not": {"required": ["via"]}}
+            }
           }
         }
-      },
+      ],
       "properties": {
         "id": {
           "type": "string",
@@ -615,9 +556,6 @@
               "type": "string"
             },
             "parse": {
-              "type": "string"
-            },
-            "upstream": {
               "type": "string"
             },
             "method": {
@@ -693,7 +631,7 @@
             "via": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
             "backend": {
               "type": "string",
-              "description": "Named upstream backend for proxy steps or command backend for command steps."
+              "description": "Named backend for HTTP, MCP proxy, or command steps."
             },
             "target": {
               "type": "string",

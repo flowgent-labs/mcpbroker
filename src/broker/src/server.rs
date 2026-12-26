@@ -9,9 +9,9 @@ use mcpbroker_common::{
     auth::oidc::Authenticator,
     cache::Cache,
     config::Config,
-    model::{url, validate_name, Manifest},
+    model::{url, validate_name},
     route::{server::serve_http, tls},
-    storage::{import_manifests, VirtualServerStore},
+    storage::{import_manifest, import_manifests, read_manifests, VirtualServerStore},
     utils::fs::write_atomic,
 };
 use tokio::net::TcpListener;
@@ -21,19 +21,42 @@ use crate::{artifact::Artifacts, router, tfs::Tfs};
 pub enum BrokerSource {
     Manifest(PathBuf),
     Catalog(String),
+    Configured,
 }
 
 pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
     let mut broker = config.broker;
     let separator = broker.protocol.namespace_separator;
     let (manifest, database) = match source {
-        BrokerSource::Manifest(path) => (Manifest::read(&path)?, None),
-        BrokerSource::Catalog(name) => {
-            validate_name(&name).context("invalid broker catalog name")?;
+        BrokerSource::Manifest(path) => {
+            let mut manifests = read_manifests(&path).await?;
+            ensure!(
+                manifests.len() == 1,
+                "expected one VirtualMCPServer document in {}",
+                path.display()
+            );
+            let manifest = manifests.remove(0);
+            if manifest.spec.needs_native_tools() {
+                let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
+                let manifest = import_manifest(&store, manifest, &path, separator).await?;
+                (manifest, Some(store))
+            } else {
+                (manifest, None)
+            }
+        }
+        source => {
             let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
             if broker.import_manifests_on_start {
                 import_manifests(&store, &broker.manifests_dir, separator).await?;
             }
+            let name = if let BrokerSource::Catalog(name) = source {
+                validate_name(&name).context("invalid broker catalog name")?;
+                name
+            } else {
+                let mut entries = store.list().await?;
+                ensure!(entries.len() == 1, "broker requires --name when the catalog does not contain exactly one VirtualMCPServer");
+                entries.remove(0).name
+            };
             let manifest = store
                 .get(&name)
                 .await?
@@ -46,6 +69,7 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
             (manifest, Some(store))
         }
     };
+    manifest.validate_resolved()?;
     manifest.validate_routing(separator)?;
     let name = manifest.metadata.name.clone();
     let mut server = config.server;

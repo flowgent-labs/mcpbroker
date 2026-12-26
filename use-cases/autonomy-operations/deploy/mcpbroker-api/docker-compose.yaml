@@ -5,9 +5,27 @@ services:
       service: runtime
     command: ["-c", "/config.yaml", "api"]
     environment:
+      MCPBROKER__SERVER__API__BIND: "0.0.0.0:8081"
+      # Scenarios create their own servers through the API.
+      MCPBROKER__BROKER__IMPORT_MANIFESTS_ON_START: "false"
+      MCPBROKER__BROKER__ALLOW_LOCAL_COMMANDS: "false"
+      MCPBROKER__BROKER__WEB_ROOT: /opt/mcpbroker/web/dist
+      MCPBROKER__BROKER__ALLOWED_UPSTREAM_HOSTS: "[mock-business-customer-api-service, keycloak]"
+      MCPBROKER__BROKER__AUTH__OIDC__ENABLED: "true"
+      MCPBROKER__BROKER__AUTH__OIDC__DISCOVERY_URL: http://keycloak:8080/realms/mcpbroker-e2e/.well-known/openid-configuration
+      MCPBROKER__BROKER__AUTH__OIDC__AUDIENCE: mcpbroker
+      MCPBROKER__BROKER__AUTH__OIDC__REQUIRED_SCOPE: broker.manage
+      MCPBROKER__BROKER__DEPLOY__STATE_DIR: /tmp/workloads
+      MCPBROKER__BROKER__DEPLOY__WORKLOAD_ENV: "[MCPBROKER_TFS_SIGNING_KEY]"
+      MCPBROKER__BROKER__TFS__DIRECTORY: /tmp/mcpbroker-tfs
+      MCPBROKER__BROKER__TFS__SECRET_REF: MCPBROKER_TFS_SIGNING_KEY
+      MCPBROKER__BROKER__TFS__TTL: 30s
+      MCPBROKER__BROKER__TFS__MAX_BYTES: "32"
+      MCPBROKER__RELAYER: "{}"
       MCPBROKER_TFS_SIGNING_KEY: local-test-signing-key-for-native-file-transfer
     volumes:
       - ./config/mcpbroker.yaml:/config.yaml:ro
+      - ./config/manifests/mcpserver/openapi:/opt/mcpbroker/etc/manifests/mcpserver/openapi:ro
     depends_on:
       keycloak:
         condition: service_healthy

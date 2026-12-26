@@ -27,10 +27,11 @@
 
 ```sh
 cargo build --locked
-./target/debug/mcpbroker -c etc/mcpbroker.yaml broker --manifest etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml
+MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db \
+  ./target/debug/mcpbroker -c etc/mcpbroker.yaml broker --name httpbin-mcp
 ```
 
-Broker 从 manifest 的 `metadata.name` 读取实例名称，并在 `http://127.0.0.1:8081/mcp` 提供 `httpbin-mcp`。从目录库启动时可用 `broker --name httpbin-mcp`。启用启动导入后，Broker 会读取 `broker.manifests_dir` 下的清单。可通过 `MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db` 将目录库存放在当前项目中。
+Broker 启动时导入 `broker.manifests_dir`，在 `http://127.0.0.1:8081/mcp` 提供 `httpbin-mcp`。目录库只有一个实例时可省略 `--name`。`spec.nativeTools` 按后端绑定 OpenAPI 2 或 3 Schema。配置 `expose` 时使用转换后的工具名，例如 `getIssuesList` 变为 `get_issues_list`。客户端可通过 `tools/list` 获取公开工具名。[清单示例](etc/manifests/mcpserver/README.md)
 
 ```sh
 curl -fsS http://127.0.0.1:8081/mcp \

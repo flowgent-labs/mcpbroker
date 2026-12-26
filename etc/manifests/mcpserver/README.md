@@ -16,7 +16,23 @@ These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker ma
 | [Kubernetes](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml) | Read workloads, pod logs, warning events, and Gateway API resources. |
 | [Flink](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) | Inspect FlinkDeployments and workload logs. Apply a validated application-mode manifest or delete a named deployment after [enabling the scoped host policy](#flink-host-relay-policy). |
 
-Run a manifest with `mcpbroker -c etc/mcpbroker.yaml broker --manifest <path>`. The instance name comes from `metadata.name`. Use `broker.artifacts` to configure signed downloads for file output. [Deployment guide](../../../deploy/README.md#relay)
+Run a manifest with `mcpbroker -c etc/mcpbroker.yaml broker --manifest <path>`. To import a catalog and select one server, set `broker.manifests_dir` and run `mcpbroker broker --name <metadata.name>`. Use `broker.artifacts` to configure signed downloads for file output. [Deployment guide](../../../deploy/README.md#relay)
+
+## Native tools from OpenAPI
+
+Register one schema per group under `spec.nativeTools`. The `backend` must name an HTTP-capable `kind: upstream` entry in `spec.backends`. Omit a group's `openapi_path` to use that backend's `openapi_path` or inline `openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
+
+```yaml
+nativeTools:
+  - backend: sonarqube
+    openapi_path: ./openapi/sonarqube.yaml
+    expose:
+      includes: [get_issues_search]
+```
+
+Use the converted names in `expose` and pipeline `call` steps. For example, `getIssuesList` becomes `get_issues_list`. A nonempty `includes` list limits what's published, and `excludes` hides selected tools. Hidden tools are still available to `call` steps. Omit `expose` to publish all operations and discover them through `tools/list`. Omit `nativeTools` to use the schema associated with `backends.default` and the optional `spec.expose` filter. Use `nativeTools: []` to disable native imports explicitly.
+
+The catalog stores the resolved tools with the full manifest. An unchanged manifest reuses its saved tools even when the schema file is unavailable. When updating a referenced schema, update its path or revision annotation in the manifest so the catalog rebuilds the tool definitions.
 
 ## Flink host Relay policy
 

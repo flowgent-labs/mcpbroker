@@ -46,7 +46,7 @@ spec:
           emptyDir: {}
   job:
     jarURI: local:///artifact/{{ $jar }}
-    entryClass: io.mcpbroker.e2e.autonomy_troubleshooting.VisitGrowthFlinkJob{{ upper $version }}
+    entryClass: io.mcpbroker.e2e.autonomy_operations.VisitGrowthFlinkJob{{ upper $version }}
     args: ["http://clickhouse-server:8123"]
     parallelism: 1
     upgradeMode: stateless

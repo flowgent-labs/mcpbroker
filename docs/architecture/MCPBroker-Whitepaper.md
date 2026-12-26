@@ -73,13 +73,13 @@ The broker loads a manifest selected with `--manifest`, or a catalog resource se
 
 The endpoint serves JSON-RPC initialization, notifications, ping, `tools/list`, and `tools/call`. Each call is independent of session storage. POST responses use JSON. For an authorized client with an allowed origin, GET returns HTTP 405. Initialization supports MCP protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`.
 
-Native tools bind OpenAPI parameters and request bodies to a named HTTP upstream. OpenAPI 2 and 3 imports use deterministic tool names, operation and path-level parameters, internal references, and a supplied or schema-derived upstream URL. Bundle external references before import. Tool visibility is independent of the native registry used by `call`.
+Each `spec.nativeTools` group binds an OpenAPI 2 or 3 document to a named HTTP backend. The document comes from the group's `openapi_path` or from the backend. When the array is omitted, Broker uses the schema on `backends.default` if present. OpenAPI imports merge path-level and operation-level parameters and resolve internal references. Bundle external references before import. Operation IDs become ASCII snake_case names of 1–64 characters, and collisions fail the import. Exposure filters use the converted names. Hidden tools remain available to pipeline `call` steps.
 
 | Pipeline node | Behavior |
 | --- | --- |
 | `call` | Resolve arguments and call a native tool. Parse the first text result as JSON when requested or detected. |
 | `proxy` | Map `vars` to arguments for one fixed tool on a named upstream MCP endpoint. Return `content` and `structuredContent` for projection. |
-| `http` | Resolve arguments, call a named upstream, and produce `{body, headers}`. Optional named connection and retry policies live under `spec.middleware`. |
+| `http` | Resolve arguments, call the HTTP backend selected by `spec.backend`, and produce `{body, headers}`. Optional named connection and retry policies live under `spec.middleware`. |
 | `jq` | Evaluate an expression on `from` with named variables. Preserve zero, one, or many output values as null, a scalar value, or an array. |
 | `foreach` | Run isolated item pipelines with limited concurrency. Preserve input order when selected and omit null emissions. |
 | `emit` / `return` | Terminate an item pipeline or tool pipeline. Top-level results follow the MCP text content convention. |
@@ -138,10 +138,12 @@ The [application JSON Schema](../../etc/manifests/schema/virtualmcpserver.v1.sch
 | Input | Authority | Application and update behavior |
 | --- | --- | --- |
 | Versioned DML | Reviewed SQL under `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | A migration writes the full resource to `virtual_mcp_servers.desired_manifest` and sets `desired_owner` to `migration`. The API reconciles from storage after startup and periodically. Updates increment `desired_generation`. Setting `desired_manifest` to SQL `NULL` requests removal. |
-| Manifest directory | Reviewed YAML or JSON under `broker.manifests_dir`, which defaults to `etc/manifests/mcpserver` | With `broker.import_manifests_on_start: true`, the API and brokers started with `--name` validate and import the directory in one transaction. A repeated name from that directory updates its local record. A broker started with `--manifest` reads the selected file directly. |
+| Manifest directory | Reviewed YAML or JSON under `broker.manifests_dir`, which defaults to `etc/manifests/mcpserver` | With `broker.import_manifests_on_start: true`, the API and catalog-backed brokers validate and import a directory or file. Use `--name` to select an instance when multiple servers are registered. The local broker resolves an explicit `--manifest` with OpenAPI groups and persists its result in the catalog. |
 | Kubernetes GitOps | Namespaced `VirtualMCPServer` applied through Helm, kubectl, or a GitOps reconciler after change approval | `mcpbroker controller` watches the CR and calls the management API with namespace, UID, generation, and the manifest. The API persists the desired resource, validates deployment policy, and calls the selected deployer. The controller writes `status.observedGeneration`, readiness and endpoint. A finalizer waits for workload cleanup before deletion completes. |
 
 The Web wizard and management CLI also retain their direct API workflow. Each server name has one managing source. The API and storage reject cross-source replacement, and managed resources are edited or deleted through their source. The API persists Kubernetes ownership and rejects stale generations. Resource updates that change the manifest replace the workload under the same name. `virtual_mcp_servers` stores one row per instance with independent fields for desired state and the applied manifest so the API can resume interrupted replacements. The previous workload can be unavailable during replacement. Both the resource table and the migration ledger use UUIDv7 primary keys.
+
+The applied snapshot embeds backend, resolved native tool, and virtual tool records in the same `virtual_mcp_servers` row. SQLite and PostgreSQL store the same format. Broker loads the snapshot into its in-memory tool registry, and managed workloads receive an already resolved copy. An unchanged local declaration reuses the saved snapshot. Update the declaration or its revision annotation when replacing a referenced OpenAPI document. Managed OpenAPI paths are resolved by the API within its manifest catalog.
 
 Database migrations are embedded in timestamp order. Each version applies its DDL, DML and checksum ledger in one transaction. SQLite uses an immediate write transaction, and PostgreSQL serializes migrations with a transaction advisory lock. New changes append a migration version. [Migration loader](../../src/common/build.rs) · [Migration runner](../../src/common/src/storage/migration.rs)
 
@@ -195,7 +197,7 @@ MCP Relay splits the sandbox HTTP listener and host executor into two Go binarie
 
 | Source modules | Rust destination | Migration boundary |
 | --- | --- | --- |
-| MCPFather `pkg/converter` and generated client templates | [OpenAPI importer](../../src/api/src/openapi/mod.rs), [HTTP client](../../src/broker/src/upstream/client.rs) | Generate data descriptors from OpenAPI and bind requests at runtime. |
+| MCPFather `pkg/converter` and generated client templates | [OpenAPI importer](../../src/common/src/openapi/mod.rs), [HTTP client](../../src/broker/src/upstream/client.rs) | Generate data descriptors from OpenAPI and bind requests at runtime. |
 | MCPFather `pkg/generator/mcpvirtual/{engine,node,pipeline}` | [Manifest model](../../src/common/src/model/manifest.rs), [pipeline executor](../../src/broker/src/pipeline/engine.rs) | Preserve per-invocation context and terminal semantics while moving execution to Tokio and jaq. |
 | MCP Relay `pkg/queue/` and `pkg/relay/rpc.go` | [File queue](../../src/relay/src/transport/file_queue/mod.rs), [JSON-RPC model](../../src/common/src/model/rpc.rs) | Preserve complete-record reads, legacy encryption interoperability, numeric ID matching, and durable offsets. |
 | MCP Relay `pkg/{proxy,server}` | [Relay Bridge](../../src/relay/src/bridge.rs), [host server](../../src/relay/src/server.rs), and [command runner](../../src/relay/src/command/runner.rs) | Keep the proxy/host boundary and expose the exchange through the transport interface. |

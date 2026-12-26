@@ -120,7 +120,7 @@ VALUES (
     'httpbin-sql',
     'migration',
     1,
-    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"default":{"kind":"upstream","endpoint":"https://httpbin.org"}},"nativeTools":[{"name":"GetUuid","method":"GET","path":"/uuid"}]}}',
+    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"httpbin":{"kind":"upstream","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}},"nativeTools":[{"backend":"httpbin"}]}}',
     CAST(CURRENT_TIMESTAMP AS TEXT),
     CAST(CURRENT_TIMESTAMP AS TEXT)
 )

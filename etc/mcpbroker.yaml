@@ -86,7 +86,7 @@ storage:
     validate_on_acquire: true
 
 broker:
-  manifests_dir: etc/manifests/mcpserver
+  manifests_dir: etc/manifests/mcpserver  # VirtualMCPServer files and their referenced OpenAPI schemas.
   protocol:
     namespace_separator: "__"  # Shared by Broker and Relay when routing namespaced MCP calls.
   deploy:

@@ -1,4 +1,8 @@
 x-broker-environment: &broker-environment
+  MCPBROKER__SERVER__BROKER__BIND: "0.0.0.0:8081"
+  MCPBROKER__BROKER__ARTIFACTS__DIRECTORY: /workspace/.cache/artifacts
+  MCPBROKER__BROKER__ARTIFACTS__SECRET_REF: MCPBROKER_ARTIFACT_SIGNING_KEY
+  MCPBROKER__RELAYER: "{}"
   MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
 
 x-broker-fixture: &broker-fixture
@@ -28,7 +32,7 @@ x-broker-fixture: &broker-fixture
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
                     -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
                     -e '/^        env: SONARQUBE_TOKEN$$/d' \
-                    -e 's/^\([[:space:]]*\)upstream: default$$/&\n\1retry: fixture-sonar/' "$$manifest"
+                    -e 's/^\([[:space:]]\{10,\}\)backend: sonarqube$$/&\n\1retry: fixture-sonar/' "$$manifest"
                 cat >> "$$manifest" <<'EOF'
           middleware:
             retry:
@@ -130,6 +134,7 @@ services:
       - *broker-config
       - *relay-workspace-mount
       - ../mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - &openapi-fixtures ../mcpbroker-api/config/manifests/mcpserver/openapi:/tmp/openapi:ro
   sonatype-iq-mcp:
     <<: *broker-fixture
     environment:
@@ -148,6 +153,7 @@ services:
       - *broker-config
       - *relay-workspace-mount
       - ../mcpbroker-api/config/manifests/mcpserver/sonatype-nexus.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - *openapi-fixtures
   native-file-metrics-mcp:
     <<: *broker-fixture
     environment:
@@ -159,3 +165,4 @@ services:
       - *broker-config
       - *relay-workspace-mount
       - ../mcpbroker-api/config/manifests/mcpserver/native-file-transfer.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - *openapi-fixtures

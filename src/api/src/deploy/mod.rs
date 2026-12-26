@@ -81,9 +81,16 @@ fn render(
         broker,
         ..Config::default()
     };
+    let mut runtime_manifest = manifest.clone();
+    runtime_manifest.spec.native_tool_groups = None;
+    runtime_manifest.spec.expose = None;
+    for backend in runtime_manifest.spec.backends.values_mut() {
+        backend.openapi = None;
+        backend.openapi_path = None;
+    }
     Ok((
         serde_yaml::to_string(&config)?.into_bytes(),
-        serde_yaml::to_string(manifest)?.into_bytes(),
+        serde_yaml::to_string(&runtime_manifest)?.into_bytes(),
     ))
 }
 

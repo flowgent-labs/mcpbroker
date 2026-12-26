@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: HTTPBin API
+  version: 1.0.0
+paths:
+  /uuid:
+    get:
+      operationId: GetUuid
+      summary: Generate a UUID through HTTPBin.
+      responses:
+        '200':
+          description: Successful response
+  /get:
+    get:
+      operationId: EchoGet
+      summary: Inspect the query parameters and URL of a GET request.
+      parameters:
+      - name: request_id
+        in: query
+        schema:
+          type: string
+          description: Correlation ID for the request
+      - name: tag
+        in: query
+        schema:
+          type: string
+          description: Label to echo in the response
+      responses:
+        '200':
+          description: Successful response

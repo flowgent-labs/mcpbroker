@@ -35,7 +35,7 @@ spec:
       memory: "1536m"
   job:
     jarURI: local:///opt/flink/usrlib/website-growth-v1.jar
-    entryClass: io.mcpbroker.e2e.autonomy_troubleshooting.VisitGrowthFlinkJobV1
+    entryClass: io.mcpbroker.e2e.autonomy_operations.VisitGrowthFlinkJobV1
     args: ["http://clickhouse-server:8123"]
     parallelism: 1
     upgradeMode: stateless

@@ -1,15 +1,17 @@
+mod manifest;
 mod operation;
 mod schema;
 
+pub use manifest::{resolve_manifest, SchemaRoot};
 use operation::convert;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use mcpbroker_common::model::{url, NativeTool};
+use crate::model::{url, NativeTool};
 
 pub struct Imported {
     pub endpoint: String,
@@ -18,9 +20,16 @@ pub struct Imported {
 }
 
 pub fn import(source: &str, endpoint: Option<&str>) -> Result<Imported> {
+    import_document(&parse(source)?, endpoint, "default")
+}
+
+pub fn parse(source: &str) -> Result<Value> {
     let mut yaml: serde_yaml::Value = serde_yaml::from_str(source)?;
     yaml.apply_merge()?;
-    let doc = serde_json::to_value(yaml)?;
+    Ok(serde_json::to_value(yaml)?)
+}
+
+pub fn import_document(doc: &Value, endpoint: Option<&str>, backend: &str) -> Result<Imported> {
     let v2 = doc["swagger"] == "2.0";
     ensure!(
         v2 || doc["openapi"]
@@ -58,45 +67,40 @@ pub fn import(source: &str, endpoint: Option<&str>) -> Result<Imported> {
     let paths = doc["paths"]
         .as_object()
         .context("OpenAPI paths must be an object")?;
-    let mut entries = Vec::new();
+    let mut tools = Vec::new();
+    let mut names = BTreeMap::new();
     for (path, item) in paths.iter().filter(|(key, _)| key.starts_with('/')) {
-        let item = resolve(&doc, item)?;
+        let item = resolve(doc, item)?;
         for method in [
             "get", "put", "post", "delete", "options", "head", "patch", "trace",
         ] {
-            if !item[method].is_object() {
+            let Some(operation) = item.get(method) else {
                 continue;
-            }
-            let operation = &item[method];
+            };
+            ensure!(
+                operation.is_object(),
+                "OpenAPI operation {method} {path} must be an object"
+            );
             let fallback = format!("{method}{}", path.replace('/', "_").replace(['{', '}'], ""));
-            let id = operation["operationId"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&fallback);
-            let tool = convert(&doc, item, operation, id, method, path, v2)
+            let id = match operation.get("operationId") {
+                Some(id) => id.as_str().context("operationId must be a string")?,
+                None => &fallback,
+            };
+            let name = tool_name(id)?;
+            if let Some(previous) = names.insert(name.clone(), (id.to_owned(), method, path)) {
+                anyhow::bail!(
+                    "operationId {id:?} ({method} {path}) and {:?} ({} {}) both convert to native tool {name:?}",
+                    previous.0, previous.1, previous.2
+                );
+            }
+            let mut tool = convert(doc, item, operation, id, method, path, v2)
                 .with_context(|| format!("operation {method} {path}"))?;
-            entries.push((id.to_owned(), tool));
+            tool.tool.name = name;
+            tool.backend = backend.into();
+            tools.push(tool);
         }
     }
 
-    let mut counts = BTreeMap::new();
-    for (_, tool) in &entries {
-        *counts
-            .entry(tool.tool.name.to_ascii_lowercase())
-            .or_insert(0) += 1;
-    }
-    let mut collisions = BTreeMap::new();
-    for (id, tool) in &mut entries {
-        let lower = tool.tool.name.to_ascii_lowercase();
-        if counts[&lower] > 1 {
-            let index = collisions.entry(lower).or_insert(0);
-            *index += 1;
-            let suffix = hash(&format!("{id}#{index}"));
-            tool.tool.name.truncate(tool.tool.name.len().min(119));
-            tool.tool.name.push_str(&format!("_{suffix}"));
-        }
-    }
-    let mut tools: Vec<_> = entries.into_iter().map(|(_, tool)| tool).collect();
     tools.sort_by(|a, b| a.tool.name.cmp(&b.tool.name));
     ensure!(!tools.is_empty(), "OpenAPI document has no HTTP operations");
     Ok(Imported {
@@ -133,31 +137,34 @@ fn hash(value: &str) -> String {
         .collect()
 }
 
-fn tool_name(id: &str) -> String {
+fn tool_name(id: &str) -> Result<String> {
     let mut name = String::new();
-    let mut uppercase = true;
-    let mut previous = ' ';
-    for c in id.chars() {
-        if c.is_ascii_alphanumeric() {
-            name.push(
-                if uppercase || (c.is_ascii_uppercase() && previous.is_ascii_lowercase()) {
-                    c.to_ascii_uppercase()
-                } else {
-                    c.to_ascii_lowercase()
-                },
-            );
-            uppercase = false;
-            previous = c;
-        } else {
-            uppercase = true;
+    let mut previous: Option<u8> = None;
+    let mut bytes = id.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if !byte.is_ascii_alphanumeric() {
+            previous = None;
+            continue;
         }
+        let boundary = match previous {
+            None => true,
+            Some(prior) => {
+                byte.is_ascii_uppercase()
+                    && (prior.is_ascii_lowercase()
+                        || prior.is_ascii_digit()
+                        || bytes.peek().is_some_and(u8::is_ascii_lowercase))
+            }
+        };
+        if boundary && !name.is_empty() {
+            name.push('_');
+        }
+        name.push(char::from(byte.to_ascii_lowercase()));
+        previous = Some(byte);
     }
-    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
-        name.insert(0, '_');
-    }
-    if name.len() > 125 {
-        name.truncate(116);
-        name.push_str(&format!("_{}", hash(id)));
-    }
-    name
+    ensure!(
+        (1..=64).contains(&name.len()),
+        "operationId {id:?} (original length {}) converts to a tool name of length {}; expected 1 to 64 characters",
+        id.chars().count(), name.len()
+    );
+    Ok(name)
 }

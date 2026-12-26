@@ -29,7 +29,9 @@ pub struct VirtualServerRecord {
 
 impl VirtualServerRecord {
     pub fn manifest(&self) -> Result<Manifest> {
-        Manifest::from_resource(serde_json::from_str(&self.applied_manifest)?)
+        let manifest = Manifest::from_stored(serde_json::from_str(&self.applied_manifest)?)?;
+        manifest.validate_resolved()?;
+        Ok(manifest)
     }
 }
 
@@ -46,6 +48,7 @@ impl VirtualServerStore {
     pub async fn import(&self, manifests: &[Manifest]) -> Result<()> {
         let mut transaction = self.0.begin().await?;
         for manifest in manifests {
+            manifest.validate_resolved()?;
             let changed = sqlx::query(
                 "INSERT INTO virtual_mcp_servers (id, name, applied_manifest, source, status, tags, updated_at, created_at)
                  VALUES ($1, $2, $3, 'local', 'imported', $4, $5, $5)
@@ -72,6 +75,7 @@ impl VirtualServerStore {
     }
 
     pub async fn reserve(&self, manifest: &Manifest, desired: Option<(&str, i64)>) -> Result<bool> {
+        manifest.validate_resolved()?;
         let document = serde_json::to_string(manifest)?;
         let tags = serde_json::to_string(&manifest.metadata.labels)?;
         let now = Utc::now().to_rfc3339();

@@ -10,13 +10,13 @@ A sequence of API requests that extracts an ID and uses it in the next request m
 - id: app
   kind: call
   spec:
-    tool: GetApplication
+    tool: get_application
     parse: json
     args: {applicationId: $input.applicationId}
 - id: details
   kind: call
   spec:
-    tool: GetApplicationDetails
+    tool: get_application_details
     parse: json
     args: {internalAppId: $app.id}
 - id: done
@@ -24,13 +24,13 @@ A sequence of API requests that extracts an ID and uses it in the next request m
   spec: {from: $details}
 ```
 
-When the manifest has a named HTTP backend, refer to it from `spec.upstream`. Configure credentials in the backend's `auth` block.
+When the manifest has a named HTTP backend, refer to it from `spec.backend`. Configure credentials in the backend's `auth` block.
 
 ```yaml
 - id: fetch
   kind: http
   spec:
-    upstream: sonatype-iq
+    backend: sonatype-iq
     method: GET
     path: /api/v2/components
     query: {applicationId: $input.applicationId}
@@ -58,7 +58,7 @@ A loop over an array that fetches details and merges each result maps to a `fore
       - id: details
         kind: call
         spec:
-          tool: GetItemDetail
+          tool: get_item_detail
           args: {id: $item.id}
           parse: json
       - id: enriched

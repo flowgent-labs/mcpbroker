@@ -2,6 +2,7 @@
 
 import json
 import re
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
@@ -15,7 +16,6 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
     responses = json.loads(Path(__file__).with_name("mock-resps.json").read_text())
     run = {}
     lock = Lock()
-    call_id = re.compile(r"call_troubleshooting_(\d+)")
 
     def send_json(self, status, response):
         data = json.dumps(response).encode()
@@ -37,11 +37,14 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
         elif path == "/fixture/trace":
             with self.lock:
                 actions = self.run.get("actions", {})
+                confirmed = len(self.run.get("results", ()))
                 trace = {
                     "actions": [actions[turn] for turn in sorted(actions)],
                     "requests": dict(self.run.get("requests", {})),
-                    "tool_results": self.run.get("tool_results", 0),
+                    "tool_results": confirmed,
+                    "confirmed": [actions[turn]["id"] for turn in range(confirmed)],
                     "completed": self.run.get("completed", False),
+                    "summary": self.run.get("summary"),
                     "last_error": self.run.get("last_error"),
                 }
             self.send_json(200, trace)
@@ -60,7 +63,7 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
                 with self.lock:
                     self.run.clear()
                     self.run.update(
-                        scenario=scenario, variables=variables, actions={}, tool_results=0,
+                        scenario=scenario, variables=variables, actions={}, results=[],
                         completed=False, last_error=None,
                         requests={"warmup": 0, "auxiliary": 0, "matched": 0, "unmatched": 0},
                     )
@@ -107,57 +110,104 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
                 for name, value in match.groupdict().items():
                     if value is None:
                         continue
-                    if value != variables.get(name, value):
+                    if name == "workload":
+                        expected = (variables["deployment"], variables["pod_name"], variables.get("jm_pod"))
+                    elif name == "pod_name":
+                        expected = (variables["pod_name"], variables.get("jm_pod"))
+                    else:
+                        expected = (variables.get(name, value),)
+                    if value not in expected:
                         requests["unmatched"] += 1
                         raise ValueError(f"Prompt {name} does not match the configured scenario")
-                    variables[name] = value
+                    if name != "pod_name":
+                        variables[name] = value
                 requests["matched"] += 1
                 return variables, None
             if warmup and re.search(warmup["prompt_pattern"], prompt):
                 requests["warmup"] += 1
+                required = {self.tool_name(scenario, step) for step in scenario["steps"]}
+                if not required.issubset(tools):
+                    return None, warmup["pending_message"]
                 return None, warmup["message"]
         requests["unmatched"] += 1
         raise ValueError("Prompt does not match the configured scenario")
 
-    @classmethod
-    def results(cls, messages):
-        calls = set()
-        results = {}
+    def results(self, messages):
+        results = []
+        pending = None
+        issued = self.run["actions"]
         for message in messages:
             if message["role"] == "assistant":
-                calls.update(call["id"] for call in message.get("tool_calls") or [])
-            if message["role"] != "tool":
+                calls = message.get("tool_calls") or []
+                if not calls:
+                    continue
+                turn = len(results)
+                if pending or len(calls) != 1 or turn not in issued:
+                    raise ValueError(f"Unexpected assistant tool call at turn {turn}")
+                expected = issued[turn]
+                call = calls[0]
+                function = call.get("function", {})
+                if (call.get("id") != expected["id"] or call.get("type") != "function"
+                        or function.get("name") != expected["tool"]
+                        or json.loads(function.get("arguments", "null")) != expected["arguments"]):
+                    raise ValueError(f"Tool call at {expected['step']} does not match the issued ID, name, or arguments")
+                pending = expected
+            elif message["role"] == "tool":
+                if not pending or message.get("tool_call_id") != pending["id"]:
+                    raise ValueError(f"Tool result at turn {len(results)} does not follow its issued assistant call")
+                results.append(self.text(message.get("content")))
+                pending = None
+        if pending:
+            raise ValueError(f"Missing result for {pending['step']}")
+        saved = self.run["results"]
+        if len(results) < len(saved):
+            raise ValueError("Troubleshooting history omitted previously confirmed results")
+        if results[:len(saved)] != saved:
+            raise ValueError("Troubleshooting history changed a previously confirmed result")
+        return results
+
+    @classmethod
+    def next_step(cls, steps, results, variables):
+        positions = {step["id"]: index for index, step in enumerate(steps)}
+        attempts = {}
+        delay = 0
+        index = 0
+        for result in results:
+            if index == len(steps):
+                raise ValueError("Unexpected tool result after completing the scenario")
+            step = steps[index]
+            repeat = step.get("repeat_until")
+            if repeat and not re.search(repeat["pattern"], result):
+                attempts[index] = attempts.get(index, 0) + 1
+                if attempts[index] >= repeat["max_attempts"]:
+                    raise ValueError(repeat["message"])
+                delay = repeat.get("delay_seconds", 0)
+                index = positions[repeat.get("from", step["id"])]
                 continue
-            key = message.get("tool_call_id", "")
-            match = cls.call_id.fullmatch(key)
-            if match:
-                if key not in calls:
-                    raise ValueError("Tool result has no matching assistant call")
-                turn = int(match[1])
-                result = cls.text(message.get("content"))
-                if turn in results and results[turn] != result:
-                    raise ValueError("Conflicting results for a tool call")
-                results[turn] = result
-        if sorted(results) != list(range(len(results))):
-            raise ValueError("Troubleshooting tool results have gaps")
-        return [results[turn] for turn in range(len(results))]
+            for condition in step.get("expect", []):
+                pattern = Template(condition["pattern"]).safe_substitute({key: re.escape(value) for key, value in variables.items()})
+                match = re.search(pattern, result)
+                if bool(match) == condition.get("absent", False):
+                    raise ValueError(condition["message"])
+                if capture := condition.get("capture"):
+                    variables[capture] = match[condition.get("group", 0)]
+            if inventory := step.get("expect_paths"):
+                project_prefix = variables["project_root"] + "/"
+                listed = {line.strip().removeprefix(project_prefix).removeprefix("./") for line in result.splitlines()}
+                missing = set(variables[inventory].splitlines()) - listed
+                if missing:
+                    raise ValueError(f"Incomplete project listing at {step['id']}: missing {', '.join(sorted(missing))}")
+            if key := step.get("capture_source_sha256"):
+                source = cls.render_arguments(step["arguments"]["content"], variables)
+                variables[key] = sha256(source.encode()).hexdigest()
+            index += 1
+            delay = 0
+        return index, delay
 
     @staticmethod
-    def next_step(steps, results):
-        completed = []
-        attempts = 0
-        for result in results:
-            if len(completed) == len(steps):
-                raise ValueError("Unexpected tool result after completing the scenario")
-            repeat = steps[len(completed)].get("repeat_until")
-            if repeat and not re.search(repeat["pattern"], result):
-                attempts += 1
-                if attempts >= repeat["max_attempts"]:
-                    raise ValueError(repeat["message"])
-            else:
-                completed.append(result)
-                attempts = 0
-        return completed, attempts
+    def tool_name(scenario, step):
+        name = step["tool"]
+        return scenario["tool_names"].get(name, name)
 
     def next_message(self, body):
         messages = body["messages"]
@@ -166,37 +216,31 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
             if not self.run:
                 raise ValueError("Troubleshooting fixture has not been configured")
             scenario = self.run["scenario"]
+            if body["model"] not in {model["id"] for model in self.responses["models"]["data"]}:
+                raise ValueError("Request did not select the configured fixture model")
             variables, message = self.prompt_variables(scenario, messages, tools)
             if message is not None:
                 return message, "stop", 0
             results = self.results(messages)
             steps = scenario["steps"]
-            completed, attempts = self.next_step(steps, results)
+            index, delay = self.next_step(steps, results, variables)
             turn = len(results)
-            self.run["tool_results"] = max(self.run["tool_results"], turn)
-            if len(completed) == len(steps):
+            self.run["results"] = results
+            if index == len(steps):
                 self.run["completed"] = True
+                self.run["summary"] = scenario["message"]["content"]
                 return scenario["message"], "stop", 0
 
-            step = steps[len(completed)]
-            for condition in step.get("requires", []):
-                match = re.search(condition["pattern"], completed[condition["result"]])
-                if not match:
-                    raise ValueError(condition["message"])
-                if "capture" in condition:
-                    variables[condition["capture"]] = match[0]
-            suffix = step["tool"]
-            matches = sorted(name for name in tools if name == suffix or name.endswith("_" + suffix))
-            if len(matches) != 1:
-                raise ValueError(f"Expected one OpenCode tool for {suffix}; available tools: {', '.join(sorted(tools))}")
-            name = matches[0]
+            step = steps[index]
+            name = self.tool_name(scenario, step)
+            if name not in tools:
+                raise ValueError(f"OpenCode tool {name} is missing at {step['id']}")
             arguments = self.render_arguments(step["arguments"], variables)
-            action = {"step": step["id"], "tool": name, "arguments": arguments}
+            action = {"id": f"call_troubleshooting_{turn}", "step": step["id"], "tool": name, "arguments": arguments}
             if self.run["actions"].setdefault(turn, action) != action:
                 raise ValueError("Repeated request changed the planned tool call")
-            delay = step["repeat_until"].get("delay_seconds", 0) if attempts else 0
-        return {"role": "assistant", "content": None, "tool_calls": [{
-            "id": f"call_troubleshooting_{turn}", "type": "function",
+        return {"role": "assistant", "content": step.get("note"), "tool_calls": [{
+            "id": action["id"], "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments)},
         }]}, "tool_calls", delay
 
@@ -213,6 +257,9 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
     @staticmethod
     def completion_deltas(message):
         yield {"role": "assistant", "content": ""}
+        content = message.get("content") or ""
+        for position in range(0, len(content), 64):
+            yield {"content": content[position:position + 64]}
         for index, call in enumerate(message.get("tool_calls", [])):
             function = call["function"]
             yield {"tool_calls": [{"index": index, "id": call["id"], "type": "function",
@@ -220,9 +267,6 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
             arguments = function["arguments"]
             for position in range(0, len(arguments), 64):
                 yield {"tool_calls": [{"index": index, "function": {"arguments": arguments[position:position + 64]}}]}
-        content = message.get("content") or ""
-        for position in range(0, len(content), 64):
-            yield {"content": content[position:position + 64]}
 
     def completion(self, body, message, finish):
         metadata = self.responses["completion"]

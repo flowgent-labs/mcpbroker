@@ -11,12 +11,12 @@ fn imported_openapi_versions_preserve_native_tool_identity() {
         let ping = imported
             .tools
             .iter()
-            .find(|tool| tool.tool.name == "GetPing")
+            .find(|tool| tool.tool.name == "get_ping")
             .expect("ping tool");
         let customer = imported
             .tools
             .iter()
-            .find(|tool| tool.tool.name == "GetCustomerConfiguration")
+            .find(|tool| tool.tool.name == "get_customer_configuration")
             .expect("customer configuration tool");
         assert_eq!(ping.parameters[0].name, "tag");
         assert_eq!(ping.tool.input_schema["properties"]["tag"]["type"], "array");

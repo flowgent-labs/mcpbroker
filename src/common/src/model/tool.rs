@@ -1,5 +1,56 @@
+use std::path::PathBuf;
+
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeToolGroup {
+    pub backend: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openapi_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expose: Option<NativeToolExpose>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NativeToolExpose {
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
+}
+
+impl NativeToolExpose {
+    pub fn validate(&self) -> Result<()> {
+        for name in self.includes.iter().chain(&self.excludes) {
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name.split('_').all(|part| {
+                        !part.is_empty()
+                            && part
+                                .bytes()
+                                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                    }),
+                "expose tool {name:?} must use its snake_case name (up to 64 characters)"
+            );
+        }
+        for name in &self.includes {
+            ensure!(
+                !self.excludes.contains(name),
+                "expose includes and excludes both contain {name}"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        let matches = |candidate: &String| candidate == name;
+        (self.includes.is_empty() || self.includes.iter().any(matches))
+            && !self.excludes.iter().any(matches)
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -8,8 +59,8 @@ pub struct NativeTool {
     pub tool: Tool,
     #[serde(default = "enabled")]
     pub exposed: bool,
-    #[serde(default = "default_upstream")]
-    pub upstream: String,
+    #[serde(default = "default_backend", alias = "upstream")]
+    pub backend: String,
     pub method: String,
     pub path: String,
     #[serde(default)]
@@ -56,7 +107,7 @@ pub fn object_schema() -> Value {
 pub(super) fn enabled() -> bool {
     true
 }
-fn default_upstream() -> String {
+fn default_backend() -> String {
     "default".into()
 }
 

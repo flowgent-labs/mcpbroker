@@ -19,7 +19,7 @@ class E2ES30BrokerMetricsVerifier(BaseVerifier):
         assert self.metrics(management)["mcp_broker_http_errors_total"] == before["mcp_broker_http_errors_total"]
 
         with ThreadPoolExecutor(max_workers=1) as executor:
-            request = executor.submit(Mcp.rpc, context.broker, "tools/call", {"name": "SlowResponse"}, expected=504)
+            request = executor.submit(Mcp.rpc, context.broker, "tools/call", {"name": "slow_response"}, expected=504)
             seen_in_flight = False
             while not request.done():
                 seen_in_flight |= self.metrics(management)["mcp_broker_http_in_flight"] > 0

@@ -146,68 +146,44 @@ spec:
                 type: array
                 items:
                   type: object
-                  required:
-                  - name
-                  - method
-                  - path
+                  required: [backend]
                   properties:
-                    name:
+                    backend:
                       type: string
-                      pattern: ^[A-Za-z0-9_.-]{1,128}$
-                    description:
+                      minLength: 1
+                    openapi_path:
                       type: string
-                    inputSchema:
+                      minLength: 1
+                    expose:
                       type: object
-                      required:
-                      - type
                       properties:
-                        type:
-                          type: string
-                          enum:
-                          - object
-                      x-kubernetes-preserve-unknown-fields: true
-                    annotations:
-                      type: object
-                      additionalProperties:
-                        x-kubernetes-preserve-unknown-fields: true
-                      nullable: true
-                    exposed:
-                      type: boolean
-                    upstream:
-                      type: string
-                    method:
-                      type: string
-                    path:
-                      type: string
-                      pattern: ^/([^/]|$)
-                    parameters:
-                      type: array
-                      items:
-                        type: object
-                        required:
-                        - name
-                        - in
-                        properties:
-                          name:
+                        includes:
+                          type: array
+                          items:
                             type: string
-                          in:
+                            pattern: ^[a-z0-9]+(_[a-z0-9]+)*$
+                            maxLength: 64
+                        excludes:
+                          type: array
+                          items:
                             type: string
-                            enum:
-                            - path
-                            - query
-                            - header
-                            - cookie
-                            - formData
-                          style:
-                            type: string
-                            nullable: true
-                          explode:
-                            type: boolean
-                            nullable: true
-                    bodyContentTypes:
-                      type: array
-                      items:
-                        type: string
+                            pattern: ^[a-z0-9]+(_[a-z0-9]+)*$
+                            maxLength: 64
+              expose:
+                type: object
+                properties:
+                  includes:
+                    type: array
+                    items:
+                      type: string
+                      pattern: ^[a-z0-9]+(_[a-z0-9]+)*$
+                      maxLength: 64
+                  excludes:
+                    type: array
+                    items:
+                      type: string
+                      pattern: ^[a-z0-9]+(_[a-z0-9]+)*$
+                      maxLength: 64
               virtualTools:
                 type: array
                 items:
@@ -281,8 +257,6 @@ spec:
                                 type: string
                               parse:
                                 type: string
-                              upstream:
-                                type: string
                               method:
                                 type: string
                               path:
@@ -301,7 +275,7 @@ spec:
                                 type: string
                               backend:
                                 type: string
-                                description: Named upstream backend for proxy steps or command backend for command steps.
+                                description: Named backend for HTTP, MCP proxy, or command steps.
                               target:
                                 type: string
                                 description: Deprecated alias for backend.
@@ -373,6 +347,12 @@ spec:
                     endpoint:
                       type: string
                       pattern: '^https?://'
+                    openapi_path:
+                      type: string
+                      minLength: 1
+                    openapi:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     transport:
                       type: string
                       pattern: '^[A-Za-z0-9_-]+$'

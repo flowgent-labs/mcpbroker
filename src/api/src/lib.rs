@@ -1,6 +1,6 @@
 mod deploy;
 mod handler;
-pub mod openapi;
+pub use mcpbroker_common::openapi;
 mod router;
 mod server;
 

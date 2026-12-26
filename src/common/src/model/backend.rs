@@ -11,6 +11,10 @@ pub struct Backend {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub openapi_path: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openapi: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<BackendTls>,

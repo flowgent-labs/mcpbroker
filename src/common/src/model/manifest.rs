@@ -16,7 +16,7 @@ use super::{
     },
     egress::HttpMiddleware,
     pipeline::{validate_hops, validate_pipeline, VirtualTool},
-    tool::NativeTool,
+    tool::{NativeTool, NativeToolExpose, NativeToolGroup},
     upstream::{url, Upstream},
 };
 
@@ -63,15 +63,33 @@ pub struct ManifestSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthConfig>,
     pub performance: Performance,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub upstream: BTreeMap<String, Upstream>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub backends: BTreeMap<String, Backend>,
+    #[serde(rename = "nativeTools", skip_serializing_if = "Option::is_none")]
+    pub native_tool_groups: Option<Vec<NativeToolGroup>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expose: Option<NativeToolExpose>,
+    #[serde(rename = "resolvedNativeTools", skip_serializing_if = "Vec::is_empty")]
     pub native_tools: Vec<NativeTool>,
     pub virtual_tools: Vec<VirtualTool>,
     pub middleware: HttpMiddleware,
 }
 
 impl ManifestSpec {
+    pub fn needs_native_tools(&self) -> bool {
+        self.native_tools.is_empty()
+            && self.native_tool_groups.as_ref().map_or_else(
+                || {
+                    self.backends.get("default").is_some_and(|backend| {
+                        backend.openapi.is_some() || backend.openapi_path.is_some()
+                    })
+                },
+                |groups| !groups.is_empty(),
+            )
+    }
+
     pub fn effective_upstreams(&self) -> Result<BTreeMap<String, Upstream>> {
         let mut result = self.upstream.clone();
         for (name, backend) in &self.backends {
@@ -197,7 +215,45 @@ impl Manifest {
     pub fn read(path: &Path) -> Result<Self> {
         let source =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(&source).with_context(|| format!("validate {}", path.display()))
+        let mut manifest =
+            Self::parse(&source).with_context(|| format!("validate {}", path.display()))?;
+        crate::openapi::resolve_manifest(&mut manifest, &crate::openapi::SchemaRoot::file(path))?;
+        Ok(manifest)
+    }
+
+    pub(crate) fn from_stored(mut data: Value) -> Result<Self> {
+        if let Some(spec) = data.get_mut("spec").and_then(Value::as_object_mut) {
+            if spec
+                .get("nativeTools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| {
+                    !tools.is_empty() && tools.iter().all(|tool| tool.get("name").is_some())
+                })
+                && !spec.contains_key("resolvedNativeTools")
+            {
+                let tools = spec.remove("nativeTools").expect("existing native tools");
+                spec.insert("resolvedNativeTools".into(), tools);
+            }
+        }
+        Self::from_resource(data)
+    }
+
+    pub fn matches_definition(&self, definition: &Self) -> Result<bool> {
+        let mut current = serde_json::to_value(self)?;
+        if definition.spec.needs_native_tools() {
+            if let Some(spec) = current["spec"].as_object_mut() {
+                spec.remove("resolvedNativeTools");
+            }
+        }
+        Ok(current == serde_json::to_value(definition)?)
+    }
+
+    pub fn validate_resolved(&self) -> Result<()> {
+        ensure!(
+            !self.spec.needs_native_tools(),
+            "native tools have not been resolved"
+        );
+        self.validate()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -216,10 +272,36 @@ impl Manifest {
         );
         for (name, backend) in &self.spec.backends {
             validate_backend_name(name)?;
+            ensure!(
+                (backend.openapi.is_none() && backend.openapi_path.is_none())
+                    || backend.kind == BackendKind::Upstream,
+                "OpenAPI schema requires upstream backend {name}"
+            );
+            ensure!(
+                backend.openapi.is_none() || backend.openapi_path.is_none(),
+                "backend {name} must configure only one of openapi or openapi_path"
+            );
             self.validate_backend(backend)
                 .with_context(|| format!("backend {name}"))?;
         }
         let effective = self.spec.effective_upstreams()?;
+        if let Some(expose) = &self.spec.expose {
+            expose.validate()?;
+        }
+        for group in self.spec.native_tool_groups.iter().flatten() {
+            ensure!(
+                self.spec
+                    .backends
+                    .get(&group.backend)
+                    .is_some_and(|backend| backend.kind == BackendKind::Upstream)
+                    && effective.contains_key(&group.backend),
+                "nativeTools backend {:?} must name an HTTP upstream backend",
+                group.backend
+            );
+            if let Some(expose) = &group.expose {
+                expose.validate()?;
+            }
+        }
         for upstream in effective.values() {
             url(&upstream.endpoint)?;
             if upstream.auth.oidc.enabled {
@@ -271,9 +353,10 @@ impl Manifest {
         }
         for native in &self.spec.native_tools {
             ensure!(
-                effective.contains_key(&native.upstream),
-                "tool {} has an unknown upstream",
-                native.tool.name
+                effective.contains_key(&native.backend),
+                "tool {} has an unknown HTTP backend {:?}",
+                native.tool.name,
+                native.backend
             );
             reqwest::Method::from_bytes(native.method.as_bytes())?;
             ensure!(

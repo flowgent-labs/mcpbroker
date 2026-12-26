@@ -38,18 +38,18 @@ class E2ES29NativeFileTransferVerifier(BaseVerifier):
         assert UUID(self.session).version == 7
         _, listed = self.rpc("tools/list")
         assert {tool["name"] for tool in listed["result"]["tools"]} == {
-            "Download", "CheckPrivateSession", "SlowResponse", "Upload",
+            "download", "check_private_session", "slow_response", "upload",
         }
 
         upload_path = self.base + "/_/tfs/upload/"
         _, uploaded = self.request(upload_path + "visit-export.bin", self.payload, expected=201)
         staged = json.loads(uploaded)
-        result = self.call("Upload", {"file": "@" + staged["path"]})
+        result = self.call("upload", {"file": "@" + staged["path"]})
         assert result == {"session": self.session, "size": len(self.payload)}, result
         self.request(staged["download_url"], expected=404)
-        assert self.call("CheckPrivateSession") == {"forwarded": False}
+        assert self.call("check_private_session") == {"forwarded": False}
 
-        artifact = self.call("Download")
+        artifact = self.call("download")
         assert artifact["kind"] == "dl.tfs.mcpfather.com/v1" and artifact["size"] == len(self.payload), artifact
         for _ in range(2):
             _, body = self.request(artifact["url"])

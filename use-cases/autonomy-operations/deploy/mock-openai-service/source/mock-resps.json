@@ -21,133 +21,297 @@
   },
   "scenarios": {
     "flink-troubleshooting": {
-      "prompt_pattern": "(?i)\\bPlease\\s+help\\s+me\\s+troubleshoot\\s+the\\s+failed\\s+Flink\\s+job\\s*:\\s*(?P<namespace>[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)/(?P<deployment>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/(?P<pod_name>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?=$|[\\s.!?,<])",
+      "prompt_pattern": "(?im)(?:\\bPlease\\s+help\\s+me\\s+troubleshoot\\s+the\\s+failed\\s+Flink\\s+job\\s*:\\s*|^\\s*)`?(?P<namespace>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/(?P<workload>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?:/(?P<pod_name>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?))?(?=$|[\\s.!?,<`])",
       "warmup": {
         "prompt_pattern": "(?i)\\bPrepare the troubleshooting tool catalog(?=$|[\\s.!?<])",
         "message": {
           "role": "assistant",
           "content": "Troubleshooting catalog initialized."
+        },
+        "pending_message": {
+          "role": "assistant",
+          "content": "Waiting for the Flink troubleshooting tool catalog."
         }
       },
       "steps": [
         {
+          "id": "inspect-project",
+          "tool": "glob",
+          "arguments": {
+            "path": ".",
+            "pattern": "{pom.xml,repair-request.md,src/**/*}",
+            "limit": 100
+          },
+          "note": "I’ll list the Maven project recursively so I know the entry point, supporting packages, and where to place the repair.",
+          "expect_paths": "project_inventory",
+          "expect": [
+            {
+              "pattern": "(?m)^(?:${project_root}/|\\./)?(src/main/java/io/mcpbroker/e2e/autonomy_operations)/VisitGrowthFlinkJobV1\\.java\\s*$",
+              "capture": "job_source_dir",
+              "group": 1,
+              "message": "The source listing did not include V1 with its package path"
+            },
+            {
+              "pattern": "VisitGrowthFlinkJobV2\\.java",
+              "absent": true,
+              "message": "The checkout already contains V2 before the repair request"
+            },
+            {
+              "pattern": "(?i)results are truncated",
+              "absent": true,
+              "message": "OpenCode returned a truncated project listing"
+            }
+          ]
+        },
+        {
+          "id": "read-source",
+          "tool": "read",
+          "arguments": {
+            "path": "${job_source_dir}/VisitGrowthFlinkJobV1.java"
+          },
+          "note": "The startup failure points to the visit-count input. I need the parser and its call site.",
+          "expect": [
+            {
+              "pattern": "Long\\.parseLong\\(value\\)",
+              "message": "OpenCode did not send the V1 visit parser"
+            },
+            {
+              "pattern": "ClickhouseSource\\.growthRate",
+              "message": "OpenCode did not send the growth calculation call site"
+            }
+          ]
+        },
+        {
+          "id": "download-logs",
           "tool": "gcp_log_download",
           "arguments": {
             "pod_name": "${pod_name}",
             "limit": 10
           },
-          "id": "download-logs"
+          "note": "I’ll pull the Cloud Logging entries for the failing job's Pod to confirm the input error.",
+          "expect": [
+            {
+              "pattern": "https?://[^\\s\"\\\\]+\\?artifact=[^\\s\"\\\\]+",
+              "message": "Cloud Logging did not return a signed download",
+              "capture": "failure_log_url"
+            }
+          ]
         },
         {
-          "requires": [
-            {
-              "result": 0,
-              "pattern": "https?://[^\\s\"\\\\]+\\?artifact=[^\\s\"\\\\]+",
-              "capture": "download_url",
-              "message": "Cloud Logging tool did not return a signed download"
-            }
-          ],
+          "id": "read-logs",
           "tool": "webfetch",
           "arguments": {
-            "url": "${download_url}",
+            "url": "${failure_log_url}",
             "format": "text"
           },
-          "id": "read-logs"
-        },
-        {
-          "id": "diagnose-flink",
-          "requires": [
+          "note": "The tool returned a signed artifact. I’ll open it to inspect the stack trace.",
+          "expect": [
             {
-              "result": 1,
               "pattern": "VISIT_DELTA_TYPE_MISMATCH",
               "message": "Downloaded logs do not contain the Flink failure"
             }
-          ],
+          ]
+        },
+        {
+          "id": "diagnose-flink",
           "tool": "k8s_flink_deployment_list",
           "arguments": {
             "namespace": "${namespace}"
-          }
-        },
-        {
-          "requires": [
+          },
+          "note": "V1 passes a value with thousands separators directly to Long.parseLong. I’ll confirm the live deployment before editing it.",
+          "expect": [
             {
-              "result": 2,
-              "pattern": "\"name\"\\s*:\\s*\"[^\"]+\"",
-              "message": "Deployment not found through kubectl"
+              "pattern": "\"name\"\\s*:\\s*\"${deployment}\"",
+              "message": "The deployment was not found through kubectl"
             },
             {
-              "result": 2,
               "pattern": "\"job_state\"\\s*:",
               "message": "Missing live Flink deployment status"
             }
-          ],
+          ]
+        },
+        {
+          "id": "request-repair",
+          "tool": "read",
+          "arguments": {
+            "path": "repair-request.md"
+          },
+          "note": "The source and failure agree. I’ll read the developer’s repair request before generating V2.",
+          "expect": [
+            {
+              "pattern": "Repair request: visit growth V2",
+              "message": "The developer repair request was not sent to the model"
+            },
+            {
+              "pattern": "VisitGrowthFlinkJobV2\\.java",
+              "message": "The repair request did not identify the required source file"
+            },
+            {
+              "pattern": "Keep V1 unchanged",
+              "message": "The repair request did not preserve the failing baseline"
+            }
+          ]
+        },
+        {
+          "id": "write-repair",
+          "tool": "write",
+          "arguments": {
+            "path": "${job_source_dir}/VisitGrowthFlinkJobV2.java",
+            "content": "package io.mcpbroker.e2e.autonomy_operations;\n\nimport io.mcpbroker.e2e.autonomy_operations.sink.ClickhouseSink;\nimport io.mcpbroker.e2e.autonomy_operations.source.ClickhouseSource;\nimport org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;\nimport java.util.regex.Pattern;\n\npublic final class VisitGrowthFlinkJobV2 {\n\n    public static void main(String[] args) throws Exception {\n        if (args.length != 1) {\n            throw new IllegalArgumentException(\"Usage: VisitGrowthFlinkJobV2 <clickhouse-url>\");\n        }\n        var env = StreamExecutionEnvironment.getExecutionEnvironment();\n        ClickhouseSource.read(env, args[0])\n            .map(snapshot -> ClickhouseSource.growthRate(snapshot, VisitGrowthFlinkJobV2::decodeVisits))\n            .name(\"Calculation visit growth (Fixed)\")\n            .sinkTo(new ClickhouseSink(args[0]))\n            .name(\"Sink growth rate to ClickHouse\");\n        System.out.println(\"VISIT_GROWTH_V2_STARTED\");\n        env.execute(\"Website visit growth V2\");\n    }\n\n    private static long decodeVisits(String value) {\n        if (!VISIT_COUNT.matcher(value).matches()) {\n            throw new IllegalArgumentException(\"Invalid visits count: \" + value);\n        }\n        return Long.parseLong(value.replace(\",\", \"\"));\n    }\n\n    private static final Pattern VISIT_COUNT = Pattern.compile(\"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+\");\n}\n"
+          },
+          "note": "I’ll add a V2 entry point that validates grouped digits, then strips commas before parsing. It will keep the existing ClickHouse source and sink.",
+          "capture_source_sha256": "repair_source_sha256",
+          "expect": [
+            {
+              "pattern": "(?i)wrote|written|created|saved",
+              "message": "OpenCode did not confirm writing the repair source"
+            }
+          ]
+        },
+        {
+          "id": "build-v2",
+          "tool": "shell",
+          "arguments": {
+            "command": "./.fixture/repair mvn -Djob.version=v2 clean package",
+            "timeout": 100000
+          },
+          "note": "The V2 source is on disk. I’ll run Maven clean package with job.version=v2 so the JAR and its entry point both select V2.",
+          "expect": [
+            {
+              "pattern": "BUILD SUCCESS: website-growth-v2\\.jar",
+              "message": "The repair JAR build did not succeed"
+            },
+            {
+              "pattern": "Building jar: [^\\n]+/target/website-growth-v2\\.jar\\b",
+              "message": "Maven did not report packaging the V2 JAR"
+            },
+            {
+              "pattern": "SOURCE SHA256: ${repair_source_sha256}\\b",
+              "message": "The build did not use the exact Java source returned by the model"
+            }
+          ]
+        },
+        {
+          "id": "upload-v2",
+          "tool": "shell",
+          "arguments": {
+            "command": "./.fixture/repair upload",
+            "timeout": 100000
+          },
+          "note": "I’ll upload the newly built JAR to the fixture bucket with gcloud storage cp.",
+          "expect": [
+            {
+              "pattern": "\"name\"\\s*:\\s*\"jobs/website-growth-v2\\.jar\"",
+              "message": "Cloud Storage did not confirm the V2 object"
+            },
+            {
+              "pattern": "\"size\"\\s*:\\s*\"[1-9][0-9]*\"",
+              "message": "Cloud Storage returned an empty V2 object"
+            }
+          ]
+        },
+        {
+          "id": "apply-v2",
           "tool": "k8s_flink_deployment_apply",
           "arguments": {
             "manifest_stdin_base64": "${repair}"
           },
-          "id": "apply-v2"
-        },
-        {
-          "id": "wait-for-recovery",
-          "requires": [
+          "note": "The versioned object is available. I’ll apply the approved V2 manifest using the scoped Flink tool.",
+          "expect": [
             {
-              "result": 3,
               "pattern": "\"exit_code\"\\s*:\\s*0",
               "message": "Flink apply did not succeed"
             },
             {
-              "result": 3,
-              "pattern": "(configured|unchanged)",
+              "pattern": "configured|unchanged",
               "message": "Flink apply did not report convergence"
             }
-          ],
+          ]
+        },
+        {
+          "id": "wait-for-recovery",
           "tool": "k8s_flink_deployment_list",
           "arguments": {
             "namespace": "${namespace}"
           },
+          "note": "I’ll check the new application status after Kubernetes applies the manifest.",
           "repeat_until": {
-            "pattern": "\"job_state\"\\s*:\\s*\"(?:RUNNING|FINISHED)\"",
+            "pattern": "\"job_state\"\\s*:\\s*\"FINISHED\"",
             "max_attempts": 65,
             "delay_seconds": 3,
-            "message": "The repaired Flink job did not start"
+            "message": "The repaired Flink job did not finish successfully"
           }
         },
         {
+          "id": "download-recovery-logs",
+          "tool": "gcp_log_download",
+          "arguments": {
+            "namespace": "${namespace}",
+            "keyword": "VISIT_GROWTH_V2_STARTED",
+            "severity": "INFO",
+            "limit": 10
+          },
+          "note": "I’ll look up the V2 JobManager startup log in Cloud Logging.",
+          "expect": [
+            {
+              "pattern": "https?://[^\\s\"\\\\]+\\?artifact=[^\\s\"\\\\]+",
+              "message": "Cloud Logging did not return a recovery log download",
+              "capture": "recovery_log_url"
+            }
+          ]
+        },
+        {
+          "id": "read-recovery-logs",
+          "tool": "webfetch",
+          "arguments": {
+            "url": "${recovery_log_url}",
+            "format": "text"
+          },
+          "note": "I’ll inspect the returned log and retry the Cloud Logging lookup if the collector has not delivered it yet.",
+          "repeat_until": {
+            "pattern": "VISIT_GROWTH_V2_STARTED",
+            "from": "download-recovery-logs",
+            "max_attempts": 12,
+            "delay_seconds": 2,
+            "message": "Cloud Logging never returned the actual V2 startup log"
+          }
+        },
+        {
+          "id": "verify-source",
           "tool": "run_query",
           "arguments": {
             "query": "SELECT period, count() AS records, sum(toUInt64(replaceAll(visits, ',', ''))) AS visits FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period"
           },
-          "id": "verify-source"
-        },
-        {
-          "requires": [
+          "note": "The recovered JobManager logged the V2 entry point. I’ll check the source totals in ClickHouse.",
+          "expect": [
             {
-              "result": 5,
               "pattern": "(?<!\\d)9600(?!\\d)",
               "message": "Missing expected baseline visits"
             },
             {
-              "result": 5,
               "pattern": "(?<!\\d)12000(?!\\d)",
               "message": "Missing expected comparison visits"
             }
-          ],
+          ]
+        },
+        {
+          "id": "verify-growth",
           "tool": "run_query",
           "arguments": {
             "query": "SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth"
           },
+          "note": "The source totals imply 25% growth. I’ll verify the repaired job wrote that value.",
           "repeat_until": {
             "pattern": "(?<![\\d.])0\\.25(?![\\d.])",
             "max_attempts": 90,
             "delay_seconds": 3,
             "message": "Flink did not produce a growth rate of 0.25"
-          },
-          "id": "verify-growth"
+          }
         }
       ],
       "message": {
         "role": "assistant",
-        "content": "Normalized the visit counts, validated the recovered Flink job, and confirmed 25% growth across both 12-row periods."
+        "content": "The V1 parser rejected visit counts with thousands separators. I generated and compiled V2, uploaded the new JAR, and applied the Flink deployment. Cloud Logging confirmed the V2 JobManager started, and ClickHouse confirmed 25% growth across both 12-row periods."
       },
       "auxiliary": [
         {
@@ -161,10 +325,16 @@
           "instruction_pattern": "(?is)\\b(?:summari[sz]e|compact)\\b.{0,100}\\b(?:conversation|session|context)\\b",
           "message": {
             "role": "assistant",
-            "content": "Diagnose the failing visit growth job, apply the reviewed V2 manifest, and verify the recovered output."
+            "content": "Inspect the failed Flink job and its source, build and upload the V2 repair, and verify its logs and ClickHouse output."
           }
         }
-      ]
+      ],
+      "tool_names": {
+        "gcp_log_download": "cloud_gcp_log_download",
+        "k8s_flink_deployment_list": "flink_k8s_flink_deployment_list",
+        "k8s_flink_deployment_apply": "flink_k8s_flink_deployment_apply",
+        "run_query": "warehouse_run_query"
+      }
     }
   }
 }

@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Aggregate policy findings and remediation guidance for an IQ scan.
 spec:
   backends:
-    default:
+    sonatype-iq:
       kind: upstream
       endpoint: https://iq.example.com
       transport: local
@@ -72,7 +72,7 @@ spec:
         - id: policy
           kind: http
           spec:
-            upstream: default
+            backend: sonatype-iq
             method: GET
             path: $policyPath
             pool: large
@@ -96,7 +96,7 @@ spec:
         - id: reportHistory
           kind: http
           spec:
-            upstream: default
+            backend: sonatype-iq
             method: GET
             path: $history
             pool: large
@@ -202,7 +202,7 @@ spec:
               - id: applicableWaiver
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonatype-iq
                   method: GET
                   path: $applicableWaiverPath
                   pool: large
@@ -273,7 +273,7 @@ spec:
               - id: securityPage
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonatype-iq
                   method: GET
                   path: $securityPagePath
                   pool: large
@@ -379,7 +379,7 @@ spec:
               - id: remediation
                 kind: http
                 spec:
-                  upstream: default
+                  backend: sonatype-iq
                   method: POST
                   path: $remediationPath
                   pool: large

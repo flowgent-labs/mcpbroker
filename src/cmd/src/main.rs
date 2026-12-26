@@ -26,7 +26,7 @@ enum Command {
     /// Run the management API and web console.
     Api,
     /// Serve one virtual MCP server.
-    #[command(group(ArgGroup::new("source").required(true).args(["manifest", "name"])))]
+    #[command(group(ArgGroup::new("source").args(["manifest", "name"])))]
     Broker {
         /// Run this VirtualMCPServer manifest using its metadata.name.
         #[arg(long)]
@@ -93,11 +93,10 @@ fn main() -> Result<()> {
                     mcpbroker_controller::run(&config.broker.controller, &config.secrets).await
                 }
                 Command::Broker { manifest, name } => {
-                    let source = match manifest {
-                        Some(path) => BrokerSource::Manifest(path),
-                        None => BrokerSource::Catalog(
-                            name.context("broker requires --manifest or --name")?,
-                        ),
+                    let source = match (manifest, name) {
+                        (Some(path), _) => BrokerSource::Manifest(path),
+                        (_, Some(name)) => BrokerSource::Catalog(name),
+                        (None, None) => BrokerSource::Configured,
                     };
                     mcpbroker_runtime::run(config, source).await
                 }

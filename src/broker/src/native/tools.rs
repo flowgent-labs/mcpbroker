@@ -75,7 +75,7 @@ impl NativeTools {
         request.session_id = session_id.cloned();
         request.binary_response_limit = self.tfs.as_ref().map(|tfs| tfs.limit());
         self.read_uploads(&mut request).await?;
-        let reply = http.call(&tool.upstream, &request, identity).await?;
+        let reply = http.call(&tool.backend, &request, identity).await?;
         ensure!(
             (200..300).contains(&reply.status),
             "upstream error: status {}, body: {}",

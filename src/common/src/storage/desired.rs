@@ -21,7 +21,7 @@ impl DesiredResource {
     pub fn manifest(&self) -> Result<Option<Manifest>> {
         self.document
             .as_deref()
-            .map(|document| Manifest::from_resource(serde_json::from_str(document)?))
+            .map(|document| Manifest::from_stored(serde_json::from_str(document)?))
             .transpose()
     }
 }
@@ -55,6 +55,7 @@ impl VirtualServerStore {
         generation: i64,
         previous_owner: Option<&str>,
     ) -> Result<bool> {
+        manifest.validate_resolved()?;
         let result = sqlx::query(
             "INSERT INTO virtual_mcp_servers (
                  id, name, desired_owner, desired_generation, desired_manifest, tags, updated_at, created_at
