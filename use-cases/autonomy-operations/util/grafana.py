@@ -50,7 +50,7 @@ class GrafanaOverview:
         self.capture_errors = []
 
     def verify(self, sample_end, screenshot):
-        with BrowserSession.page(width=1600, height=1800) as page:
+        with BrowserSession.page(width=1600, height=1800, failure_screenshot=screenshot.with_name("failure.png")) as page:
             page.on("response", self.capture)
             page.goto(f"{self.url}/d/{self.dashboard['uid']}?from={sample_end - 60000}&to={sample_end}")
             for panel in self.dashboard["panels"]:

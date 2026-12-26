@@ -418,7 +418,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 if "VISIT_DELTA_TYPE_MISMATCH" in logs:
                     return name, "\n".join(line for line in logs.splitlines() if "VISIT_DELTA_TYPE_MISMATCH" in line)
             time.sleep(2)
-        evidence = self.context.root / "reports/s01-flink-startup.log"
+        evidence = self.context.evidence / "flink-startup.log"
         evidence.write_text("\n".join(f"{pod}\n{json.dumps(conditions, indent=2)}\n{last_logs.get(pod, '')}"
                                       for pod, conditions in last_conditions.items()))
         raise TimeoutError(f"The Flink application did not emit the expected failure. See {evidence}")
@@ -635,12 +635,12 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                         terminated = container.get("state", {}).get("terminated")
                         if terminated and terminated["exitCode"] != 0:
                             raise RuntimeError(f"OpenCode Job container {container['name']} exited with "
-                                               f"status {terminated['exitCode']}. See reports/s01-opencode.jsonl")
+                                               f"status {terminated['exitCode']}. See opencode.jsonl in the scenario evidence.")
                 self._publish_recovery_log()
                 time.sleep(2)
             raise TimeoutError("OpenCode Job did not complete")
         finally:
-            path = self.context.root / "reports" / "s01-opencode.jsonl"
+            path = self.context.evidence / "opencode.jsonl"
             try:
                 logs = self._mock_cmd("logs", f"job/{job_name}", "-c", "opencode", "--tail=500", timeout=25)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -651,7 +651,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                 requests = {**trace["requests"], "last_error": trace["last_error"]}
             except (OSError, AssertionError, KeyError) as error:
                 requests = {"unavailable": str(error)}
-            path.with_name("s01-model-requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+            path.with_name("model-requests.json").write_text(json.dumps(requests, indent=2) + "\n")
 
     @staticmethod
     def _endpoint_address(service_name, namespace, expected_port):
@@ -696,7 +696,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         assert "25% growth" in trace["summary"] and "uploaded" in trace["summary"], trace
         report = {"model_requests": requests, "tool_calls": dict(Counter(tools)), "steps": dict(counts),
                   "confirmed_tool_ids": trace["confirmed"], "summary": trace["summary"]}
-        (context.root / "reports/s01-tool-calls.json").write_text(json.dumps(report, indent=2) + "\n")
+        (context.evidence / "tool-calls.json").write_text(json.dumps(report, indent=2) + "\n")
         return actions
 
     def _verify_log_download(self, actions):

@@ -136,7 +136,7 @@ WHERE virtual_mcp_servers.desired_owner = 'migration'
   AND virtual_mcp_servers.desired_generation < excluded.desired_generation;
 ```
 
-Generate a distinct UUIDv7 per new resource. Use a higher generation for a new desired manifest. To request cleanup, set `desired_manifest = NULL` and increment `desired_generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
+Generate a distinct UUIDv7 per new resource. The SQLite and PostgreSQL schemas both store canonical lowercase UUIDv7 text and reject other versions, invalid variants, and malformed IDs. The broker generates UUIDv7 IDs for new resources and migration ledger entries. Use a higher generation for a new desired manifest. To request cleanup, set `desired_manifest = NULL` and increment `desired_generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
 
 ### Startup manifest directory
 

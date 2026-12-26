@@ -111,7 +111,7 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
         ratios = {name: good / (good + bad) for name, (good, bad) in self.traffic.items()}
         overview = GrafanaOverview(self.grafana, json.loads(self.dashboard_path.read_text()), ratios)
         self.step("Validate every overview curve in Grafana with Python Playwright", overview.verify,
-                  sample_end, context.root / "reports/s32-grafana-overview.png")
+                  sample_end, context.evidence / "grafana-overview.png")
 
     def generate_traffic(self):
         with ThreadPoolExecutor(max_workers=len(self.endpoints)) as executor:

@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from uuid import uuid4
 class Context:
     root: Path
     server: str | None
+    evidence: Path
     api: str = os.getenv("BROKER_API", "http://mcpbroker-api:8081/api")
     relay: str = os.getenv("RELAY_BRIDGE", "http://mcpbroker-relay-bridge:8080/")
     idp: str = os.getenv("OIDC_ISSUER", "http://keycloak:8080/realms/mcpbroker-e2e")
@@ -180,15 +181,22 @@ class Mcp:
 class BrowserSession:
     @staticmethod
     @contextmanager
-    def page(width=1440, height=1000):
-        from playwright.sync_api import sync_playwright
+    def page(width=1440, height=1000, failure_screenshot=None):
+        from playwright.sync_api import Error, sync_playwright
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=os.getenv("MCP_BROKER_PLAYWRIGHT_CHANNEL"))
             try:
                 context = browser.new_context(locale="en-US", viewport={"width": width, "height": height})
                 try:
-                    yield context.new_page()
+                    page = context.new_page()
+                    try:
+                        yield page
+                    except Exception:
+                        if failure_screenshot is not None:
+                            with suppress(Error, OSError):
+                                page.screenshot(path=failure_screenshot, full_page=True, timeout=5000)
+                        raise
                 finally:
                     context.close()
             finally:

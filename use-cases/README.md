@@ -12,7 +12,7 @@ python3 use-cases/autonomy-operations/runner.py
 python3 use-cases/autonomy-operations/runner.py --scenario console-artifacts
 ```
 
-The `runtime` build compiles the Rust binary and the locked Web bundle. The `fixtures` target adds Python and OpenSSL for the mocks, verifier, and fixture commands. Configure mirrors with `MCP_BROKER_RUST_IMAGE`, `MCP_BROKER_NODE_IMAGE`, and `MCP_BROKER_RUNTIME_IMAGE`. Set `MCP_BROKER_IMAGE` and `MCP_BROKER_FIXTURE_IMAGE` and pass `--no-build` to reuse both tagged artifacts. The Docker verifier writes `reports/latest.json` in its case.
+The `runtime` build compiles the Rust binary and the locked Web bundle. The `fixtures` target adds Python and OpenSSL for the mocks, verifier, and fixture commands. Configure mirrors with `MCP_BROKER_RUST_IMAGE`, `MCP_BROKER_NODE_IMAGE`, and `MCP_BROKER_RUNTIME_IMAGE`. Set `MCP_BROKER_IMAGE` and `MCP_BROKER_FIXTURE_IMAGE` and pass `--no-build` to reuse both tagged artifacts. Open `reports/summary.md` in the case directory for the latest run. Each dated run contains scenario reports and artifacts in `evidence/sNN/`.
 
 ### Kubernetes GitOps lifecycle
 
@@ -24,4 +24,4 @@ Install [the shared CRD](../deploy/helm/mcpbroker/crds/virtualmcpservers.mcpbrok
 python3 use-cases/autonomy-operations/runner.py --deployer kubernetes
 ```
 
-The runner removes the namespace it creates and records results in `reports/kubernetes.json`. API and controller output is captured under `reports/gitops/` in the case directory.
+The runner removes its Kubernetes workloads after each scenario. The GitOps verifier captures API and controller output in `evidence/s23/` within its dated run directory.
