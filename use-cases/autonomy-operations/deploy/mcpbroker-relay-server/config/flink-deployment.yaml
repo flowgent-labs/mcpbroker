@@ -1,8 +1,8 @@
 apiVersion: flink.apache.org/v1beta1
 kind: FlinkDeployment
 metadata:
-  name: xxx-etl-flink-abcd1234-xxx
-  namespace: flink
+  name: e2e-mcpbroker-xxx-etl-flink-abcd1234-xxx
+  namespace: e2e-mcpbroker-mock
 spec:
   image: mcpbroker-mock-etl-flink:local
   imagePullPolicy: Never

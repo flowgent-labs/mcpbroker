@@ -99,7 +99,7 @@ impl ManifestSpec {
             }
             if self
                 .transport_relay(backend)?
-                .is_some_and(|(_, relay)| relay.relay_protocol.is_none())
+                .is_some_and(|(_, relay)| !relay.uses_connect())
             {
                 result.remove(name);
             } else {
@@ -223,6 +223,13 @@ impl Manifest {
 
     pub(crate) fn from_stored(mut data: Value) -> Result<Self> {
         if let Some(spec) = data.get_mut("spec").and_then(Value::as_object_mut) {
+            if let Some(backends) = spec.get_mut("backends").and_then(Value::as_object_mut) {
+                for backend in backends.values_mut() {
+                    if backend.get("relay_protocol").and_then(Value::as_str) == Some("connect") {
+                        backend["relay_protocol"] = Value::String("CONNECT".into());
+                    }
+                }
+            }
             if spec
                 .get("nativeTools")
                 .and_then(Value::as_array)
@@ -417,14 +424,10 @@ impl Manifest {
     }
     fn validate_backend(&self, backend: &Backend) -> Result<()> {
         let relay = self.spec.transport_relay(backend)?;
-        let connect =
-            relay.is_some_and(|(_, peer)| peer.relay_protocol.as_deref() == Some("connect"));
+        let connect = relay.is_some_and(|(_, peer)| peer.uses_connect());
         ensure!(
-            backend
-                .relay_protocol
-                .as_deref()
-                .is_none_or(|protocol| backend.kind == BackendKind::Relay && protocol == "connect"),
-            "relay_protocol must be connect on a relay backend"
+            backend.relay_protocol.is_none() || backend.kind == BackendKind::Relay,
+            "relay_protocol is reserved for relay backends"
         );
         if let Some(timeout) = &backend.timeout {
             ensure!(

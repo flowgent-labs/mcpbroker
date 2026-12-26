@@ -40,11 +40,22 @@ python3 use-cases/autonomy-operations/runner.py --rounds 3 --skip-image-build --
 
 Use `docker compose -f deploy/docker-compose.yaml up -d` in this directory to start the stack separately. The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
 
+The local run defaults to Colima. Set `MCPBROKER_E2E_DOCKER_CONTEXT` and `MCPBROKER_E2E_KUBE_CONTEXT` for a CI runner that shares the Docker image store with its Kubernetes node. `MCPBROKER_E2E_KEYCLOAK_IMAGE` can select a native image for the test host's architecture.
+
 The API and Broker fixture configurations are relative symlinks to the shared [mcpbroker.yaml](../../etc/mcpbroker.yaml). Their Compose definitions supply role-specific listeners, authentication, storage limits, and artifact settings through environment overrides.
 
-The runner uses the `deploy`, `init`, and `execute` lifecycle for each verifier and records step results per round. Select IDs with `-s 01,02`, repeat with `--rounds`, and remove test-owned resources with `--cleanup-after-run` or `cleanup`. Use `--skip-image-build` to reuse fixture images and `--timeout` to bound commands.
+The runner uses the `deploy`, `init`, and `execute` lifecycle for each verifier and records step results per round. Select IDs with `-s 01,02`, repeat with `--rounds`, and use `--skip-image-build` to reuse fixture images. Run `python3 use-cases/autonomy-operations/runner.py --cleanup` to remove test-owned Kubernetes namespaces, their Helm releases and Envoy workloads, and the case's Docker Compose projects. Add `--deployer kubernetes` or `--deployer docker` to clean a single mode. `--cleanup-after-run` removes the Compose project when a run finishes.
 
-Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Native tool groups reference OpenAPI files under its `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
+Kubernetes runs use fixed, test-owned namespaces so the workloads are easy to find in k9s. Run one Kubernetes verification at a time per cluster context.
+
+| Namespace | Workloads |
+| --- | --- |
+| `e2e-mcpbroker-system` | MCPBroker API, controller, dynamically deployed brokers, Gateway routes, Prometheus and Grafana. |
+| `e2e-mcpbroker-relay` | Relay Bridge and the Relay Server used by observability verification. S01 runs its Relay Server on the host to exercise the VM-to-host file queue. |
+| `e2e-mcpbroker-mock` | Cloud Logging, Cloud Storage and OpenAI fixtures, real ClickHouse and ClickHouse MCP, Flink Operator and the OpenCode repair Job. |
+| `e2e-mcpbroker-gateway` | Dedicated Envoy Gateway installation when the test suite supplies the GatewayClass. An existing externally managed class can also be selected. |
+
+Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Their Relay backends explicitly select `relay_protocol: FILE`, the file-queue default. Scenario 02 selects `CONNECT` in its own manifest. Native tool groups reference OpenAPI files under the catalog's `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
 
 Scenario 01 deploys V1 first and confirms the parsing failure. It checks that invalid Base64 repair requests leave V1 unchanged. OpenCode then examines the source and logs, writes the V2 source, requests a build and an upload, and applies the reviewed V2 manifest through real `kubectl`. It verifies recovery before deleting the fixture resource. [FlinkDeployment fixture](deploy/mcpbroker-relay-server/config/flink-deployment.yaml)
 
@@ -54,8 +65,8 @@ The Kubernetes workload listing, lifecycle, and stdin checks previously register
 
 | ID | Scenario | Verification |
 | --- | --- | --- |
-| 01 | Flink troubleshooting and recovery | OpenCode examines the Maven project and retrieves the failure log through encrypted Relay. It writes the repair, requests compilation and a GCS upload, and applies the V2 `FlinkDeployment` over MCP. The verifier checks the uploaded JAR, V2 JobManager log, both 12-row visit windows, and the recovered growth rate of `0.25`. |
-| 02 | CONNECT command | The Broker sends `tools/call` over TLS through an allowlisted CONNECT tunnel directly to Relay Server. A loopback TLS terminator forwards to Relay Server's MCP listener. The verifier checks the exact output of an approved `echo` call. |
+| 01 | Flink troubleshooting and recovery | OpenCode examines the Maven project and retrieves the failure log through the Relay file queue. It writes the repair, requests compilation and a GCS upload, and applies the V2 `FlinkDeployment` over MCP. The verifier checks the uploaded JAR, V2 JobManager log, both 12-row visit windows, and the recovered growth rate of `0.25`. |
+| 02 | CONNECT command | The Broker sends a namespaced `tools/call` over TLS through an allowlisted CONNECT tunnel. The verifier checks the exact request and command output and confirms that untrusted TLS and non-allowlisted origins cannot reach the destination. Included in the default Kubernetes run. |
 | 32 | Grafana live metrics | The controller provisions two virtual servers. Prometheus scrapes both servers and the four daemon workloads. Playwright verifies all overview curves against the data issued by Grafana, including tool success and latency quantiles. |
 | 33 | Console browser preview | Python Playwright opens the live console, imports the customer OpenAPI document, checks the generated tools and deployment mode, and saves a screenshot. |
 
@@ -67,7 +78,7 @@ MCP_BROKER_E2E_GATEWAY_CLASS=<existing-envoy-class> \
 python3 use-cases/autonomy-operations/runner.py --deployer kubernetes -s 01,02,23,31,32,33 --rounds 3
 ```
 
-Scenario 01 uses a disposable namespace and requires the Broker image, an existing Envoy GatewayClass, and the official images pinned in the verifier. Fetch missing images through `~/mirror-pull.sh`. The installed OpenCode image is `ghcr.io/anomalyco/opencode:2.0.0`. The OpenAI-compatible provider scripts the troubleshooting turns, including streaming tool calls, against the prompt and observed tool results. Cloud Logging and GCS mocks implement the REST operations used by the scenario. [Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) · [Cloud Storage Objects get](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get) · [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create)
+Scenario 01 requires the Broker image, an Envoy GatewayClass and the official images pinned in the verifier. The default class is `e2e-mcpbroker`. CI installs the official Envoy chart with the [E2E Helm post-renderer](deploy/envoy-gateway/helm/post_renderer.py). Fetch missing images through `~/mirror-pull.sh`. The installed OpenCode image is `ghcr.io/anomalyco/opencode:2.0.0`. The OpenAI-compatible provider scripts the troubleshooting turns, including streaming tool calls, against the prompt and observed tool results. Cloud Logging and GCS mocks implement the REST operations used by the scenario. [Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) · [Cloud Storage Objects get](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get) · [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create)
 
 The OpenAI fixture matches `namespace/deployment`, `namespace/pod`, or `namespace/deployment/pod` against the verifier's runtime values. The [`mock-resps.json`](deploy/mock-openai-service/source/mock-resps.json) conversation checks advertised tool names, the order and arguments of assistant calls, and the paired tool results. Valid retries reuse the same call ID. The session disables automatic compaction and source formatting so each request carries the complete tool history and the write tool preserves the supplied source. The model returns the final summary after the build, upload, apply, recovery-log, and query evidence is confirmed. The transcript and confirmed call IDs are written under `reports/`. The Flink Relay uses a short-lived namespace-scoped service account and shares a disposable workspace with the broker workloads.
 
@@ -79,7 +90,7 @@ The OpenCode Job starts in `/work/use-cases/autonomy-operations/deploy/mock-etl-
 
 ### Grafana verification
 
-Run `python -m pip install -r requirements.txt` and `python -m playwright install chromium`. Run `python runner.py --deployer kubernetes -s 32` from this directory. Set `MCP_BROKER_PLAYWRIGHT_CHANNEL=chrome` to use installed Google Chrome. The verifier installs the [Prometheus chart](deploy/prometheus/helm/Chart.yaml) and the [Grafana chart](deploy/grafana/helm/Chart.yaml) into its own namespace. Load the shared [dashboard](../../deploy/apm/grafana/mcpbroker-overview.json) with Grafana's `--set-file dashboard=...` Helm option.
+Run `python -m pip install -r requirements.txt` and `python -m playwright install chromium`. Run `python runner.py --deployer kubernetes -s 32` from this directory. Set `MCP_BROKER_PLAYWRIGHT_CHANNEL=chrome` to use installed Google Chrome. The verifier installs the [Prometheus chart](deploy/prometheus/helm/Chart.yaml) and the [Grafana chart](deploy/grafana/helm/Chart.yaml) into `e2e-mcpbroker-system`. Prometheus also scrapes the Relay namespace. Load the shared [dashboard](../../deploy/apm/grafana/mcpbroker-overview.json) with Grafana's `--set-file dashboard=...` Helm option.
 
 Each registered scenario owns one `sNN_*.py` file under `verifier/infra/`, `verifier/virtualmcpserver/`, `verifier/web/`, or `verifier/otel/`. The runner executes default scenarios in numeric order. Shared release, browser, and telemetry classes live in `util/`. Compose definitions and broker startup files live under `deploy/` with the workloads that use them. Scenario 01 records the ordered OpenCode tool calls in `reports/s01-tool-calls.json`. Run scenario 33 with the same browser installation to verify and capture the console's OpenAPI preview.
 

@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::{url, Upstream, UpstreamAuth};
-use crate::config::CommandPermissions;
+use crate::config::{CommandPermissions, TransportKind};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +25,7 @@ pub struct Backend {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_mcp_session_forward: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub relay_protocol: Option<String>,
+    pub relay_protocol: Option<TransportKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +46,10 @@ pub enum BackendKind {
 }
 
 impl Backend {
+    pub fn uses_connect(&self) -> bool {
+        self.relay_protocol.unwrap_or_default() == TransportKind::Connect
+    }
+
     pub fn relay_name(&self) -> Option<&str> {
         self.transport.as_deref().filter(|name| *name != "local")
     }

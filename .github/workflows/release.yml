@@ -1,0 +1,207 @@
+name: Release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+concurrency:
+  group: mcpbroker-release
+  queue: max
+  cancel-in-progress: false
+
+env:
+  RUNTIME_IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  prepare:
+    name: Prepare release
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+      tag: ${{ steps.prepare.outputs.tag }}
+      published: ${{ steps.prepare.outputs.published }}
+      dirty_tag: ${{ steps.prepare.outputs.dirty_tag }}
+      dirty_chart_version: ${{ steps.prepare.outputs.dirty_chart_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the merged tree and identify the tested artifacts
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${HEAD_SHA}^{tree}")"
+          run_id=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="$HEAD_SHA" \
+            --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | .id')
+          test -n "$run_id"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" | jq -e '
+            [.[] | .jobs[] | select(.conclusion == "success") | .name] |
+            contains(["Publish dirty artifacts", "Docker Compose E2E", "Kubernetes E2E"])
+          ' >/dev/null
+          echo "Promoting artifacts verified in run $run_id"
+          chart_version=$(awk '/^version:/ {print $2; exit}' deploy/helm/mcpbroker/Chart.yaml)
+          echo "dirty_tag=dirty-pr${PR_NUMBER}-${HEAD_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          echo "dirty_chart_version=${chart_version}-dirty.pr${PR_NUMBER}.g${HEAD_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          existing=$(git tag --points-at HEAD --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
+          if [[ -n "$existing" ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$existing" >> "$GITHUB_OUTPUT"
+            echo "version=${existing#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(git tag --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
+          latest=${latest:-v$chart_version}
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          if [[ "$PR_TITLE" =~ ^refactor(\([^\)]+\))?: ]]; then
+            major=$((major + 1)); minor=0; patch=0
+          elif [[ "$PR_TITLE" =~ ^feat(\([^\)]+\))?: ]]; then
+            minor=$((minor + 1)); patch=0
+          else
+            patch=$((patch + 1))
+          fi
+          echo "published=false" >> "$GITHUB_OUTPUT"
+          echo "tag=v$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Promote tested artifacts
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DIRTY_TAG: ${{ needs.prepare.outputs.dirty_tag }}
+      DIRTY_CHART_VERSION: ${{ needs.prepare.outputs.dirty_chart_version }}
+      PUBLISHED: ${{ needs.prepare.outputs.published }}
+      RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Promote and verify the tested image index
+        run: |
+          if [[ "$PUBLISHED" != true ]]; then
+            docker buildx imagetools inspect "$RUNTIME_IMAGE:$DIRTY_TAG" --raw > "$RUNNER_TEMP/dirty-image.json"
+            if docker buildx imagetools inspect "$RUNTIME_IMAGE:$VERSION" --raw > "$RUNNER_TEMP/existing-image.json"; then
+              jq -e --arg revision "$RELEASE_SHA" \
+                '.annotations["org.opencontainers.image.revision"] == $revision' "$RUNNER_TEMP/existing-image.json"
+            fi
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.version=$VERSION" \
+              --annotation "index:org.opencontainers.image.revision=$RELEASE_SHA" \
+              --tag "$RUNTIME_IMAGE:$VERSION" --tag "$RUNTIME_IMAGE:latest" "$RUNTIME_IMAGE:$DIRTY_TAG"
+          fi
+          docker buildx imagetools inspect "$RUNTIME_IMAGE:$VERSION" --raw > "$RUNNER_TEMP/release-image.json"
+          jq -e --arg version "$VERSION" --arg revision "$RELEASE_SHA" '
+            .annotations["org.opencontainers.image.version"] == $version and
+            .annotations["org.opencontainers.image.revision"] == $revision and
+            ([.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"]))
+          ' "$RUNNER_TEMP/release-image.json"
+          if [[ "$PUBLISHED" != true ]]; then
+            diff <(jq -S '.manifests | sort_by(.digest)' "$RUNNER_TEMP/dirty-image.json") \
+                 <(jq -S '.manifests | sort_by(.digest)' "$RUNNER_TEMP/release-image.json")
+            ! cmp -s "$RUNNER_TEMP/dirty-image.json" "$RUNNER_TEMP/release-image.json"
+          fi
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - name: Promote and verify the tested chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          registry="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          mkdir -p dist "$RUNNER_TEMP/verify-chart"
+          if [[ "$PUBLISHED" != true ]]; then
+            helm pull "$registry/mcpbroker-charts" --version "$DIRTY_CHART_VERSION" --untar --untardir "$RUNNER_TEMP/tested-chart"
+            helm package "$RUNNER_TEMP/tested-chart/mcpbroker-charts" --destination dist --version "$VERSION" --app-version "$VERSION"
+            helm push "dist/mcpbroker-charts-$VERSION.tgz" "$registry"
+          else
+            helm pull "$registry/mcpbroker-charts" --version "$VERSION" --destination dist
+          fi
+          helm pull "$registry/mcpbroker-charts" --version "$VERSION" --destination "$RUNNER_TEMP/verify-chart"
+          archive="$RUNNER_TEMP/verify-chart/mcpbroker-charts-$VERSION.tgz"
+          cmp "dist/mcpbroker-charts-$VERSION.tgz" "$archive"
+          helm template mcpbroker "$archive" > "$RUNNER_TEMP/release-chart.yaml"
+          grep -Fq "$RUNTIME_IMAGE:$VERSION" "$RUNNER_TEMP/release-chart.yaml"
+      - name: Tag release commit
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$RELEASE_SHA"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git tag -a "$TAG" "$RELEASE_SHA" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/mcpbroker-charts-${{ env.VERSION }}.tgz
+
+  cleanup-dirty-images:
+    name: Clean merged PR dirty artifacts
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bash .github/scripts/cleanup-ghcr-dirty-images.sh "$GITHUB_REPOSITORY" "$PR_NUMBER" \
+            "$GITHUB_REPOSITORY_OWNER" "${GITHUB_REPOSITORY#*/}" "${GITHUB_REPOSITORY#*/}-fixtures" mcpbroker-charts
+
+  comment-final:
+    name: Report release result
+    needs: [prepare, publish, cleanup-dirty-images]
+    if: always() && github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: node .github/scripts/upsert-pr-status-comment.mjs release

@@ -157,7 +157,7 @@
           "tool": "write",
           "arguments": {
             "path": "${job_source_dir}/VisitGrowthFlinkJobV2.java",
-            "content": "package io.mcpbroker.e2e.autonomy_operations;\n\nimport io.mcpbroker.e2e.autonomy_operations.sink.ClickhouseSink;\nimport io.mcpbroker.e2e.autonomy_operations.source.ClickhouseSource;\nimport org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;\nimport java.util.regex.Pattern;\n\npublic final class VisitGrowthFlinkJobV2 {\n\n    public static void main(String[] args) throws Exception {\n        if (args.length != 1) {\n            throw new IllegalArgumentException(\"Usage: VisitGrowthFlinkJobV2 <clickhouse-url>\");\n        }\n        var env = StreamExecutionEnvironment.getExecutionEnvironment();\n        ClickhouseSource.read(env, args[0])\n            .map(snapshot -> ClickhouseSource.growthRate(snapshot, VisitGrowthFlinkJobV2::decodeVisits))\n            .name(\"Calculation visit growth (Fixed)\")\n            .sinkTo(new ClickhouseSink(args[0]))\n            .name(\"Sink growth rate to ClickHouse\");\n        System.out.println(\"VISIT_GROWTH_V2_STARTED\");\n        env.execute(\"Website visit growth V2\");\n    }\n\n    private static long decodeVisits(String value) {\n        if (!VISIT_COUNT.matcher(value).matches()) {\n            throw new IllegalArgumentException(\"Invalid visits count: \" + value);\n        }\n        return Long.parseLong(value.replace(\",\", \"\"));\n    }\n\n    private static final Pattern VISIT_COUNT = Pattern.compile(\"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+\");\n}\n"
+            "content": "package io.mcpbroker.e2e.autonomy_operations;\n\nimport io.mcpbroker.e2e.autonomy_operations.sink.ClickhouseSink;\nimport io.mcpbroker.e2e.autonomy_operations.source.ClickhouseSource;\nimport org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;\nimport java.util.regex.Pattern;\n\npublic final class VisitGrowthFlinkJobV2 {\n\n    public static void main(String[] args) throws Exception {\n        if (args.length != 1) {\n            throw new IllegalArgumentException(\"Usage: VisitGrowthFlinkJobV2 <clickhouse-url>\");\n        }\n        var env = StreamExecutionEnvironment.getExecutionEnvironment();\n        ClickhouseSource.read(env, args[0])\n            .map(snapshot -> ClickhouseSource.growthRate(snapshot, VisitGrowthFlinkJobV2::decodeVisits))\n            .name(\"Calculation visit growth (Fixed)\")\n            .sinkTo(new ClickhouseSink(args[0]))\n            .name(\"Sink growth rate to ClickHouse\");\n        org.slf4j.LoggerFactory.getLogger(VisitGrowthFlinkJobV2.class).info(\"VISIT_GROWTH_V2_STARTED\");\n        env.execute(\"Website visit growth V2\");\n    }\n\n    private static long decodeVisits(String value) {\n        if (!VISIT_COUNT.matcher(value).matches()) {\n            throw new IllegalArgumentException(\"Invalid visits count: \" + value);\n        }\n        return Long.parseLong(value.replace(\",\", \"\"));\n    }\n\n    private static final Pattern VISIT_COUNT = Pattern.compile(\"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+\");\n}\n"
           },
           "note": "I’ll add a V2 entry point that validates grouped digits, then strips commas before parsing. It will keep the existing ClickHouse source and sink.",
           "capture_source_sha256": "repair_source_sha256",
@@ -236,7 +236,7 @@
           },
           "note": "I’ll check the new application status after Kubernetes applies the manifest.",
           "repeat_until": {
-            "pattern": "\"job_state\"\\s*:\\s*\"FINISHED\"",
+            "pattern": "\\{(?=[^{}]*\"job_state\"\\s*:\\s*\"FINISHED\")(?=[^{}]*\"lifecycle_state\"\\s*:\\s*\"(?:DEPLOYED|STABLE)\")",
             "max_attempts": 65,
             "delay_seconds": 3,
             "message": "The repaired Flink job did not finish successfully"
@@ -271,8 +271,8 @@
           "repeat_until": {
             "pattern": "VISIT_GROWTH_V2_STARTED",
             "from": "download-recovery-logs",
-            "max_attempts": 12,
-            "delay_seconds": 2,
+            "max_attempts": 60,
+            "delay_seconds": 3,
             "message": "Cloud Logging never returned the actual V2 startup log"
           }
         },

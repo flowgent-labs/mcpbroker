@@ -6,11 +6,10 @@ from pathlib import Path
 from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 import time
-from uuid import uuid4
 
 from util.context import BaseVerifier, Http, Mcp
 from util.host import Host
-from util.kubernetes import Kubernetes
+from util.kubernetes import Kubernetes, ScenarioRelease
 from util.sqlite import SQLite
 
 RESOURCE = "virtualmcpservers.mcpbroker.io"
@@ -58,7 +57,10 @@ class E2ES23GitopsResourceLifecycleVerifier(BaseVerifier):
         binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         Kubernetes.run("get", "crd", RESOURCE, "-o", "name")
         self.stack = ExitStack()
-        self.namespace = f"mcpbroker-e2e-{uuid4().hex[:10]}"
+        release = ScenarioRelease(context.root, context.timeout)
+        self.stack.callback(release.close)
+        release.open()
+        self.namespace = release.namespace
         evidence = context.root / "reports" / "gitops"
         evidence.mkdir(parents=True, exist_ok=True)
         state = Path(self.stack.enter_context(TemporaryDirectory(prefix="mcpbroker-gitops-")))
@@ -76,8 +78,6 @@ class E2ES23GitopsResourceLifecycleVerifier(BaseVerifier):
             },
             "storage": SQLite.storage(state / ".sqlite" / "broker.db"),
         }))
-        Kubernetes.run("create", "namespace", self.namespace)
-        self.stack.callback(Kubernetes.run, "delete", "namespace", self.namespace, "--ignore-not-found", "--wait=false")
         self.stack.enter_context(Host.broker(binary, config, "api", evidence))
         Http.wait(self.api + "/healthz")
         self.stack.enter_context(Host.broker(binary, config, "controller", evidence))

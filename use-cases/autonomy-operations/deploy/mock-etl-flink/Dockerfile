@@ -1,6 +1,6 @@
 ARG FLINK_IMAGE=flink:2.2.2-java17
 ARG JDK_IMAGE=eclipse-temurin:22.0.2_9-jdk-jammy
-ARG REPAIR_IMAGE=python:3.12-slim-bookworm
+ARG REPAIR_IMAGE=python:3.12.12-slim-bookworm
 ARG MAVEN_IMAGE=maven:3.9.9-eclipse-temurin-17
 
 FROM ${JDK_IMAGE} AS jdk
@@ -28,7 +28,8 @@ ENV PATH=${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}
 FROM toolchain AS build
 WORKDIR /job
 COPY --from=starter /project/ ./
-RUN mvn --batch-mode -Djob.version=v1 clean package
+RUN --mount=type=secret,id=maven_settings,target=/root/.m2/settings.xml \
+    mvn --batch-mode -Djob.version=v1 clean package
 
 FROM toolchain AS repair
 COPY --from=build /opt/maven-repository /opt/maven-repository

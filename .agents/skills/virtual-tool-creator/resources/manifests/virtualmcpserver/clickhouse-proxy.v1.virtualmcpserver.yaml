@@ -9,7 +9,8 @@ spec:
     relay-bridge:
       kind: relay
       endpoint: http://127.0.0.1:8080/
-      # relay_protocol: connect  # Requires a direct relay and an approved HTTPS origin.
+      relay_protocol: FILE # FILE | CONNECT
+      # CONNECT requires a direct relay and an approved HTTPS origin.
       tls:
         verify: true
         ca_cert: ""
