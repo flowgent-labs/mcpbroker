@@ -286,6 +286,8 @@ jobs:
         env:
           INSTALL_K3S_VERSION: v1.35.0+k3s1
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends socat
           curl -fsSL https://get.k3s.io | sh -s - server --docker --disable traefik --write-kubeconfig-mode 644
           kubectl wait --for=condition=Ready node --all --timeout=180s
           kubectl apply -f deploy/helm/mcpbroker/crds/virtualmcpservers.mcpbroker.io.yaml

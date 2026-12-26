@@ -220,8 +220,10 @@ class Runner:
             rounds = []
             run_id = uuid4().hex[:8]
             for number in range(1, args.rounds + 1):
+                round_reports = self.reports / "rounds" / args.deployer / str(number)
+                round_reports.mkdir(parents=True, exist_ok=True)
                 for item in scenarios:
-                    (self.reports / "rounds" / args.deployer / str(number) / f"{item['number']}.json").unlink(missing_ok=True)
+                    (round_reports / f"{item['number']}.json").unlink(missing_ok=True)
                 print(f"Round {number}/{args.rounds}", flush=True)
                 results = self.deploy_round(scenarios, args, number, run_id)
                 self.write_report(self.reports / name, results)
