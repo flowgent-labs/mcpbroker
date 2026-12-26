@@ -9,8 +9,7 @@
     "id": "connect-command",
     "number": "02",
     "verifier": "verifier.virtualmcpserver.s02_connect_command.E2ES02ConnectCommandVerifier",
-    "deployer": "kubernetes",
-    "default": false
+    "deployer": "kubernetes"
   },
   {
     "id": "sonarqube-initialize-list",
@@ -47,6 +46,7 @@
     "server": "sonarqube-mcp",
     "number": "08",
     "verifier": "verifier.virtualmcpserver.s08_relay_sonarqube.E2ES08RelaySonarqubeRoutingVerifier",
+    "requires": ["k8s-basic-diagnosis-mcp"],
     "discover_relay_backends": true
   },
   {
@@ -72,6 +72,7 @@
     "server": "gcp-logging-mcp",
     "number": "12",
     "verifier": "verifier.virtualmcpserver.s12_relay_cloud_logging.E2ES12RelayCloudLoggingRoutingVerifier",
+    "requires": ["k8s-basic-diagnosis-mcp"],
     "discover_relay_backends": true
   },
   {
@@ -119,6 +120,7 @@
     "server": "k8s-flink-diagnosis-mcp",
     "number": "19",
     "verifier": "verifier.virtualmcpserver.s19_relay_flink.E2ES19RelayFlinkRoutingVerifier",
+    "requires": ["k8s-basic-diagnosis-mcp"],
     "discover_relay_backends": true
   },
   {

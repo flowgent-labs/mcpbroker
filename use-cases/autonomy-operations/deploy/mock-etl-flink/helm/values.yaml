@@ -1,5 +1,5 @@
 flinkImage: mcpbroker-mock-etl-flink:local
 artifactImage: mcpbroker-mock-gcp-storage-service:local
-name: xxx-etl-flink-abcd1234-xxx
+name: e2e-mcpbroker-xxx-etl-flink-abcd1234-xxx
 jobVersion: v1
 restartNonce: 0

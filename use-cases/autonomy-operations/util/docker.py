@@ -1,11 +1,14 @@
 """Docker and Compose operations on the existing Colima context."""
 
+import json
 import os
+from pathlib import Path
 import subprocess
 
 
 class Docker:
-    command = ("docker", "--context", "colima")
+    context = os.getenv("MCPBROKER_E2E_DOCKER_CONTEXT", "colima")
+    command = ("docker", "--context", context)
 
     @classmethod
     def run(cls, *args, check=True, text=False, timeout=20):
@@ -13,9 +16,9 @@ class Docker:
 
     @classmethod
     def socket(cls):
-        result = cls.run("context", "inspect", "colima", "--format", "{{.Endpoints.docker.Host}}", text=True)
+        result = cls.run("context", "inspect", cls.context, "--format", "{{.Endpoints.docker.Host}}", text=True)
         socket = result.stdout.strip()
-        assert socket.startswith("unix://"), "The verifier requires the Colima Docker socket"
+        assert socket.startswith("unix://"), "The verifier requires a local Docker socket"
         return socket
 
     @classmethod
@@ -28,3 +31,20 @@ class Docker:
             [*cls.command, "compose", "--project-name", project, *files, *arguments],
             cwd=case, check=False, timeout=timeout,
         ).returncode
+
+    @classmethod
+    def cleanup(cls, case, timeout):
+        compose_file = (case / "deploy/docker-compose.yaml").resolve()
+        running = cls.run("compose", "ls", "--all", "--format", "json", timeout=timeout, text=True)
+        projects = {project["Name"] for project in json.loads(running.stdout)
+                    if compose_file in {Path(path).resolve() for path in project["ConfigFiles"].split(",")}}
+        projects.add(os.getenv("COMPOSE_PROJECT_NAME", case.name))
+        status = 0
+        for project in sorted(projects):
+            if cls.compose(case, "down", "--volumes", "--remove-orphans", project=project, timeout=timeout):
+                status = 1
+        standalone = cls.run("ps", "-aq", "--filter", "label=mcpbroker/virtual-server", "--filter",
+                             "name=^/mcpbroker-docker-lifecycle-[0-9a-f]{10}$", text=True, timeout=timeout)
+        if containers := standalone.stdout.splitlines():
+            cls.run("rm", "-f", *containers, timeout=timeout)
+        return status

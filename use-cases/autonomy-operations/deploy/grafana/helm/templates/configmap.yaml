@@ -19,7 +19,7 @@ data:
     apiVersion: 1
     providers:
       - name: MCPBroker
-        type: FILE
+        type: file
         options:
           path: /etc/grafana/dashboards
   mcpbroker-overview.json: |

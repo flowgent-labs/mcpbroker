@@ -3,21 +3,23 @@
 from base64 import b64encode
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from urllib.request import urlopen
-from uuid import uuid4
 
 from util.docker import Docker
 from util.host import Host
 
 
 class Kubernetes:
-    @staticmethod
-    def run(*args, namespace=None, payload=None, timeout=35):
-        command = ["kubectl", "--context", "colima"]
+    context = os.getenv("MCPBROKER_E2E_KUBE_CONTEXT", "colima")
+
+    @classmethod
+    def run(cls, *args, namespace=None, payload=None, timeout=35):
+        command = ["kubectl", "--context", cls.context]
         if namespace is not None:
             command.extend(["--namespace", namespace])
         return subprocess.run(
@@ -32,29 +34,34 @@ class Kubernetes:
 
 class ScenarioRelease:
     owner = "mcpbroker.io/e2e-owner=autonomy-operations"
+    prefix = "e2e-mcpbroker"
+    namespace = prefix + "-system"
+    relay_namespace = prefix + "-relay"
+    mock_namespace = prefix + "-mock"
 
     def __init__(self, case, timeout):
         self.case = case
         self.timeout = timeout
-        self.namespace = f"mcpbroker-troubleshooting-{uuid4().hex[:10]}"
         self.stack = ExitStack()
-        self.created = False
+        self.created = []
 
-    def open(self):
-        Kubernetes.run("create", "namespace", self.namespace)
-        self.created = True
-        Kubernetes.run("label", "namespace", self.namespace, self.owner)
+    def open(self, *additional_namespaces):
+        label, value = self.owner.split("=", 1)
+        for name in (self.namespace, *additional_namespaces):
+            Kubernetes.run("create", "-f", "-", payload=json.dumps({"apiVersion": "v1", "kind": "Namespace",
+                           "metadata": {"name": name, "labels": {label: value}}}))
+            self.created.append(name)
         target = self.case.parents[1] / "target"
         target.mkdir(exist_ok=True)
         path = self.stack.enter_context(TemporaryDirectory(prefix="troubleshooting-e2e-", dir=target))
         self.work = Path(path)
         return self
 
-    def cmd(self, *args, payload=None, timeout=None):
-        return Kubernetes.run(*args, namespace=self.namespace, payload=payload, timeout=timeout or self.timeout)
+    def cmd(self, *args, namespace=None, payload=None, timeout=None):
+        return Kubernetes.run(*args, namespace=namespace or self.namespace, payload=payload, timeout=timeout or self.timeout)
 
-    def helm(self, *args):
-        return self.run("helm", "--kube-context", "colima", "-n", self.namespace, *args)
+    def helm(self, *args, namespace=None):
+        return self.run("helm", "--kube-context", Kubernetes.context, "-n", namespace or self.namespace, *args)
 
     def run(self, *args, **kwargs):
         result = subprocess.run(args, capture_output=True, timeout=self.timeout, **kwargs)
@@ -63,14 +70,28 @@ class ScenarioRelease:
             raise RuntimeError(f"{args[0]} {args[1]} failed with status {result.returncode}\n{detail}")
         return result.stdout
 
-    def apply(self, *objects):
-        self.cmd("apply", "-f", "-", payload=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}))
+    def apply(self, *objects, namespace=None):
+        self.cmd("apply", "-f", "-", namespace=namespace,
+                 payload=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}))
+
+    @classmethod
+    def workload(cls, name):
+        return f"{cls.prefix}-{name}"
+
+    @staticmethod
+    def hostname(service, namespace):
+        return f"{service}.{namespace}.svc.cluster.local"
 
     def upload_image(self, image, *, refresh=False):
         Docker.run("image", "inspect", image, timeout=self.timeout)
-        runtime = Kubernetes.run("get", "node", "colima", "-o", "jsonpath={.status.nodeInfo.containerRuntimeVersion}")
+        nodes = json.loads(Kubernetes.run("get", "nodes", "-o", "json"))["items"]
+        if len(nodes) != 1:
+            raise RuntimeError("E2E requires a single Kubernetes node for locally loaded images")
+        runtime = nodes[0]["status"]["nodeInfo"]["containerRuntimeVersion"]
         if runtime.startswith("docker://"):
             return
+        if Kubernetes.context != "colima":
+            raise RuntimeError("The E2E Kubernetes node must share the Docker image store")
         ctr = ("colima", "-p", "default", "ssh", "--", "sudo", "-n", "k3s", "ctr", "-n", "k8s.io", "images")
         names = self.run(*ctr, "list", "-q").decode().splitlines()
         short = "docker.io/" + (image if "/" in image else "library/" + image)
@@ -83,10 +104,10 @@ class ScenarioRelease:
         finally:
             archive.unlink(missing_ok=True)
 
-    def start_forward(self, resource, remote, health="/healthz"):
+    def start_forward(self, resource, remote, health="/healthz", namespace=None):
         local = Host.available_port()
         url = f"http://127.0.0.1:{local}"
-        args = ["kubectl", "--context", "colima", "-n", self.namespace, "port-forward", resource,
+        args = ["kubectl", "--context", Kubernetes.context, "-n", namespace or self.namespace, "port-forward", resource,
                 f"{local}:{remote}", "--pod-running-timeout=90s"]
         log = self.work / f"{resource.replace('/', '-')}-{local}.log"
         deadline = monotonic() + min(self.timeout, 120)
@@ -123,35 +144,85 @@ class ScenarioRelease:
         name = resource["metadata"]["name"]
         self.apply(resource)
         self.wait_for_virtual_server(name)
-        return self.start_forward("service/mcpbroker-" + name, 8081) + "/mcp"
+        return self.start_forward("service/" + self.workload(name), 8081) + "/mcp"
 
     def close(self):
         try:
             if self.created:
-                # Keep the controller running until its workload finalizers finish.
-                self.finish_workloads()
+                KubernetesCleaner(self).cleanup(self.created)
         finally:
-            try:
-                if self.created:
-                    Kubernetes.run("delete", "namespace", self.namespace, "--ignore-not-found", "--wait=false")
-            finally:
-                self.stack.close()
+            self.stack.close()
 
-    def finish_workloads(self):
-        self.cmd("delete", "virtualmcpservers", "--all", "--ignore-not-found", "--timeout=120s", timeout=135)
-        chart = "flink-operator-" + self.namespace[-10:]
-        releases = json.loads(self.helm("list", "--all", "-o", "json"))
-        if any(release["name"] == chart for release in releases):
-            self.cmd("delete", "flinkdeployments", "--all", "--ignore-not-found", "--timeout=120s", timeout=135)
-            self.helm("uninstall", chart, "--timeout", "45s")
 
-    @classmethod
-    def cleanup_owned(cls, case, timeout):
-        result = json.loads(Kubernetes.run("get", "namespace", "-l", cls.owner, "-o", "json"))
-        for item in result["items"]:
+class KubernetesCleaner:
+    """Delete E2E workloads while the controllers responsible for their finalizers are running."""
+
+    def __init__(self, release):
+        self.release = release
+
+    def cleanup(self, names=None):
+        resources = json.loads(Kubernetes.run("get", "namespace", "-l", self.release.owner, "-o", "json"))["items"]
+        selected = [item for item in resources if names is None or item["metadata"]["name"] in names]
+        namespaces = [item["metadata"]["name"] for item in selected]
+        for item in selected:
             namespace = item["metadata"]["name"]
-            release = cls(case, timeout)
-            release.namespace = namespace
-            release.created = True
-            release.close()
+            if not item["metadata"].get("deletionTimestamp"):
+                self.delete_resources(namespace)
+        self.delete_gateway_workloads(namespaces)
+        if names is None:
+            try:
+                Kubernetes.run("delete", "gatewayclasses", "-l", self.release.owner, "--ignore-not-found", "--wait=false")
+            except subprocess.CalledProcessError as error:
+                if "doesn't have a resource type" not in error.stderr:
+                    raise
+        for namespace in namespaces:
+            for release in json.loads(self.release.helm("list", "--all", "-o", "json", namespace=namespace)):
+                self.release.helm("uninstall", release["name"], "--no-hooks", "--timeout", "30s", namespace=namespace)
+        if namespaces:
+            self.delete_namespaces(namespaces)
         return 0
+
+    def delete_resources(self, namespace):
+        for resource in ("virtualmcpservers.mcpbroker.io", "flinkdeployments.flink.apache.org",
+                         "gateways.gateway.networking.k8s.io"):
+            try:
+                self.release.cmd("delete", resource, "--all", "--ignore-not-found", "--timeout=25s",
+                                 namespace=namespace, timeout=35)
+            except subprocess.CalledProcessError as error:
+                if not any(detail in error.stderr for detail in ("doesn't have a resource type", "timed out waiting")):
+                    raise
+
+    @staticmethod
+    def delete_gateway_workloads(namespaces):
+        if not namespaces:
+            return
+        selector = "gateway.envoyproxy.io/owning-gateway-namespace in (" + ",".join(namespaces) + ")"
+        objects = json.loads(Kubernetes.run("get", "deployment,service", "-A", "-l", selector, "-o", "json"))["items"]
+        for item in objects:
+            metadata = item["metadata"]
+            Kubernetes.run("delete", item["kind"].lower(), metadata["name"], "--ignore-not-found", "--wait=false",
+                           namespace=metadata["namespace"])
+
+    def delete_namespaces(self, namespaces):
+        try:
+            Kubernetes.run("delete", "namespace", *namespaces, "--ignore-not-found", "--timeout=60s", timeout=70)
+        except subprocess.CalledProcessError as error:
+            if "timed out waiting" not in error.stderr:
+                raise
+            for name in namespaces:
+                raw = Kubernetes.run("get", "namespace", name, "--ignore-not-found", "-o", "json")
+                if raw:
+                    namespace = json.loads(raw)
+                    label, value = self.release.owner.split("=", 1)
+                    metadata = namespace["metadata"]
+                    if not metadata.get("deletionTimestamp") or metadata.get("labels", {}).get(label) != value:
+                        raise RuntimeError(f"Cannot finalize {name} without the terminating E2E owner")
+                    Kubernetes.run("delete", "deployment,statefulset,daemonset,job,service", "--all",
+                                   "--ignore-not-found", "--wait=false", namespace=name)
+                    Kubernetes.run("delete", "pods", "--all", "--ignore-not-found", "--wait=false", "--force",
+                                   "--grace-period=0", namespace=name)
+                    namespace["spec"]["finalizers"] = []
+                    Kubernetes.run("replace", "--raw", f"/api/v1/namespaces/{name}/finalize", "-f", "-",
+                                   payload=json.dumps(namespace))
+            Kubernetes.run("wait", "--for=delete", *(f"namespace/{name}" for name in namespaces),
+                           "--timeout=30s", timeout=40)

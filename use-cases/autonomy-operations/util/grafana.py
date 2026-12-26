@@ -3,6 +3,7 @@
 from math import isfinite
 import re
 from statistics import median
+from subprocess import SubprocessError
 from time import monotonic
 
 from playwright.sync_api import Error, expect
@@ -15,9 +16,24 @@ class GrafanaOverview:
     @staticmethod
     def deploy(release, dashboard_path):
         release.upload_image("grafana/grafana:12.1.1")
-        release.helm("upgrade", "--install", "grafana", str(release.case / "deploy/grafana/helm"),
-                     "--wait", "--timeout", "150s", "--set-file", f"dashboard={dashboard_path}")
-        return release.start_forward("service/grafana", 3000, health="/api/health")
+        name = release.workload("grafana")
+        deployment = "deployment/" + name
+        release.helm("upgrade", "--install", name, str(release.case / "deploy/grafana/helm"),
+                     "--timeout", "150s", "--set-file", f"dashboard={dashboard_path}",
+                     "--set", f"prometheus.url=http://{release.workload('prometheus')}:9090")
+        try:
+            release.cmd("rollout", "status", deployment, "--timeout=240s")
+        except SubprocessError as error:
+            diagnostics = []
+            for selection in ((), ("--previous",)):
+                try:
+                    diagnostics.append(release.cmd("logs", deployment, "--tail=60", *selection, timeout=15))
+                except SubprocessError:
+                    continue
+            if diagnostics:
+                raise RuntimeError("Grafana rollout failed:\n" + "\n".join(diagnostics)) from error
+            raise
+        return release.start_forward("service/" + name, 3000, health="/api/health")
 
     def __init__(self, url, dashboard, ratios):
         self.url = url

@@ -1,0 +1,351 @@
+name: Pull Request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: mcpbroker-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUNTIME_IMAGE: ghcr.io/${{ github.repository }}
+  FIXTURE_IMAGE: ghcr.io/${{ github.repository }}-fixtures
+  MCPBROKER_E2E_DOCKER_CONTEXT: default
+  MCPBROKER_E2E_KUBE_CONTEXT: default
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      dirty_tag: ${{ steps.versions.outputs.dirty_tag }}
+      dirty_chart_version: ${{ steps.versions.outputs.dirty_chart_version }}
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+    steps:
+      - name: Reclaim ephemeral runner disk
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+          tool-cache: true
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - name: Run Rust, web and model fixture checks
+        run: |
+          cargo fmt --all --check
+          cargo test --workspace --locked --jobs 2
+          npm ci --prefix web
+          npm run build --prefix web
+          test -s web/dist/assets/mcpbroker-remoteEntry.js
+          python -m unittest discover -s use-cases/autonomy-operations/deploy/mock-openai-service/source -p server_test.py
+      - name: Derive immutable artifact versions
+        id: versions
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          chart_version=$(helm show chart deploy/helm/mcpbroker | awk '/^version:/ {print $2}')
+          echo "dirty_tag=dirty-pr${PR_NUMBER}-${HEAD_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          echo "dirty_chart_version=${chart_version}-dirty.pr${PR_NUMBER}.g${HEAD_SHA:0:8}" >> "$GITHUB_OUTPUT"
+      - name: Package and verify the Helm chart
+        env:
+          DIRTY_TAG: ${{ steps.versions.outputs.dirty_tag }}
+          DIRTY_CHART_VERSION: ${{ steps.versions.outputs.dirty_chart_version }}
+        run: bash .github/scripts/package-chart.sh "$DIRTY_CHART_VERSION" "$DIRTY_TAG" "$RUNTIME_IMAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dirty-helm-chart
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/setup-buildx-action@v3
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build amd64 runtime digest
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        id: runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: runtime
+          platforms: linux/amd64
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+          outputs: type=image,name=${{ env.RUNTIME_IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          cache-from: type=gha,scope=mcpbroker-amd64
+          cache-to: type=gha,mode=max,scope=mcpbroker-amd64,ignore-error=true
+      - name: Publish amd64 E2E fixture image
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: fixtures
+          platforms: linux/amd64
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+          push: true
+          tags: ${{ env.FIXTURE_IMAGE }}:${{ steps.versions.outputs.dirty_tag }}
+          cache-from: type=gha,scope=mcpbroker-amd64
+
+  build-arm64:
+    name: Build arm64 runtime
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: runtime
+          platforms: linux/arm64
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+          outputs: type=image,name=${{ env.RUNTIME_IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          cache-from: type=gha,scope=mcpbroker-arm64
+          cache-to: type=gha,mode=max,scope=mcpbroker-arm64,ignore-error=true
+
+  publish-dirty:
+    name: Publish dirty artifacts
+    needs: [build-and-test, build-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: dirty-helm-chart
+          path: dist
+      - name: Create the dirty image index and publish the chart
+        env:
+          DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
+          DIRTY_CHART_VERSION: ${{ needs.build-and-test.outputs.dirty_chart_version }}
+          AMD64_DIGEST: ${{ needs.build-and-test.outputs.runtime_digest }}
+          ARM64_DIGEST: ${{ needs.build-arm64.outputs.runtime_digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docker buildx imagetools create --tag "$RUNTIME_IMAGE:$DIRTY_TAG" \
+            "$RUNTIME_IMAGE@$AMD64_DIGEST" "$RUNTIME_IMAGE@$ARM64_DIGEST"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push "dist/mcpbroker-charts-${DIRTY_CHART_VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+
+  e2e-docker:
+    name: Docker Compose E2E
+    needs: [build-and-test, publish-dirty]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    env:
+      MCP_BROKER_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
+      MCP_BROKER_FIXTURE_IMAGE: ghcr.io/${{ github.repository }}-fixtures:${{ needs.build-and-test.outputs.dirty_tag }}
+      MCPBROKER_E2E_KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.7.0
+      COMPOSE_PROJECT_NAME: mcpbroker-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Load the tested images
+        run: |
+          docker pull "$MCP_BROKER_IMAGE"
+          docker pull "$MCP_BROKER_FIXTURE_IMAGE"
+          docker pull "$MCPBROKER_E2E_KEYCLOAK_IMAGE"
+      - name: Run every Docker verifier
+        run: bash .github/scripts/e2e.sh docker
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-e2e-reports
+          path: use-cases/autonomy-operations/reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  e2e-kubernetes:
+    name: Kubernetes E2E
+    needs: [build-and-test, publish-dirty]
+    runs-on: ${{ vars.MCPBROKER_E2E_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      MCP_BROKER_E2E_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
+      MCP_BROKER_E2E_GATEWAY_CLASS: e2e-mcpbroker
+    steps:
+      - name: Reclaim ephemeral runner disk
+        if: runner.environment == 'github-hosted'
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+          tool-cache: true
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Install browser and host broker
+        run: |
+          python -m pip install -r use-cases/autonomy-operations/requirements.txt
+          python -m playwright install --with-deps chromium
+          cargo build --locked --jobs 2 -p mcpbroker-cmd
+      - name: Start k3s using the Docker image store
+        env:
+          INSTALL_K3S_VERSION: v1.35.0+k3s1
+        run: |
+          curl -fsSL https://get.k3s.io | sh -s - server --docker --disable traefik --write-kubeconfig-mode 644
+          kubectl wait --for=condition=Ready node --all --timeout=180s
+          kubectl apply -f deploy/helm/mcpbroker/crds/virtualmcpservers.mcpbroker.io.yaml
+          kubectl create namespace e2e-mcpbroker-gateway
+          kubectl label namespace e2e-mcpbroker-gateway mcpbroker.io/e2e-owner=autonomy-operations
+          helm upgrade --install e2e-mcpbroker-gateway oci://docker.io/envoyproxy/gateway-helm --version v1.9.0 \
+            --namespace e2e-mcpbroker-gateway --wait --timeout 5m \
+            --post-renderer "$PWD/use-cases/autonomy-operations/deploy/envoy-gateway/helm/post_renderer.py"
+          kubectl apply -f - <<'EOF'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: GatewayClass
+          metadata:
+            name: e2e-mcpbroker
+            labels:
+              mcpbroker.io/e2e-owner: autonomy-operations
+          spec:
+            controllerName: gateway.envoyproxy.io/gatewayclass-controller
+          EOF
+      - name: Load the runtime and live fixture base images
+        run: |
+          for image in "$MCP_BROKER_E2E_IMAGE" \
+            clickhouse/clickhouse-server:25.8 ghcr.io/clickhouse/mcp-clickhouse:0.7 \
+            ghcr.io/apache/flink-kubernetes-operator:1.13.0 ghcr.io/anomalyco/opencode:2.0.0 \
+            envoyproxy/envoy:distroless-v1.36.4 \
+            flink:2.2.2-java17 eclipse-temurin:22.0.2_9-jdk-jammy maven:3.9.9-eclipse-temurin-17 \
+            python:3.12.12-slim-bookworm prom/prometheus:v3.5.0 grafana/grafana:12.1.1; do
+            docker pull "$image"
+          done
+      - name: Run every Kubernetes verifier
+        run: bash .github/scripts/e2e.sh kubernetes
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kubernetes-e2e-reports
+          path: use-cases/autonomy-operations/reports/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Clean owned Kubernetes workloads
+        if: always()
+        run: |
+          if [[ -r "$KUBECONFIG" ]]; then
+            python3 use-cases/autonomy-operations/runner.py --cleanup --deployer kubernetes
+          fi
+
+  comment-final:
+    name: Report PR CI result
+    needs: [build-and-test, build-arm64, publish-dirty, e2e-docker, e2e-kubernetes]
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: node .github/scripts/upsert-pr-status-comment.mjs ci

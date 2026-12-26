@@ -42,6 +42,8 @@ struct Claims {
     name: String,
     exp: i64,
     size: u64,
+    #[serde(default)]
+    text: bool,
 }
 
 impl Artifacts {
@@ -120,6 +122,11 @@ impl Artifacts {
                 name: name.to_owned(),
                 exp,
                 size,
+                text: match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("log") => artifact["stream"].as_str() != Some("stdout"),
+                    Some("txt") => true,
+                    _ => false,
+                },
             },
             &self.encode_key,
         )?;
@@ -172,9 +179,15 @@ impl Artifacts {
             let _permit = &permit;
             chunk
         });
+        let content_type = if claims.text {
+            "text/plain; charset=utf-8"
+        } else {
+            "application/octet-stream"
+        };
         (
             [
-                (header::CONTENT_TYPE, "application/octet-stream".into()),
+                (header::CONTENT_TYPE, content_type.into()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
                 (header::CONTENT_LENGTH, claims.size.to_string()),
                 (
                     header::CONTENT_DISPOSITION,

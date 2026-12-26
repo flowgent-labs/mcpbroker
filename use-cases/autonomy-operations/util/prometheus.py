@@ -15,9 +15,10 @@ class Prometheus:
     @classmethod
     def deploy(cls, release):
         release.upload_image("prom/prometheus:v3.5.0")
-        release.helm("upgrade", "--install", "prometheus", str(release.case / "deploy/prometheus/helm"),
-                     "--wait", "--timeout", "150s")
-        return cls(release.start_forward("service/prometheus", 9090, health="/-/ready"))
+        name = release.workload("prometheus")
+        release.helm("upgrade", "--install", name, str(release.case / "deploy/prometheus/helm"),
+                     "--set", f"namespaces={{{release.namespace},{release.relay_namespace}}}", "--wait", "--timeout", "150s")
+        return cls(release.start_forward("service/" + name, 9090, health="/-/ready"))
 
     def query(self, expression):
         query = urlencode({"query": expression})

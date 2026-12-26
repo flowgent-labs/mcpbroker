@@ -16,14 +16,17 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         repository, tag = image.rsplit(":", 1)
         self.release.upload_image(image)
         chart = context.root.parents[1] / "deploy/helm/mcpbroker"
-        self.release.helm("upgrade", "--install", "broker", str(chart), "--wait", "--timeout", "150s",
+        self.release.helm("upgrade", "--install", self.release.prefix, str(chart), "--timeout", "150s",
+                          "--set", "fullnameOverride=" + self.release.prefix,
                           "--set", f"mcpbroker.image.repository={repository}",
                           "--set-string", f"mcpbroker.image.tag={tag}",
                           "--set", "mcpbroker.image.pullPolicy=Never",
                           "--set", "mcpbroker.controller.enabled=false",
                           "--set", "gateway.enabled=false",
                           "--set", "mcpbroker.config.broker.allowed_upstream_hosts[0]=mock-business-customer-api-service")
-        self.console = self.release.start_forward("service/broker-mcpbroker-api", 8081)
+        api = self.release.workload("api")
+        self.release.cmd("rollout", "status", "deployment/" + api, "--timeout=240s")
+        self.console = self.release.start_forward("service/" + api, 8081)
 
     def init(self, context):
         self.openapi = context.root / "deploy/mock-business-customer-api-service/config/openapi3.yaml"

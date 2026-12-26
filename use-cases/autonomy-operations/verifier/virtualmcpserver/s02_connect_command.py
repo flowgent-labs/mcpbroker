@@ -19,7 +19,7 @@ class RelayTlsEndpoint(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        self.server.calls.append(json.loads(data)["method"])
+        self.server.calls.append(json.loads(data))
         peer = HTTPConnection("127.0.0.1", self.server.relay_port, timeout=8)
         try:
             peer.request("POST", self.path, data, {"Content-Type": "application/json"})
@@ -104,7 +104,7 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
                 "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": "connect-command"},
                 "spec": {
                     "backends": {
-                        "relay-bridge": {"kind": "relay", "endpoint": proxy, "relay_protocol": "connect"},
+                        "relay-bridge": {"kind": "relay", "endpoint": proxy, "relay_protocol": "CONNECT"},
                         "command-exec": {"kind": "command", "endpoint": terminal, "transport": "relay-bridge",
                                          "tls": {"enabled": True, "verify": True, "ca_cert": ca.read_text()}},
                     },
@@ -129,9 +129,20 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             result = self.step("MCP command through the allowlisted CONNECT origin", Mcp.call,
                                f"http://127.0.0.1:{self.broker_port}/mcp", "connect-command")
             assert result["exit_code"] == 0 and result["stdout"] == "troubleshooting-connect-ok\n", result
-            assert endpoint.calls == ["tools/call"], endpoint.calls
+            assert len(endpoint.calls) == 1, endpoint.calls
+            request = endpoint.calls[0]
+            assert request["jsonrpc"] == "2.0" and request["method"] == "tools/call", request
+            assert request["params"]["name"] == "command-exec_connect-command", request
+            assert request["params"]["arguments"]["args"] == ["troubleshooting-connect-ok"], request
 
-            denied_proxy, denied_broker = Host.available_port(), Host.available_port()
+            resource = json.loads(manifest.read_text())
+            del resource["spec"]["backends"]["command-exec"]["tls"]["ca_cert"]
+            untrusted_url = self.alternate_broker(stack, work, "untrusted", resource)
+            reply = self.step("Reject an untrusted TLS certificate on the permitted CONNECT origin", Mcp.rpc,
+                              untrusted_url, "tools/call", {"name": "connect-command"})
+            assert reply["result"]["isError"] is True and endpoint.calls == [request], reply
+
+            denied_proxy = Host.available_port()
             rejected_config = json.loads(relay_config.read_text())
             rejected_config["relayer"]["transport"]["connect"]["listen"] = f"127.0.0.1:{denied_proxy}"
             del rejected_config["relayer"]["backends"]["tls-ingress"]
@@ -140,13 +151,18 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             stack.enter_context(Host.service([self.binary, "-c", denied_relay_config, "relay", "--server"], denied_proxy, cwd=work))
             resource = json.loads(manifest.read_text())
             resource["spec"]["backends"]["relay-bridge"]["endpoint"] = f"http://127.0.0.1:{denied_proxy}/"
-            denied_manifest = work / "denied-command.v1.virtualmcpserver.json"
-            denied_manifest.write_text(json.dumps(resource))
-            settings = json.loads(broker_config.read_text())
-            settings["server"]["broker"]["bind"] = f"127.0.0.1:{denied_broker}"
-            denied_broker_config = work / "denied-broker.json"
-            denied_broker_config.write_text(json.dumps(settings))
-            stack.enter_context(Host.service([self.binary, "-c", denied_broker_config, "broker", "--manifest", denied_manifest], denied_broker, cwd=work))
+            denied_url = self.alternate_broker(stack, work, "denied", resource)
             reply = self.step("Reject a CONNECT origin outside the relay allowlist", Mcp.rpc,
-                              f"http://127.0.0.1:{denied_broker}/mcp", "tools/call", {"name": "connect-command"})
-            assert reply["result"]["isError"] is True and endpoint.calls == ["tools/call"], reply
+                              denied_url, "tools/call", {"name": "connect-command"})
+            assert reply["result"]["isError"] is True and endpoint.calls == [request], reply
+
+    def alternate_broker(self, stack, work, name, resource):
+        port = Host.available_port()
+        manifest = work / f"{name}.v1.virtualmcpserver.json"
+        manifest.write_text(json.dumps(resource))
+        settings = json.loads((work / "broker.json").read_text())
+        settings["server"]["broker"]["bind"] = f"127.0.0.1:{port}"
+        config = work / f"{name}-broker.json"
+        config.write_text(json.dumps(settings))
+        stack.enter_context(Host.service([self.binary, "-c", config, "broker", "--manifest", manifest], port, cwd=work))
+        return f"http://127.0.0.1:{port}/mcp"

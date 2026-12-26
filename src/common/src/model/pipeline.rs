@@ -278,8 +278,7 @@ pub(super) fn validate_pipeline(
                         "configure command relay hops on the backend or step"
                     );
                     ensure!(
-                        step.spec.via.is_empty()
-                            || manifest.backends[relay].relay_protocol.is_none(),
+                        step.spec.via.is_empty() || !manifest.backends[relay].uses_connect(),
                         "CONNECT uses the relay topology for additional hops"
                     );
                     validate_hops(relay, &step.spec.via, super::RELAY_NAMESPACE_SEPARATOR)?;

@@ -383,7 +383,8 @@ spec:
                       type: boolean
                     relay_protocol:
                       type: string
-                      enum: [connect]
+                      enum: [FILE, CONNECT]
+                      description: Relay transport. Omit to use FILE.
                     via:
                       type: array
                       maxItems: 4

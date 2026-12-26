@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 
 from util.context import BaseVerifier, Context
 from util.docker import Docker
-from util.kubernetes import ScenarioRelease
+from util.kubernetes import KubernetesCleaner, ScenarioRelease
 
 
 class Runner:
@@ -30,7 +30,8 @@ class Runner:
         parser.add_argument("command", nargs="?", choices=("cleanup",))
         parser.add_argument("-s", "--scenario", action="append", default=[], help="Scenario numbers or IDs, comma separated")
         parser.add_argument("-r", "--rounds", type=int, default=1)
-        parser.add_argument("--deployer", choices=("docker", "kubernetes"), default="docker")
+        parser.add_argument("--deployer", choices=("docker", "kubernetes"),
+                            help="Default run uses Docker. Cleanup without a deployer removes both modes.")
         parser.add_argument("-l", "--list", action="store_true")
         parser.add_argument("--skip-clean", action="store_true")
         parser.add_argument("--skip-image-build", "--no-build", action="store_true")
@@ -137,10 +138,19 @@ class Runner:
         return results
 
     def cleanup(self, args):
-        if args.deployer == "docker":
-            return Docker.compose(self.case, "down", "--volumes", timeout=args.timeout)
-        # Kubernetes scenarios own a unique namespace and release in their lifecycle.
-        return ScenarioRelease.cleanup_owned(self.case, args.timeout)
+        status = 0
+        for deployer in ([args.deployer] if args.deployer else ["docker", "kubernetes"]):
+            print(f"Clean {deployer} E2E resources", flush=True)
+            try:
+                if deployer == "docker":
+                    if Docker.cleanup(self.case, args.timeout):
+                        status = 1
+                else:
+                    KubernetesCleaner(ScenarioRelease(self.case, args.timeout)).cleanup()
+            except Exception:
+                traceback.print_exc()
+                status = 1
+        return status
 
     def compose_round(self, scenarios, args, number, project=None, override=None):
         services = {"mcpbroker-api", "mcpbroker-relay-bridge", "mcpbroker-relay-server"}
@@ -168,7 +178,7 @@ class Runner:
         if args.deployer == "kubernetes":
             return self.run_round(scenarios, args, number)
         if args.skip_clean or args.rounds == 1:
-            if not args.skip_clean and self.cleanup(args):
+            if not args.skip_clean and Docker.compose(self.case, "down", "--volumes", timeout=args.timeout):
                 raise RuntimeError("Compose project cleanup failed")
             return self.compose_round(scenarios, args, number)
 
@@ -189,6 +199,7 @@ class Runner:
         args = self.parse_args()
         if args.command == "cleanup" or args.cleanup:
             return self.cleanup(args)
+        args.deployer = args.deployer or "docker"
         if args.list:
             for scenario in self.scenario_catalog():
                 if scenario.get("deployer", "docker") == args.deployer:
@@ -223,8 +234,9 @@ class Runner:
             traceback.print_exc()
         finally:
             reused_project = args.skip_clean or args.rounds == 1
-            if args.cleanup_after_run and args.deployer == "docker" and reused_project and self.cleanup(args) and status == 0:
-                status = 1
+            if args.cleanup_after_run and args.deployer == "docker" and reused_project:
+                if Docker.compose(self.case, "down", "--volumes", timeout=args.timeout) and status == 0:
+                    status = 1
         return status
 
 

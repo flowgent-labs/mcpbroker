@@ -95,7 +95,7 @@ impl HttpClient {
                 upstreams.insert(name.clone(), backend.upstream()?);
             } else if backend.kind == BackendKind::Upstream {
                 if let Some((peer, relay)) = spec.transport_relay(backend)? {
-                    if relay.relay_protocol.is_none() {
+                    if !relay.uses_connect() {
                         rpc_relays.insert(
                             name.clone(),
                             RpcRelay {
@@ -116,7 +116,7 @@ impl HttpClient {
                 let tls = backend.and_then(|backend| backend.tls.as_ref());
                 let tunnel = if let Some(backend) = backend {
                     spec.transport_relay(backend)?
-                        .filter(|(_, relay)| relay.relay_protocol.is_some())
+                        .filter(|(_, relay)| relay.uses_connect())
                         .map(|(_, relay)| Tunnel::new(relay, tls))
                         .transpose()?
                 } else {
