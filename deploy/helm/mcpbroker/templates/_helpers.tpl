@@ -34,5 +34,5 @@ app.kubernetes.io/component: {{ .role }}
 {{ default .Release.Namespace .Values.gateway.namespace }}
 {{- end }}
 {{- define "mcpbroker.image" -}}
-{{ printf "%s:%s" .Values.mcpbroker.image.repository .Values.mcpbroker.image.tag }}
+{{ printf "%s:%s" .Values.mcpbroker.image.repository (default .Chart.AppVersion .Values.mcpbroker.image.tag) }}
 {{- end }}

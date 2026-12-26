@@ -197,7 +197,7 @@
         "strip_meta": {"type": "boolean"},
         "auth": {"type": "object"},
         "enable_mcp_session_forward": {"type": "boolean"},
-        "relay_protocol": {"const": "connect"},
+        "relay_protocol": {"enum": ["FILE", "CONNECT"]},
         "via": {"type": "array", "maxItems": 4, "uniqueItems": true, "items": {"type": "string"}},
         "timeout": {"type": "string"},
         "file_max_bytes": {"type": "integer", "minimum": 1},
@@ -215,6 +215,7 @@
           "if": {"properties": {"kind": {"const": "relay"}}},
           "then": {
             "required": ["endpoint"],
+            "properties": {"relay_protocol": {"default": "FILE"}},
             "not": {"anyOf": [{"required": ["transport"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}, {"required": ["via"]}, {"required": ["strip_meta"]}]}
           }
         },

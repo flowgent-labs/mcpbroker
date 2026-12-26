@@ -141,9 +141,11 @@ relayer:
           - "WebFetch(domain:github.com)"
         deny:
           - "Read(.credentials)"
-          - "Read(./.env)"
-          - "Read(./.env.*)"
-          - "Read(./secrets/**)"
+          - "Read(.env*)"
+          - "Read(.secret**)"
+          - "Read(.ssh/**)"
+          - "Read(.config/opencode/**)"
+          - "Read(.codex/auth.json)"
           - "Read(.claude/settings.json)"
       # Per-executable flag lists replace the default flag list, where present.
       # allowed_flags:

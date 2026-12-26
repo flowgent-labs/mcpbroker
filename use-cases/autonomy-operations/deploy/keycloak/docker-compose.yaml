@@ -1,6 +1,6 @@
 services:
   keycloak:
-    image: registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0
+    image: ${MCPBROKER_E2E_KEYCLOAK_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0}
     pull_policy: never
     command: ["start-dev", "--import-realm"]
     environment:

@@ -95,7 +95,7 @@ Relay Server 每跳从 `relayer.backends` 解析一段 MCP 命名空间。`kind:
 
 MCP 的 proxy 和 command 节点通过 `spec.backend` 选择目标。上游的 `endpoint` 声明目标 URL，`transport: local` 表示直连，也可引用 `relay-bridge` 等中继后端。文件队列传递带命名空间的标准 `tools/call`，例如 `clickhouse-mcp__run_query`。Bridge 原样传递请求，Relay Server 在 `relayer.backends` 中按命名空间查找目标和访问凭据。本地命令按 manifest 的权限执行，远程命令还须通过 Relay Server 的执行策略。
 
-启用 `relay_protocol: connect` 时，由目标后端的 `endpoint` 指定 HTTPS 地址。每个 CONNECT proxy 使用配置指定的下一跳，最后一个 server 仅接受后端表中登记的 HTTPS 主机和端口。Broker 使用目标后端的 TLS 和认证配置发起隧道内的请求。
+Relay 后端默认使用 `relay_protocol: FILE` 走文件队列。启用 `relay_protocol: CONNECT` 时，由目标后端的 `endpoint` 指定 HTTPS 地址。每个 CONNECT proxy 使用配置指定的下一跳，最后一个 server 仅接受后端表中登记的 HTTPS 主机和端口。Broker 使用目标后端的 TLS 和认证配置发起隧道内的请求。
 
 `FileQueueTransport` 使用 `requests.jsonl`、`responses.jsonl` 及各自的持久化字节 offset。Mailbox 模式兼容现行 MCP Relay 的 `app.log` / `app.out`、自动共享密钥和认证记录格式。Reader 只消费完整记录。Server 发布响应后提交请求 offset。运行中的 worker 可以对同一交付重试提交。发布和 checkpoint 之间崩溃可能重放命令，生命周期工具应考虑至少一次语义。
 

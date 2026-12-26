@@ -25,9 +25,10 @@ spec:
   podTemplate:
     spec:
       securityContext:
-        runAsUser: 999
-        runAsGroup: 999
-        fsGroup: 999
+        # Match the flink account in the official 2.2 runtime image.
+        runAsUser: 9999
+        runAsGroup: 9999
+        fsGroup: 9999
       initContainers:
         - name: download-artifact
           image: {{ .Values.artifactImage }}

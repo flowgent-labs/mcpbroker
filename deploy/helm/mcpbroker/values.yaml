@@ -156,6 +156,7 @@ gateway:
   controllerName: gateway.envoyproxy.io/gatewayclass-controller
   name: ""
   namespace: ""
+  parametersRef: {}
   listener: mcp
   hostname: ""
   port: 80

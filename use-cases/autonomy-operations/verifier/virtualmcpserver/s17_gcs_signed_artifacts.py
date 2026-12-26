@@ -18,6 +18,8 @@ class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
             assert result["stream"] == "stdout" and result["size_bytes"] == 11, result
             for _ in range(2):
                 with urlopen(result["url"], timeout=10) as response:
+                    assert response.headers.get_content_type() == "application/octet-stream"
+                    assert response.headers["X-Content-Type-Options"] == "nosniff"
                     assert response.read() == b"PK\x00\xfffixture"
             Http.request(result["url"] + "invalid", expected=404)
         for filename, reason in (("oversized.bin", "artifact_too_large"), ("incomplete.bin", "execution_failed")):

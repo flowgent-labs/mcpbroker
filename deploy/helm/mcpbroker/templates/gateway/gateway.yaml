@@ -7,6 +7,11 @@ metadata:
     {{- include "mcpbroker.labels" . | nindent 4 }}
 spec:
   gatewayClassName: {{ .Values.gateway.className }}
+  {{- with .Values.gateway.parametersRef }}
+  infrastructure:
+    parametersRef:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
   listeners:
     - name: {{ .Values.gateway.listener }}
       port: {{ .Values.gateway.port }}

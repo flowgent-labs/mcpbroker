@@ -12,7 +12,7 @@ data:
         kubernetes_sd_configs:
           - role: pod
             namespaces:
-              names: [{{ .Release.Namespace | quote }}]
+              names: {{ default (list .Release.Namespace) .Values.namespaces | toJson }}
         relabel_configs:
           - source_labels: [__meta_kubernetes_pod_container_port_name]
             regex: 'mgmt(-bridge|-server)?'

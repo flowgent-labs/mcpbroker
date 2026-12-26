@@ -14,11 +14,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use mcpbroker_common::{
-    config::Config,
-    model::{url, Manifest},
+    config::{Config, DeployConfig},
+    model::{url, validate_name, Manifest},
 };
 
-use super::{render, timeout, workload_name, BrokerDeployer};
+use super::{render, timeout, BrokerDeployer};
 
 #[derive(Default)]
 pub struct EnvoyKubernetesBrokerDeployer;
@@ -91,7 +91,7 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
             "invalid broker.deployment.replica_count"
         );
         let vms = &manifest.metadata.name;
-        let workload = workload_name(vms);
+        let workload = workload_name(vms, settings)?;
         let service = service_name(&workload);
         let files = format!("{workload}-files");
         let port = settings
@@ -231,8 +231,9 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
 
     async fn stop(&self, name: &str, config: &Config) -> Result<()> {
         let client = Client::try_default().await?;
-        let namespace = &config.broker.deploy.namespace;
-        let workload = workload_name(name);
+        let settings = &config.broker.deploy;
+        let namespace = &settings.namespace;
+        let workload = workload_name(name, settings)?;
         let service = service_name(&workload);
         let files = format!("{workload}-files");
         for (resource, resource_name) in [
@@ -267,10 +268,17 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
     }
 }
 
-fn route_accepted(
-    route: &DynamicObject,
-    settings: &mcpbroker_common::config::DeployConfig,
-) -> bool {
+fn workload_name(name: &str, settings: &DeployConfig) -> Result<String> {
+    let prefix = &settings.kubernetes_workload_prefix;
+    validate_name(prefix).context("invalid broker.deploy.kubernetes_workload_prefix")?;
+    ensure!(
+        prefix.as_bytes()[0].is_ascii_lowercase(),
+        "Kubernetes workload prefix must start with a letter"
+    );
+    Ok(format!("{prefix}-{name}"))
+}
+
+fn route_accepted(route: &DynamicObject, settings: &DeployConfig) -> bool {
     route.data["status"]["parents"]
         .as_array()
         .is_some_and(|parents| {

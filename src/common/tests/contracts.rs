@@ -107,6 +107,14 @@ fn example_and_configuration_match_the_public_contract() {
                 "{}: backend {name:?} must declare auth.oidc.enabled",
                 resource.display()
             );
+            if backend["kind"].as_str() == Some("relay") {
+                assert_eq!(
+                    backend["relay_protocol"].as_str(),
+                    Some("FILE"),
+                    "{}: relay backend {name:?}",
+                    resource.display()
+                );
+            }
         }
     }
     manifests.extend(resources);
@@ -168,6 +176,15 @@ fn backend_transport_selects_an_explicit_route() {
         .unwrap();
     assert_eq!(name, "relay-bridge");
     assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
+    assert_eq!(relay.relay_protocol, Some(TransportKind::File));
+    let default =
+        Manifest::parse(&source.replace("      relay_protocol: FILE # FILE | CONNECT\n", ""))
+            .unwrap();
+    assert!(!default.spec.backends["relay-bridge"].uses_connect());
+    assert!(
+        Manifest::parse(&source.replace("relay_protocol: FILE", "relay_protocol: connect"))
+            .is_err()
+    );
     assert!(Manifest::parse(
         &source.replace("transport: relay-bridge", "transport: clickhouse-mcp")
     )
@@ -186,7 +203,7 @@ fn backend_transport_selects_an_explicit_route() {
         .backends
         .get_mut("relay-bridge")
         .unwrap()
-        .relay_protocol = Some("connect".into());
+        .relay_protocol = Some(TransportKind::Connect);
     manifest.validate().unwrap();
     assert_eq!(
         manifest.spec.effective_upstreams().unwrap()["clickhouse-mcp"].endpoint,

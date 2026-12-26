@@ -61,7 +61,7 @@ impl CommandClient {
                     .transpose()?;
                 let permissions = backend.permissions.clone().map(Into::into);
                 let command_backend = if let Some((_, relay)) = spec.transport_relay(backend)? {
-                    let connect = relay.relay_protocol.is_some();
+                    let connect = relay.uses_connect();
                     let target = if connect { backend } else { relay };
                     let builder =
                         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());

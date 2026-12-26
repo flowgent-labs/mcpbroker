@@ -161,11 +161,14 @@ class Mcp:
         assert cls.rpc(context.broker, "tools/list")["result"]["tools"]
 
     @classmethod
-    def forwarding(cls, context):
+    def forwarding(cls, context, *additional_backends):
         Http.wait(context.relay.rstrip("/") + "/healthz")
         namespace = context.server
         response = cls.rpc(context.relay, "tools/list")
-        assert any(tool["name"].startswith(f"{namespace}__") for tool in response["result"]["tools"]), response
+        assert "result" in response, response
+        tools = response["result"]["tools"]
+        for backend in (namespace, *additional_backends):
+            assert any(tool["name"].startswith(f"{backend}__") for tool in tools), (backend, response)
         response = cls.rpc(context.relay, "tools/call", {"name": f"{namespace}__unknown"})
         assert response["error"]["code"] == -32602, response
         response = cls.rpc(context.relay, "tools/call", {"name": "unknown"})
