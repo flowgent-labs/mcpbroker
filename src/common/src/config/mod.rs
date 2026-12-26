@@ -1,4 +1,5 @@
 mod apm;
+mod artifact;
 mod broker;
 mod cache;
 mod config;
@@ -11,6 +12,7 @@ mod storage;
 
 pub use self::config::Config;
 pub use apm::*;
+pub use artifact::ArtifactConfig;
 pub use broker::*;
 pub use cache::*;
 pub use controller::ControllerConfig;

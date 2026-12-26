@@ -6,7 +6,6 @@ use aes_gcm::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
-use mcp_broker_common::config::FileQueueConfig;
 use sha2::{Digest, Sha256};
 
 use super::encryption::{self, MailboxEncryption};
@@ -100,13 +99,13 @@ pub(super) struct Keys {
 }
 
 pub(super) async fn open_keys(
-    config: &FileQueueConfig,
+    configured_key: &str,
     project: &Path,
     mailbox_key: Option<String>,
 ) -> Result<Option<Arc<Keys>>> {
     let key = match mailbox_key {
         Some(key) => key,
-        None => legacy_key(config, project).await?,
+        None => legacy_key(configured_key, project).await?,
     };
     if key.is_empty() {
         return Ok(None);
@@ -123,14 +122,14 @@ pub(super) async fn open_keys(
     ))
 }
 
-async fn legacy_key(config: &FileQueueConfig, project: &Path) -> Result<String> {
+async fn legacy_key(configured_key: &str, project: &Path) -> Result<String> {
     if let Ok(key) = std::env::var("MCP_RELAY_QUEUE_KEY") {
         if !key.is_empty() {
             return Ok(key);
         }
     }
-    if !config.encrypt_key.is_empty() {
-        return Ok(config.encrypt_key.clone());
+    if !configured_key.is_empty() {
+        return Ok(configured_key.into());
     }
     if !project.join(".git").exists() {
         return Ok(String::new());

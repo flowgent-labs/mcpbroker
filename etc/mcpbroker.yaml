@@ -1,56 +1,33 @@
-# =============================================================================
-#  MCP Broker shared runtime configuration
-#
-#  Framework keys use the AuthGuard layout. Environment overrides use double
-#  underscores, for example MCPBROKER__SERVER__API__API_HTTP_BIND=0.0.0.0:8081.
-#  TLS, storage and cache credential references use the configured secret provider.
-# =============================================================================
+# MCP Broker shared runtime configuration
+# Environment overrides use double underscores, e.g.
+#   MCPBROKER__SERVER__API__BIND=0.0.0.0:8081
+# Each secret_ref names an environment variable. Use --env-file to load a credential bundle.
 
-# Generic HTTP listeners, TLS, request limits, runtime and deployment settings,
-# followed by MCP Broker control-plane and data-plane settings.
 server:
   api:
-    service_name: mcp-broker-api
-    api_http_bind: "127.0.0.1:8081"
-  broker:
-    service_name: mcp-broker
-    api_http_bind: "127.0.0.1:8081"
-  tls:
-    # Set both values to base64-encoded certificate and private key material.
-    certificate_base64: ""
-    private_key_base64: ""
-  shutdown_timeout: 5s
-  request:
-    trusted_proxies: [] # IP, CIDR or DNS entries permitted to forward client addresses.
+    bind: "127.0.0.1:8081"
     max_message_bytes: 8388608
+    response_max_message_bytes: 8388608
     timeout: 30s
-  response:
-    max_message_bytes: 8388608
-  performance:
+    trusted_proxies: []
     worker_threads: 2
     max_in_flight_requests: 64
-  deployment:
-    replica_count: 1
+    shutdown_timeout: 5s
+  broker:
+    bind: "127.0.0.1:8081"
+    max_message_bytes: 8388608
+    response_max_message_bytes: 8388608
+    timeout: 30s
+    write_timeout: 60s  # Upper bound for writing an MCP response.
+    idle_timeout: 120s  # Idle connection timeout.
+    trusted_proxies: []
+    worker_threads: 2
+    max_in_flight_requests: 64
+    shutdown_timeout: 5s
+  tls:
+    certificate_base64: ""
+    secret_ref: ""  # Base64-encoded private key when native TLS is enabled.
 
-  # MCP Broker application settings.
-  mode: local
-  manifests_dir: etc/manifests/mcpserver
-  web_root: web/dist
-  write_timeout_seconds: 60
-  idle_timeout_seconds: 120
-  auth:
-    oidc:
-      enabled: false
-  allowed_origins: []
-  allowed_upstream_hosts: []
-  deploy:
-    allowed_modes: [host]
-    state_dir: data/workloads
-    startup_timeout_seconds: 30
-    image: mcp-broker:local
-    container_port: 8081
-
-# Generic management endpoints, Prometheus metrics and OpenTelemetry export.
 mgmt:
   enabled: false
   host: 127.0.0.1
@@ -69,14 +46,12 @@ mgmt:
     timeout: 5s
     sample_rate: 1.0
 
-# Generic logging format and tracing filter.
 logging:
-  mode: HUMAN # HUMAN | JSON
+  mode: HUMAN
   level: info
 
-# Generic cache selection. The selected backend caches public OIDC metadata.
 cache:
-  provider: Memory # Memory | Redis
+  provider: Memory
   memory:
     initial_capacity: 32
     max_capacity: 65535
@@ -85,8 +60,8 @@ cache:
   redis:
     nodes: []
     username: "default"
-    password: "${MCPBROKER_CACHE_REDIS_PASSWORD}"
-    key_prefix: mcp-broker
+    secret_ref: MCPBROKER_CACHE_REDIS_PASSWORD
+    key_prefix: mcpbroker
     connection_timeout: 3s
     response_timeout: 6s
     retries: 8
@@ -94,69 +69,105 @@ cache:
     min_retry_wait: 1280ms
     read_from_replica: false
 
-# Generic storage selection and per-backend connection pool settings.
 storage:
-  provider: SQLite # SQLite | Postgres
+  provider: SQLite
   sqlite:
-    url: "sqlite://./.sqlite/mcp-broker.db"
+    url: "sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db"
     max_connections: 5
     connect_timeout: 5s
   postgres:
     url: postgresql://postgresql.example.com:5432/mcpbroker?sslmode=verify-full
     username: mcpbroker
-    password: "${MCPBROKER_STORAGE_POSTGRES_PASSWORD}"
+    secret_ref: MCPBROKER_STORAGE_POSTGRES_PASSWORD
     max_connections: 20
     min_connections: 0
     connect_timeout: 5s
     idle_timeout: 10m
     validate_on_acquire: true
 
-# Resolve credential references from environment variables or mounted files.
-secret:
-  provider: Env # Env | File | Kubernetes
-  env:
-    prefix: ""
-  file:
-    directory: etc/secrets
-  kubernetes:
-    mount_path: /var/run/secrets/mcp-broker
-    workload_env_secret: null
-  workload_env: []
-
-# Relay transport, sandbox listener and host-side execution policy.
-relay:
-  transport:
-    type: file_queue
-    file_queue:
-      encrypt_key: ""
-      poll_interval: 500ms
-      outbox_dir_on_vm: .cache
-      inbox_root_on_host: .
-      # Paired absolute mailboxes enable the current MCP Relay app.log/app.out protocol.
-      # mbox_vm_path: /workspace/.cache
-      # mbox_host_path: /srv/projects/.cache
-  proxy:
-    listen: "127.0.0.1:8080"
-    timeout: 60s
-    # poll_interval: 500ms # Inherits relay.transport.file_queue.poll_interval.
-  server:
-    upstream:
-      timeout: 30s
-      strip_meta: true
-    command:
-      timeout: 30s
-      file_max_bytes: 134217728
-      allowlist: {}
-      rules: {}
-      # Alternatively configure permissions.allow, permissions.ask and permissions.deny.
-      # permissions:
-      #   allow: ["Bash(/bin/echo health)"]
-      #   ask: []
-      #   deny: []
-      #   prefix_envs: ["KUBE_", "KUBECONFIG"]
-
-# Identity of the virtual MCP server loaded by the broker subcommand.
 broker:
-  virtual_mcp_server:
-    name: httpbin-mcp
-    manifest: ""
+  manifests_dir: etc/manifests/mcpserver  # VirtualMCPServer files and their referenced OpenAPI schemas.
+  protocol:
+    namespace_separator: "__"  # Shared by Broker and Relay when routing namespaced MCP calls.
+  deploy:
+    allowed_modes: [host]
+    state_dir: data/workloads
+    startup_timeout_seconds: 30
+    workload_env: []
+
+relayer:
+  transport:
+    type: FILE  # FILE | CONNECT
+    file: # File-based queue.
+      secret_ref: ""  # Empty uses MCP_RELAY_QUEUE_KEY or the host-generated workspace key file.
+      poll_interval: 500ms
+      mbox_vm_path: "/workspace/.cache"  # Absolute mailbox path inside the VM mount.
+      mbox_host_path: 'C:\workspace\my-projects\.cache'  # Absolute mailbox path on the host.
+    connect: # Standard HTTP CONNECT.
+      listen: "127.0.0.1:8081"  # Used when transport.type is CONNECT.
+      timeout: 60s
+  backends:
+    # Enable forwarding by adding a named backend.
+    # sonarqube:
+    #   kind: upstream
+    #   url: https://sonarqube.example.com/mcp
+    #   auth_header: Authorization
+    #   secret_ref: SONAR_TOKEN
+    #   strip_meta: false  # Preserve all original protocol metadata.
+    # relay-west:
+    #   kind: relay
+    #   endpoint: https://relay-west.internal.example.com/mcp
+    #   timeout: 45s
+    command-exec:
+      kind: command
+      timeout: 30s
+      file_max_bytes: 134217728  # 128 MiB
+      permissions:
+        prefix_envs: ["KUBE_", "KUBECONFIG"]
+        # An explicit allow list replaces the defaults. Use [] to disable commands.
+        allow:
+          - "Bash(kubectl *)"
+          - "Bash(gcloud *)"
+          - "Bash(make *)"
+          - "Bash(cargo build *)"
+          - "Bash(cargo check *)"
+          - "Bash(cargo test *)"
+          - "Bash(go *)"
+          - "Bash(java *)"
+          - "Bash(mvn *)"
+          - "Bash(mvnw *)"
+          - "Bash(gradle *)"
+          - "Bash(gradlew *)"
+          - "WebFetch(domain:github.com)"
+        deny:
+          - "Read(.credentials)"
+          - "Read(./.env)"
+          - "Read(./.env.*)"
+          - "Read(./secrets/**)"
+          - "Read(.claude/settings.json)"
+      # Per-executable flag lists replace the default flag list, where present.
+      # allowed_flags:
+      #   my-command: ["--project", "--format"]
+
+    # Optional lifecycle rule for the Flink example. Review its kubeconfig and keep writes disabled until approved.
+    # flink-lifecycle:
+    #   kind: command
+    #   stdin:
+    #     kubectl_flink: {kind: flink_deployment, namespace: flink}
+    #   rules:
+    #     kubectl_flink:
+    #       program: /usr/local/bin/kubectl
+    #       env: {KUBECONFIG: /etc/secrets/flink-kubeconfig}
+    #       argv:
+    #         - [--namespace=flink, --request-timeout=25s, create, -f, '-', --dry-run=client, -o, json]
+    #         - [--namespace=flink, --request-timeout=15s, get, flinkdeployments.flink.apache.org, '--field-selector=metadata.name=*', -o, json]
+    #       write_argv:
+    #         - [--namespace=flink, --request-timeout=25s, apply, -f, '-']
+    #         - [--namespace=flink, --request-timeout=25s, delete, 'flinkdeployments.flink.apache.org/*', --ignore-not-found=true, --wait=false]
+    #       allow_write: false
+
+  # The Bridge runs in the sandbox or VM with the file transport.
+  bridge:
+    listen: '127.0.0.1:8080'
+    timeout: 60s
+    poll_interval: 500ms  # Omit to inherit transport.file.poll_interval.

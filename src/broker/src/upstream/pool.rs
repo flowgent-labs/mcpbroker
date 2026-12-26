@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use mcp_broker_common::model::PoolPolicy;
+use mcpbroker_common::model::{BackendTls, PoolPolicy};
 use tokio::sync::Semaphore;
 
 pub(super) struct Pool {
@@ -11,7 +11,7 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    pub(super) fn new(policy: &PoolPolicy) -> Result<Self> {
+    pub(super) fn new(policy: &PoolPolicy, tls: Option<&BackendTls>) -> Result<Self> {
         let option = |time: Duration| (!time.is_zero()).then_some(time);
         let mut client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -30,6 +30,9 @@ impl Pool {
         }
         if !policy.force_http2 {
             client = client.http1_only();
+        }
+        if let Some(tls) = tls {
+            client = tls.configure(client)?;
         }
         Ok(Self {
             client: client.build()?,

@@ -1,9 +1,16 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{ensure, Result};
-use mcp_broker_common::{
-    config::CommandConfig,
-    model::rpc::{JsonRpcRequest, RpcError},
+use mcpbroker_common::{
+    config::{CommandConfig, CommandStdinPolicy},
+    model::{
+        command::decode_command_stdin,
+        permissions::{denied, Permissions},
+        rpc::RpcError,
+    },
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,6 +19,7 @@ use super::{
     artifact::{self, Artifacts},
     policy::{invalid, normalize_shell, Policy},
     process::Process,
+    shell, stdin,
 };
 
 pub(crate) struct Runner {
@@ -20,6 +28,7 @@ pub(crate) struct Runner {
     process: Process,
     artifacts: Artifacts,
     file_max_bytes: usize,
+    stdin: BTreeMap<String, CommandStdinPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +40,8 @@ struct Params {
     #[serde(default)]
     env: BTreeMap<String, String>,
     output: Option<Output>,
+    #[serde(default)]
+    stdin_base64: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -40,6 +51,33 @@ struct Output {
     stream: String,
     path: String,
     max_bytes: usize,
+}
+
+pub(crate) fn screen_remote(
+    permissions: &Permissions,
+    arguments: &Value,
+    project: &Path,
+) -> Result<(), RpcError> {
+    let params =
+        Params::deserialize(arguments).map_err(|_| invalid("invalid command arguments"))?;
+    let mode = normalize_shell(&params.shell).ok_or_else(|| invalid("unknown shell"))?;
+    let tool = match mode {
+        "bash" => "Bash",
+        "powershell" => "PowerShell",
+        _ => "WinDOS",
+    };
+    let target = shell::target(mode, &params.command);
+    permissions.authorize(
+        tool,
+        &[&params.command, target],
+        shell::basename(target),
+        &params.args,
+        project,
+    )?;
+    if params.env.keys().any(|key| !permissions.allows_env(key)) {
+        return Err(denied("command environment variable is not approved"));
+    }
+    Ok(())
 }
 
 impl Runner {
@@ -55,6 +93,7 @@ impl Runner {
         );
         let timeout = settings.timeout;
         let file_max_bytes = settings.file_max_bytes;
+        let stdin = settings.stdin.clone();
         let policy = Policy::new(settings)?;
         Ok(Self {
             policy,
@@ -62,14 +101,16 @@ impl Runner {
             process: Process::new(project, timeout),
             artifacts: Artifacts::new(artifacts, vm_artifacts),
             file_max_bytes,
+            stdin,
         })
     }
 
     pub(crate) async fn run(
         &self,
-        request: &JsonRpcRequest,
+        arguments: &Value,
+        request_id: &Value,
     ) -> std::result::Result<Value, RpcError> {
-        let mut params: Params = serde_json::from_value(request.params.clone())
+        let mut params = Params::deserialize(arguments)
             .map_err(|_| invalid("shell and command are required; arguments must be strings"))?;
         params.shell = normalize_shell(&params.shell)
             .ok_or_else(|| invalid("unknown shell"))?
@@ -90,6 +131,8 @@ impl Runner {
         let ext = artifact::extension(&output.path).ok_or_else(|| {
             invalid("output.path must be relative and use an alphanumeric extension")
         })?;
+        let data = decode_command_stdin(&params.stdin_base64)
+            .map_err(|error| invalid(error.to_string()))?;
         let (program, environment) = self.policy.authorize(
             &params.shell,
             &params.command,
@@ -97,7 +140,14 @@ impl Runner {
             &params.env,
             &self.project,
         )?;
-        let filename = artifact::filename(request.id.as_ref(), ext);
+        let data = stdin::authorize(
+            data,
+            self.stdin.get(&params.command),
+            &program,
+            &params.command,
+            &params.args,
+        )?;
+        let filename = artifact::filename(Some(request_id), ext);
         let limit = if output.max_bytes == 0 {
             self.file_max_bytes
         } else {
@@ -106,11 +156,11 @@ impl Runner {
         let execution = async {
             let mut artifact = self.artifacts.create(&filename).await?;
             tracing::info!(
-                request_id = ?request.id, shell = params.shell, command = params.command,
+                request_id = ?request_id, shell = params.shell, command = params.command,
                 executable = %program.display(), argv = ?params.args, "start host command"
             );
             let (exit_code, timed_out, capture) = self.process
-                .execute(program, &params.args, environment, &mut artifact.file, (limit, stdout_only))
+                .execute(program, &params.args, environment, &data, &mut artifact.file, (limit, stdout_only))
                 .await?;
             let failure = if timed_out {
                 Some(("command timed out", "timeout"))
@@ -126,11 +176,14 @@ impl Runner {
                 "stdout": String::from_utf8_lossy(&capture.stdout),
                 "stderr": String::from_utf8_lossy(&capture.stderr),
             });
+            if output.mode != "file" && capture.inline_truncated {
+                result["truncated"] = json!(true);
+            }
             if !stdout_only || failure.is_none() {
                 result["artifact"] = artifact.publish(&capture, stdout_only).await?;
             }
-            tracing::info!(request_id = ?request.id, command = params.command, exit_code, "host command finished");
-            tracing::debug!(request_id = ?request.id, stdout = ?result["stdout"], stderr = ?result["stderr"], "host command output");
+            tracing::info!(request_id = ?request_id, command = params.command, exit_code, "host command finished");
+            tracing::debug!(request_id = ?request_id, stdout = ?result["stdout"], stderr = ?result["stderr"], "host command output");
             Ok::<_, anyhow::Error>((result, failure))
         }.await;
         let (mut result, failure) = execution.map_err(|error| {

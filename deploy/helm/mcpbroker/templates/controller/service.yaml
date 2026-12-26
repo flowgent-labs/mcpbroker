@@ -1,0 +1,19 @@
+{{- $mgmt := .Values.mcpbroker.config.mgmt }}
+{{- if and .Values.mcpbroker.controller.enabled $mgmt.enabled $mgmt.metrics.enabled }}
+{{- $role := dict "root" . "role" "controller" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mcpbroker.roleName" $role }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+    mcpbroker.io/metrics: "true"
+spec:
+  selector:
+    {{- include "mcpbroker.selector" $role | nindent 4 }}
+  ports:
+    - name: mgmt
+      port: {{ $mgmt.port }}
+      targetPort: mgmt
+{{- end }}

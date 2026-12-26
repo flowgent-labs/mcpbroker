@@ -1,55 +1,68 @@
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, time::Instant};
 
 use anyhow::{ensure, Result};
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
+    apm::metrics::Metrics,
     auth::oidc::Identity,
-    config::ServerConfig,
+    config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
-        Manifest,
+        Manifest, NamespaceSeparator,
     },
     route::request::{origin_allowed, read_body},
 };
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use crate::handler::tools::ToolService;
+use crate::{artifact::Artifacts, handler::tools::ToolService, tfs::Tfs};
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub(crate) struct McpState {
     tools: ToolService,
     permits: Semaphore,
-    server: ServerConfig,
+    http: HttpRoleConfig,
+    allowed_origins: Vec<String>,
+    metrics: Arc<Metrics>,
 }
 
 impl McpState {
     pub(super) fn response_limit(&self) -> usize {
-        self.server.response.max_message_bytes
+        self.http.response_max_message_bytes
     }
 
-    pub(crate) fn new(manifest: Manifest, server: ServerConfig) -> Result<Arc<Self>> {
+    pub(crate) fn new(
+        manifest: Manifest,
+        http: HttpRoleConfig,
+        config: &BrokerConfig,
+        separator: NamespaceSeparator,
+        artifacts: Option<Arc<Artifacts>>,
+        tfs: Option<Arc<Tfs>>,
+        metrics: Arc<Metrics>,
+    ) -> Result<Arc<Self>> {
         ensure!(
-            server.performance.max_in_flight_requests > 0
-                && server.performance.max_in_flight_requests <= Semaphore::MAX_PERMITS,
-            "invalid server.performance.max_in_flight_requests"
+            http.max_in_flight_requests > 0
+                && http.max_in_flight_requests <= Semaphore::MAX_PERMITS,
+            "invalid server.broker.max_in_flight_requests"
         );
         Ok(Arc::new(Self {
-            tools: ToolService::new(manifest, &server)?,
-            permits: Semaphore::new(server.performance.max_in_flight_requests),
-            server,
+            tools: ToolService::new(manifest, &http, config, separator, artifacts, tfs)?,
+            permits: Semaphore::new(http.max_in_flight_requests),
+            http,
+            allowed_origins: config.allowed_origins.clone(),
+            metrics,
         }))
     }
 }
 
 pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request) -> Response {
-    if !origin_allowed(request.headers(), &service.server.allowed_origins) {
+    if !origin_allowed(request.headers(), &service.allowed_origins) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if request
@@ -75,10 +88,21 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
         .get::<Identity>()
         .cloned()
         .unwrap_or_default();
+    let session_id = request.headers().get("mcp-session-id").cloned();
+    if session_id.as_ref().is_some_and(|id| {
+        id.as_bytes().is_empty()
+            || id.as_bytes().len() > 256
+            || !id
+                .as_bytes()
+                .iter()
+                .all(|byte| (0x21..=0x7e).contains(byte))
+    }) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let bytes = read_body(
         request.into_body(),
-        service.server.request.max_message_bytes,
-        service.server.request.timeout,
+        service.http.max_message_bytes,
+        service.http.timeout,
     )
     .await;
     let bytes = match bytes {
@@ -98,27 +122,48 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
     let Some(id) = request.id.clone() else {
         return StatusCode::ACCEPTED.into_response();
     };
-    let call = dispatch(&service.tools, &request, identity);
-    let seconds = service.server.write_timeout_seconds;
-    let outcome = if seconds > 0 {
-        match tokio::time::timeout(Duration::from_secs(seconds), call).await {
+    let started = (request.method == "tools/call").then(Instant::now);
+    let call = dispatch(&service.tools, &request, identity, session_id);
+    let timeout = service.http.write_timeout;
+    let outcome = if !timeout.is_zero() {
+        match tokio::time::timeout(timeout, call).await {
             Ok(outcome) => outcome,
             Err(_) => {
+                if let Some(started) = started {
+                    service.metrics.record_tool_call(started.elapsed(), false);
+                }
                 return json_rpc(
                     StatusCode::GATEWAY_TIMEOUT,
                     id,
                     Err(RpcError::new(-32000, "MCP request timed out")),
-                )
+                );
             }
         }
     } else {
         call.await
     };
-    json_rpc(StatusCode::OK, id, outcome)
+    if let Some(started) = started {
+        let succeeded = outcome
+            .as_ref()
+            .is_ok_and(|result| result.get("isError").and_then(Value::as_bool) != Some(true));
+        service
+            .metrics
+            .record_tool_call(started.elapsed(), succeeded);
+    }
+    let initialize = request.method == "initialize" && outcome.is_ok();
+    let mut response = json_rpc(StatusCode::OK, id, outcome);
+    if initialize {
+        let session = uuid::Uuid::now_v7().to_string();
+        response.headers_mut().insert(
+            "mcp-session-id",
+            HeaderValue::from_str(&session).expect("UUID header"),
+        );
+    }
+    response
 }
 
 pub(super) async fn get(State(service): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {
-    if origin_allowed(&headers, &service.server.allowed_origins) {
+    if origin_allowed(&headers, &service.allowed_origins) {
         StatusCode::METHOD_NOT_ALLOWED
     } else {
         StatusCode::FORBIDDEN
@@ -129,6 +174,7 @@ async fn dispatch(
     tools: &ToolService,
     request: &JsonRpcRequest,
     identity: Identity,
+    session_id: Option<HeaderValue>,
 ) -> std::result::Result<Value, RpcError> {
     match request.method.as_str() {
         "initialize" => {
@@ -149,7 +195,7 @@ async fn dispatch(
             let tools: Vec<_> = tools.exposed().collect();
             Ok(json!({"tools":tools}))
         }
-        "tools/call" => tools.call(request, identity).await,
+        "tools/call" => tools.call(request, identity, session_id).await,
         _ => Err(RpcError::new(-32601, "method not found")),
     }
 }

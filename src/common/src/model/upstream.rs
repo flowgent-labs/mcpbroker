@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Upstream {
     pub endpoint: String,
+    #[serde(default = "super::tool::enabled")]
+    pub enable_mcp_session_forward: bool,
     #[serde(default)]
     pub auth: UpstreamAuth,
 }
@@ -13,8 +15,23 @@ pub struct Upstream {
 #[serde(default, deny_unknown_fields)]
 pub struct UpstreamAuth {
     pub oidc: UpstreamOidc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
     #[serde(rename = "static")]
     pub static_auth: StaticAuth,
+}
+
+impl UpstreamAuth {
+    pub fn configured(&self) -> bool {
+        self.oidc.enabled
+            || self.env.is_some()
+            || self.static_auth.web_token_env.is_some()
+            || self.static_auth.web_token_file.is_some()
+            || self.static_auth.cookie_token_env.is_some()
+            || self.static_auth.cookie_token_file.is_some()
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

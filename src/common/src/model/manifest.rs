@@ -10,9 +10,13 @@ use serde_json::Value;
 use crate::config::{AuthConfig, Performance};
 
 use super::{
+    backend::{
+        validate_backend_name, validate_namespace, Backend, BackendKind, NamespaceSeparator,
+        RELAY_NAMESPACE_SEPARATOR,
+    },
     egress::HttpMiddleware,
-    pipeline::{validate_pipeline, VirtualTool},
-    tool::NativeTool,
+    pipeline::{validate_hops, validate_pipeline, VirtualTool},
+    tool::{NativeTool, NativeToolExpose, NativeToolGroup},
     upstream::{url, Upstream},
 };
 
@@ -59,11 +63,70 @@ pub struct ManifestSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthConfig>,
     pub performance: Performance,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub upstream: BTreeMap<String, Upstream>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub backends: BTreeMap<String, Backend>,
+    #[serde(rename = "nativeTools", skip_serializing_if = "Option::is_none")]
+    pub native_tool_groups: Option<Vec<NativeToolGroup>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expose: Option<NativeToolExpose>,
+    #[serde(rename = "resolvedNativeTools", skip_serializing_if = "Vec::is_empty")]
     pub native_tools: Vec<NativeTool>,
     pub virtual_tools: Vec<VirtualTool>,
-    pub command_relay_endpoint: Option<String>,
     pub middleware: HttpMiddleware,
+}
+
+impl ManifestSpec {
+    pub fn needs_native_tools(&self) -> bool {
+        self.native_tools.is_empty()
+            && self.native_tool_groups.as_ref().map_or_else(
+                || {
+                    self.backends.get("default").is_some_and(|backend| {
+                        backend.openapi.is_some() || backend.openapi_path.is_some()
+                    })
+                },
+                |groups| !groups.is_empty(),
+            )
+    }
+
+    pub fn effective_upstreams(&self) -> Result<BTreeMap<String, Upstream>> {
+        let mut result = self.upstream.clone();
+        for (name, backend) in &self.backends {
+            if backend.kind != BackendKind::Upstream {
+                result.remove(name);
+                continue;
+            }
+            if self
+                .transport_relay(backend)?
+                .is_some_and(|(_, relay)| relay.relay_protocol.is_none())
+            {
+                result.remove(name);
+            } else {
+                result.insert(name.clone(), backend.upstream()?);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn transport_relay<'a>(
+        &'a self,
+        backend: &'a Backend,
+    ) -> Result<Option<(&'a str, &'a Backend)>> {
+        let Some(name) = backend.relay_name() else {
+            return Ok(None);
+        };
+        validate_backend_name(name)?;
+        let relay = self
+            .backends
+            .get(name)
+            .with_context(|| format!("unknown relay transport {name}"))?;
+        ensure!(
+            relay.kind == BackendKind::Relay,
+            "transport {name} must reference a relay backend"
+        );
+        Ok(Some((name, relay)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -121,6 +184,11 @@ impl Manifest {
     pub fn from_resource(mut data: Value) -> Result<Self> {
         if let Some(resource) = data.as_object_mut() {
             resource.remove("status");
+            if let Some(spec) = resource.get_mut("spec").and_then(Value::as_object_mut) {
+                if spec.get("commandRelayEndpoint").is_some_and(Value::is_null) {
+                    spec.remove("commandRelayEndpoint");
+                }
+            }
             if let Some(metadata) = resource.get_mut("metadata").and_then(Value::as_object_mut) {
                 for key in [
                     "creationTimestamp",
@@ -147,7 +215,45 @@ impl Manifest {
     pub fn read(path: &Path) -> Result<Self> {
         let source =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(&source).with_context(|| format!("validate {}", path.display()))
+        let mut manifest =
+            Self::parse(&source).with_context(|| format!("validate {}", path.display()))?;
+        crate::openapi::resolve_manifest(&mut manifest, &crate::openapi::SchemaRoot::file(path))?;
+        Ok(manifest)
+    }
+
+    pub(crate) fn from_stored(mut data: Value) -> Result<Self> {
+        if let Some(spec) = data.get_mut("spec").and_then(Value::as_object_mut) {
+            if spec
+                .get("nativeTools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| {
+                    !tools.is_empty() && tools.iter().all(|tool| tool.get("name").is_some())
+                })
+                && !spec.contains_key("resolvedNativeTools")
+            {
+                let tools = spec.remove("nativeTools").expect("existing native tools");
+                spec.insert("resolvedNativeTools".into(), tools);
+            }
+        }
+        Self::from_resource(data)
+    }
+
+    pub fn matches_definition(&self, definition: &Self) -> Result<bool> {
+        let mut current = serde_json::to_value(self)?;
+        if definition.spec.needs_native_tools() {
+            if let Some(spec) = current["spec"].as_object_mut() {
+                spec.remove("resolvedNativeTools");
+            }
+        }
+        Ok(current == serde_json::to_value(definition)?)
+    }
+
+    pub fn validate_resolved(&self) -> Result<()> {
+        ensure!(
+            !self.spec.needs_native_tools(),
+            "native tools have not been resolved"
+        );
+        self.validate()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -164,7 +270,39 @@ impl Manifest {
             self.spec.performance.max_concurrency != Some(0),
             "max_concurrency must be positive"
         );
-        for upstream in self.spec.upstream.values() {
+        for (name, backend) in &self.spec.backends {
+            validate_backend_name(name)?;
+            ensure!(
+                (backend.openapi.is_none() && backend.openapi_path.is_none())
+                    || backend.kind == BackendKind::Upstream,
+                "OpenAPI schema requires upstream backend {name}"
+            );
+            ensure!(
+                backend.openapi.is_none() || backend.openapi_path.is_none(),
+                "backend {name} must configure only one of openapi or openapi_path"
+            );
+            self.validate_backend(backend)
+                .with_context(|| format!("backend {name}"))?;
+        }
+        let effective = self.spec.effective_upstreams()?;
+        if let Some(expose) = &self.spec.expose {
+            expose.validate()?;
+        }
+        for group in self.spec.native_tool_groups.iter().flatten() {
+            ensure!(
+                self.spec
+                    .backends
+                    .get(&group.backend)
+                    .is_some_and(|backend| backend.kind == BackendKind::Upstream)
+                    && effective.contains_key(&group.backend),
+                "nativeTools backend {:?} must name an HTTP upstream backend",
+                group.backend
+            );
+            if let Some(expose) = &group.expose {
+                expose.validate()?;
+            }
+        }
+        for upstream in effective.values() {
             url(&upstream.endpoint)?;
             if upstream.auth.oidc.enabled {
                 url(&upstream.auth.oidc.discovery_url)?;
@@ -174,16 +312,18 @@ impl Manifest {
                 );
             }
         }
-        if let Some(endpoint) = &self.spec.command_relay_endpoint {
-            url(endpoint)?;
-        }
         let mut names = BTreeSet::new();
-        for tool in self
+        for (tool, local_only, namespace) in self
             .spec
             .native_tools
             .iter()
-            .map(|item| &item.tool)
-            .chain(self.spec.virtual_tools.iter().map(|item| &item.tool))
+            .map(|item| (&item.tool, false, None))
+            .chain(
+                self.spec
+                    .virtual_tools
+                    .iter()
+                    .map(|item| (&item.tool, item.contains_proxy(), item.namespace.as_deref())),
+            )
         {
             ensure!(
                 !tool.name.is_empty()
@@ -195,9 +335,12 @@ impl Manifest {
                 "invalid tool name {}",
                 tool.name
             );
+            if let Some(namespace) = namespace {
+                validate_namespace(namespace, RELAY_NAMESPACE_SEPARATOR)?;
+            }
             ensure!(
-                names.insert(tool.name.to_ascii_lowercase()),
-                "duplicate tool {}",
+                names.insert((namespace, tool.name.as_str())),
+                "duplicate published tool name {}",
                 tool.name
             );
             ensure!(
@@ -205,14 +348,15 @@ impl Manifest {
                 "tool {} input schema must be an object schema",
                 tool.name
             );
-            jsonschema::validator_for(&tool.input_schema)
-                .map_err(|e| anyhow::anyhow!("tool {}: {e}", tool.name))?;
+            super::input_validator(&tool.input_schema, local_only)
+                .with_context(|| format!("tool {}", tool.name))?;
         }
         for native in &self.spec.native_tools {
             ensure!(
-                self.spec.upstream.contains_key(&native.upstream),
-                "tool {} has an unknown upstream",
-                native.tool.name
+                effective.contains_key(&native.backend),
+                "tool {} has an unknown HTTP backend {:?}",
+                native.tool.name,
+                native.backend
             );
             reqwest::Method::from_bytes(native.method.as_bytes())?;
             ensure!(
@@ -222,8 +366,163 @@ impl Manifest {
             );
         }
         for virtual_tool in self.spec.virtual_tools.iter().filter(|tool| tool.enabled) {
+            if virtual_tool.contains_proxy() {
+                ensure!(
+                    virtual_tool.tool.input_schema["type"] == "object",
+                    "proxy input_schema must declare type: object"
+                );
+            }
             validate_pipeline(&self.spec, &virtual_tool.pipeline, false, 0)
                 .with_context(|| format!("tool {}", virtual_tool.tool.name))?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_routing(&self, separator: NamespaceSeparator) -> Result<()> {
+        let separator = separator.as_str();
+        for (name, backend) in &self.spec.backends {
+            validate_namespace(name, separator)?;
+            for hop in &backend.via {
+                validate_namespace(hop, separator)?;
+            }
+        }
+        let mut names: BTreeSet<_> = self
+            .spec
+            .native_tools
+            .iter()
+            .map(|tool| tool.tool.name.clone())
+            .collect();
+        for tool in &self.spec.virtual_tools {
+            let mut pipeline = vec![tool.pipeline.as_slice()];
+            while let Some(steps) = pipeline.pop() {
+                for step in steps {
+                    for hop in &step.spec.via {
+                        validate_namespace(hop, separator)?;
+                    }
+                    pipeline.push(&step.spec.pipeline);
+                }
+            }
+            let name = if let Some(namespace) = &tool.namespace {
+                validate_namespace(namespace, separator)?;
+                format!("{namespace}{separator}{}", tool.tool.name)
+            } else {
+                tool.tool.name.clone()
+            };
+            ensure!(
+                names.insert(name.clone()),
+                "duplicate published tool name {name}"
+            );
+        }
+        Ok(())
+    }
+    fn validate_backend(&self, backend: &Backend) -> Result<()> {
+        let relay = self.spec.transport_relay(backend)?;
+        let connect =
+            relay.is_some_and(|(_, peer)| peer.relay_protocol.as_deref() == Some("connect"));
+        ensure!(
+            backend
+                .relay_protocol
+                .as_deref()
+                .is_none_or(|protocol| backend.kind == BackendKind::Relay && protocol == "connect"),
+            "relay_protocol must be connect on a relay backend"
+        );
+        if let Some(timeout) = &backend.timeout {
+            ensure!(
+                !humantime::parse_duration(timeout)?.is_zero(),
+                "backend timeout must be positive"
+            );
+        }
+        ensure!(
+            backend.file_max_bytes != Some(0),
+            "backend file_max_bytes must be positive"
+        );
+        ensure!(
+            backend.kind == BackendKind::Command
+                || (backend.permissions.is_none() && backend.file_max_bytes.is_none()),
+            "permissions and file_max_bytes require a command backend"
+        );
+        if backend.kind == BackendKind::Relay {
+            ensure!(
+                backend.transport.is_none(),
+                "relay cannot specify transport"
+            );
+        }
+        ensure!(
+            backend.kind == BackendKind::Upstream || backend.strip_meta.is_none(),
+            "strip_meta requires an upstream backend"
+        );
+        if backend.kind == BackendKind::Command {
+            ensure!(
+                backend.transport.is_some(),
+                "command backend requires transport"
+            );
+            if relay.is_none() {
+                ensure!(
+                    backend.endpoint.is_empty() && backend.auth.is_none() && backend.tls.is_none(),
+                    "local command cannot configure endpoint, auth or tls"
+                );
+                ensure!(
+                    backend.permissions.is_some(),
+                    "local command requires permissions"
+                );
+            } else {
+                ensure!(
+                    connect == !backend.endpoint.is_empty(),
+                    "command endpoint is required for CONNECT and reserved for CONNECT"
+                );
+            }
+            if let Some(permissions) = &backend.permissions {
+                super::permissions::Permissions::new(permissions.clone().into())?;
+            }
+        }
+        if !backend.via.is_empty() {
+            let (name, _) = relay.context("backend via requires a relay transport")?;
+            ensure!(
+                !connect,
+                "CONNECT uses the relay topology for additional hops"
+            );
+            validate_hops(name, &backend.via, RELAY_NAMESPACE_SEPARATOR)?;
+        }
+        let target = if backend.kind != BackendKind::Command || connect {
+            let upstream = backend.upstream()?;
+            let endpoint = url(&upstream.endpoint)?;
+            ensure!(
+                !connect || endpoint.scheme() == "https",
+                "CONNECT requires an HTTPS target"
+            );
+            Some(endpoint)
+        } else {
+            relay.map(|(_, peer)| url(&peer.endpoint)).transpose()?
+        };
+        if let Some(tls) = &backend.tls {
+            tls.validate(
+                target
+                    .as_ref()
+                    .context("backend TLS requires an endpoint")?,
+            )?;
+        }
+        if let Some((_, peer)) = relay.filter(|_| connect) {
+            if url(&peer.endpoint)?.scheme() == "https" {
+                ensure!(
+                    peer.tls.as_ref().is_none_or(|tls| !tls.customized())
+                        && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),
+                    "HTTPS CONNECT requires system TLS trust on both hops"
+                );
+            }
+        }
+        if let Some(auth) = backend.auth.as_ref().filter(|auth| auth.oidc.enabled) {
+            url(&auth.oidc.discovery_url)?;
+            ensure!(
+                !auth.oidc.client_id.is_empty(),
+                "upstream OIDC requires a client_id"
+            );
+        }
+        if relay.is_some() && !connect {
+            ensure!(
+                backend.auth.as_ref().is_none_or(|auth| !auth.configured())
+                    && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),
+                "RPC relay target TLS and credentials belong in relayer.backends; configure the channel on the relay backend"
+            );
         }
         Ok(())
     }

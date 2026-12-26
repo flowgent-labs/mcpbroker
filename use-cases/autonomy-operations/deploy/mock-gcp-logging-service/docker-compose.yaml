@@ -1,0 +1,5 @@
+services:
+  mock-gcp-logging-service:
+    profiles: [live-troubleshooting]
+    image: mcpbroker-mock-gcp-logging-serviceocal
+    build: .

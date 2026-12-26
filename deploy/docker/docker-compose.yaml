@@ -1,6 +1,6 @@
 # Shared local stack. Use the existing image built from deploy/docker/Dockerfile.
 x-runtime: &runtime
-  image: ${MCPBROKER_IMAGE:-mcp-broker:local}
+  image: ${MCPBROKER_IMAGE:-mcpbroker:local}
   entrypoint: [/bin/sh, /etc/mcpbroker-entrypoint.sh]
 
 services:
@@ -13,7 +13,7 @@ services:
     volumes:
       - ./config/mcpbroker-entrypoint.sh:/etc/mcpbroker-entrypoint.sh:ro
       - ${MCPBROKER_CONFIG_FILE:-./config/mcpbroker.yaml}:/etc/mcpbroker/mcpbroker.yaml:ro
-      - sqlite:/opt/mcp-broker/.sqlite
+      - sqlite:/opt/mcpbroker/.sqlite
     ports:
       - 127.0.0.1:${MCPBROKER_API_PORT:-8081}:8081
     depends_on:
@@ -21,7 +21,7 @@ services:
       postgresql: {condition: service_healthy, required: false}
   broker:
     <<: *runtime
-    command: [--config, /etc/mcpbroker/mcpbroker.yaml, broker]
+    command: [--config, /etc/mcpbroker/mcpbroker.yaml, broker, --manifest, /opt/mcpbroker/etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml]
     env_file:
       - path: ${MCPBROKER_BROKER_ENV_FILE:-./mcpbroker-broker.env}
         required: false

@@ -1,1 +1,2 @@
 -- This schema has no initial rows.
+-- Deployment-specific desired manifests are supplied by subsequent migrations.

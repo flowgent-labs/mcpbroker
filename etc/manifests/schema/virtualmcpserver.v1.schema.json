@@ -137,25 +137,25 @@
         "nativeTools": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/nativeTool"
+            "$ref": "#/$defs/nativeToolGroup"
           }
         },
+        "expose": {"$ref": "#/$defs/nativeToolExpose"},
         "virtualTools": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/virtualTool"
           }
         },
-        "commandRelayEndpoint": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "uri"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "backends": {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              {"pattern": "^[A-Za-z0-9_-]+$"},
+              {"not": {"pattern": "__|_$|relay-proxy$|^local$"}}
+            ]
+          },
+          "additionalProperties": {"$ref": "#/$defs/backend"}
         },
         "middleware": {
           "type": "object",
@@ -179,6 +179,97 @@
     }
   },
   "$defs": {
+    "backend": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["upstream", "relay", "command"]},
+        "endpoint": {"type": "string", "pattern": "^https?://"},
+        "openapi_path": {"type": "string", "minLength": 1},
+        "openapi": {"type": "object"},
+        "transport": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "not": {"pattern": "__|_$|relay-proxy$"}
+        },
+        "tls": {"$ref": "#/$defs/backendTls"},
+        "strip_meta": {"type": "boolean"},
+        "auth": {"type": "object"},
+        "enable_mcp_session_forward": {"type": "boolean"},
+        "relay_protocol": {"const": "connect"},
+        "via": {"type": "array", "maxItems": 4, "uniqueItems": true, "items": {"type": "string"}},
+        "timeout": {"type": "string"},
+        "file_max_bytes": {"type": "integer", "minimum": 1},
+        "permissions": {"$ref": "#/$defs/backendPermissions"}
+      },
+      "allOf": [
+        {
+          "if": {"anyOf": [{"required": ["openapi"]}, {"required": ["openapi_path"]}]},
+          "then": {
+            "properties": {"kind": {"const": "upstream"}},
+            "not": {"required": ["openapi", "openapi_path"]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "relay"}}},
+          "then": {
+            "required": ["endpoint"],
+            "not": {"anyOf": [{"required": ["transport"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}, {"required": ["via"]}, {"required": ["strip_meta"]}]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "upstream"}}},
+          "then": {
+            "required": ["endpoint"],
+            "not": {"anyOf": [{"required": ["relay_protocol"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "command"}}},
+          "then": {
+            "required": ["transport"],
+            "not": {"anyOf": [{"required": ["relay_protocol"]}, {"required": ["strip_meta"]}]},
+            "if": {"properties": {"transport": {"const": "local"}}},
+            "then": {
+              "required": ["permissions"],
+              "not": {"anyOf": [{"required": ["auth"]}, {"required": ["tls"]}, {"required": ["endpoint"]}, {"required": ["via"]}]}
+            }
+          }
+        }
+      ]
+    },
+    "backendTls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "verify": {"const": true, "default": true},
+        "ca_cert": {"type": "string"},
+        "client_cert": {"type": "string"},
+        "client_key": {"type": "string"},
+        "server_name": {"type": "string"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["client_cert"], "properties": {"client_cert": {"minLength": 1}}},
+          "then": {"required": ["client_key"], "properties": {"client_key": {"minLength": 1}}}
+        },
+        {
+          "if": {"required": ["client_key"], "properties": {"client_key": {"minLength": 1}}},
+          "then": {"required": ["client_cert"], "properties": {"client_cert": {"minLength": 1}}}
+        }
+      ]
+    },
+    "backendPermissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prefix_envs": {"type": "array", "items": {"type": "string"}},
+        "allow": {"type": "array", "items": {"type": "string"}},
+        "deny": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "frontOidc": {
       "type": "object",
       "additionalProperties": false,
@@ -223,6 +314,7 @@
           "type": "string",
           "format": "uri"
         },
+        "enable_mcp_session_forward": {"type": "boolean", "default": true},
         "auth": {
           "type": "object",
           "additionalProperties": false,
@@ -315,109 +407,28 @@
         }
       }
     },
-    "nativeTool": {
+    "nativeToolGroup": {
+      "type": "object",
+      "required": ["backend"],
+      "additionalProperties": false,
+      "properties": {
+        "backend": {"type": "string", "minLength": 1},
+        "openapi_path": {"type": "string", "minLength": 1},
+        "expose": {"$ref": "#/$defs/nativeToolExpose"}
+      }
+    },
+    "nativeToolExpose": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "name",
-        "method",
-        "path"
-      ],
       "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
-        },
-        "description": {
-          "type": "string"
-        },
-        "inputSchema": {
-          "type": "object",
-          "required": [
-            "type"
-          ],
-          "properties": {
-            "type": {
-              "const": "object"
-            }
-          }
-        },
-        "annotations": {
-          "anyOf": [
-            {
-              "type": "object",
-              "additionalProperties": {}
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "exposed": {
-          "type": "boolean"
-        },
-        "upstream": {
-          "type": "string"
-        },
-        "method": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string",
-          "pattern": "^/([^/]|$)"
-        },
-        "parameters": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "in"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "in": {
-                "enum": [
-                  "path",
-                  "query",
-                  "header",
-                  "cookie",
-                  "formData"
-                ]
-              },
-              "style": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "explode": {
-                "anyOf": [
-                  {
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "bodyContentTypes": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
+        "includes": {"type": "array", "items": {"$ref": "#/$defs/nativeToolName"}},
+        "excludes": {"type": "array", "items": {"$ref": "#/$defs/nativeToolName"}}
       }
+    },
+    "nativeToolName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$",
+      "maxLength": 64
     },
     "virtualTool": {
       "type": "object",
@@ -459,6 +470,7 @@
         "enabled": {
           "type": "boolean"
         },
+        "namespace": {"type": "string"},
         "pipeline": {
           "type": "array",
           "items": {
@@ -475,6 +487,27 @@
         "kind",
         "spec"
       ],
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["http", "proxy"]}}},
+          "then": {
+            "properties": {
+              "spec": {
+                "required": ["backend"],
+                "properties": {"backend": {"minLength": 1}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "proxy"}}},
+          "then": {
+            "properties": {
+              "spec": {"not": {"required": ["via"]}}
+            }
+          }
+        }
+      ],
       "properties": {
         "id": {
           "type": "string",
@@ -489,7 +522,8 @@
             "foreach",
             "emit",
             "return",
-            "command"
+            "command",
+            "proxy"
           ]
         },
         "require": {
@@ -524,9 +558,6 @@
             "parse": {
               "type": "string"
             },
-            "upstream": {
-              "type": "string"
-            },
             "method": {
               "type": "string"
             },
@@ -543,9 +574,6 @@
               "type": "string"
             },
             "as": {
-              "type": "string"
-            },
-            "mode": {
               "type": "string"
             },
             "shell": {
@@ -600,7 +628,40 @@
                 "30s"
               ]
             },
-            "output": {}
+            "via": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+            "backend": {
+              "type": "string",
+              "description": "Named backend for HTTP, MCP proxy, or command steps."
+            },
+            "target": {
+              "type": "string",
+              "deprecated": true,
+              "description": "Legacy alias for backend."
+            },
+            "maxResponseBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum upstream MCP response bytes for a proxy step."
+            },
+            "stdinBase64": {
+              "type": "string",
+              "maxLength": 87384,
+              "description": "Single-line standard Base64 or a scalar template resolving to it. Decoded command stdin is limited to 64 KiB."
+            },
+            "output_mode": {"enum": ["inline", "file"]},
+            "output": {
+              "if": {
+                "type": "object",
+                "required": ["stream"]
+              },
+              "then": {
+                "required": ["mode"],
+                "properties": {
+                  "mode": {"const": "file"},
+                  "stream": {"const": "stdout"}
+                }
+              }
+            }
           }
         }
       }

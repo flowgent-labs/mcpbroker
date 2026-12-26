@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use mcp_broker_common::{
-    config::FileQueueConfig,
+use mcpbroker_common::{
+    config::{FileQueueConfig, Secrets},
     model::rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
 };
 use tokio::{sync::oneshot, task::JoinHandle};
@@ -36,13 +36,17 @@ pub struct FileQueueTransport {
 impl FileQueueTransport {
     pub async fn open(
         config: &FileQueueConfig,
+        secrets: &Secrets,
         project: &Path,
         dir: &Path,
         side: Side,
         timeout: Duration,
     ) -> Result<Self> {
+        let key = secrets
+            .resolve_optional(&config.secret_ref)?
+            .unwrap_or_default();
         Self::open_with_options(
-            config,
+            &key,
             project,
             dir,
             side,
@@ -53,7 +57,7 @@ impl FileQueueTransport {
     }
 
     pub(super) async fn open_with_options(
-        config: &FileQueueConfig,
+        configured_key: &str,
         project: &Path,
         dir: &Path,
         side: Side,
@@ -62,7 +66,8 @@ impl FileQueueTransport {
     ) -> Result<Self> {
         let (timeout, interval) = settings;
         ensure!(!interval.is_zero(), "relay poll_interval must be positive");
-        let (files, reader_lock) = Files::open(config, project, dir, side, mailbox_key).await?;
+        let (files, reader_lock) =
+            Files::open(configured_key, project, dir, side, mailbox_key).await?;
         let files = Arc::new(files);
         let waiters = Arc::new(Waiters::default());
         let pump = (side == Side::Proxy)

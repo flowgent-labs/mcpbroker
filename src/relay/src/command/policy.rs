@@ -4,26 +4,45 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
-    config::{CommandConfig, CommandRule},
-    model::rpc::RpcError,
+use mcpbroker_common::{
+    config::{CommandConfig, CommandPermissions, CommandRule},
+    model::{permissions::Permissions, rpc::RpcError},
 };
-use serde_json::json;
 
-use super::{arguments, permissions::Permissions, shell};
+use super::{arguments, shell};
+pub(super) use mcpbroker_common::model::permissions::denied;
 
 pub(super) struct Policy {
     rules: BTreeMap<String, CommandRule>,
     allowlist: BTreeMap<String, Vec<String>>,
     permissions: Option<Permissions>,
     allowed_flags: BTreeMap<String, Vec<String>>,
+    executables: Option<Vec<String>>,
 }
 
 impl Policy {
     pub(super) fn new(settings: CommandConfig) -> Result<Self> {
         let mut rules = settings.rules;
         let allowlist = settings.allowlist;
-        let permissions = settings.permissions.map(Permissions::new).transpose()?;
+        let executables = settings.allow_executables;
+        if let Some(executables) = &executables {
+            for name in executables {
+                ensure!(
+                    !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+                    "invalid permitted executable name"
+                );
+            }
+        }
+        let command_permissions = settings.permissions.or_else(|| {
+            (rules.is_empty() && allowlist.is_empty())
+                .then(|| executables.as_ref())
+                .flatten()
+                .map(|names| CommandPermissions::for_executables(names))
+        });
+        let permissions = command_permissions.map(Permissions::new).transpose()?;
         ensure!(
             permissions.is_none() || rules.is_empty() && allowlist.is_empty(),
             "choose command permissions or the existing rules and allowlist"
@@ -47,6 +66,7 @@ impl Policy {
             allowlist,
             permissions,
             allowed_flags: settings.allowed_flags,
+            executables,
         })
     }
 
@@ -59,6 +79,14 @@ impl Policy {
         project: &Path,
     ) -> Result<(PathBuf, BTreeMap<String, String>), RpcError> {
         arguments::validate(args)?;
+        if self.executables.as_ref().is_some_and(|names| {
+            let executable = shell::basename(shell::target(shell, command));
+            !names
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(executable))
+        }) {
+            return Err(denied("command is outside the executable allowlist"));
+        }
         if let Some(permissions) = &self.permissions {
             return self.authorize_settings(
                 permissions,
@@ -299,8 +327,4 @@ fn expand(input: &str) -> Result<String> {
 
 pub(super) fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(-32602, message)
-}
-pub(super) fn denied(message: &str) -> RpcError {
-    RpcError::new(-32000, message)
-        .data(json!({"reason":"permission_denied","exit_code":-1,"stdout":"","stderr":""}))
 }

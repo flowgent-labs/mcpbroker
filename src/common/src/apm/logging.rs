@@ -30,7 +30,7 @@ pub fn init(config: &LoggingConfig, otel: &OtelConfig, service: &str) -> Result<
         .transpose()?;
     let tracing = provider
         .as_ref()
-        .map(|provider| tracing_opentelemetry::layer().with_tracer(provider.tracer("mcp-broker")));
+        .map(|provider| tracing_opentelemetry::layer().with_tracer(provider.tracer("mcpbroker")));
     let registry = tracing_subscriber::registry().with(tracing).with(filter);
     match config.mode {
         LoggingMode::Human => registry.with(fmt::layer()).try_init()?,

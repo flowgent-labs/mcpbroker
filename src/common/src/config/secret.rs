@@ -1,70 +1,27 @@
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SecretConfig {
-    pub provider: SecretProvider,
-    pub env: EnvSecrets,
-    pub file: FileSecrets,
-    pub kubernetes: KubernetesSecrets,
-    pub workload_env: Vec<String>,
+#[derive(Clone, Default)]
+pub struct Secrets {
+    environment: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
-pub enum SecretProvider {
-    #[default]
-    Env,
-    File,
-    Kubernetes,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct EnvSecrets {
-    pub prefix: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FileSecrets {
-    pub directory: PathBuf,
-}
-
-impl Default for FileSecrets {
-    fn default() -> Self {
+impl Secrets {
+    pub fn from_environment(environment: BTreeMap<String, String>) -> Self {
         Self {
-            directory: "etc/secrets".into(),
+            environment: Some(environment),
         }
     }
-}
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct KubernetesSecrets {
-    pub mount_path: PathBuf,
-    pub workload_env_secret: Option<String>,
-}
-
-impl Default for KubernetesSecrets {
-    fn default() -> Self {
-        Self {
-            mount_path: "/var/run/secrets/mcp-broker".into(),
-            workload_env_secret: None,
+    pub fn resolve_optional(&self, reference: &str) -> Result<Option<String>> {
+        if reference.is_empty() {
+            return Ok(None);
         }
+        self.resolve(reference).map(Some)
     }
-}
 
-impl SecretConfig {
-    pub fn resolve(&self, value: &str) -> Result<String> {
-        let Some(reference) = value
-            .strip_prefix("${")
-            .and_then(|name| name.strip_suffix('}'))
-        else {
-            return Ok(value.into());
-        };
+    pub fn resolve(&self, reference: &str) -> Result<String> {
         ensure!(
             !reference.is_empty()
                 && reference != "."
@@ -74,20 +31,31 @@ impl SecretConfig {
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
             "invalid secret reference"
         );
-        match self.provider {
-            SecretProvider::Env => {
-                let name = format!("{}{reference}", self.env.prefix);
-                std::env::var(&name)
-                    .with_context(|| format!("resolve environment secret {reference}"))
-            }
-            SecretProvider::File => read_secret(&self.file.directory, reference),
-            SecretProvider::Kubernetes => read_secret(&self.kubernetes.mount_path, reference),
+        if let Some(environment) = &self.environment {
+            return environment
+                .get(reference)
+                .cloned()
+                .with_context(|| format!("resolve environment secret {reference}"));
         }
+        std::env::var(reference).with_context(|| format!("resolve environment secret {reference}"))
     }
 }
 
-fn read_secret(directory: &Path, reference: &str) -> Result<String> {
-    let content = std::fs::read_to_string(directory.join(reference))
-        .with_context(|| format!("resolve mounted secret {reference}"))?;
-    Ok(content.trim_end_matches(['\r', '\n']).into())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_bare_names_from_the_environment() {
+        assert!(Secrets::default().resolve("PATH").unwrap() == std::env::var("PATH").unwrap());
+        let secrets = Secrets::from_environment(BTreeMap::from([(
+            "FIXTURE_KEY".into(),
+            "fixture-value".into(),
+        )]));
+        assert_eq!(secrets.resolve_optional("").unwrap(), None);
+        assert_eq!(secrets.resolve("FIXTURE_KEY").unwrap(), "fixture-value");
+        for reference in ["", "..", "../FIXTURE_KEY", "${FIXTURE_KEY}", "missing"] {
+            assert!(secrets.resolve(reference).is_err());
+        }
+    }
 }

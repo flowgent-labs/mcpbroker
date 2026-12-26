@@ -47,7 +47,7 @@
   <text x="491" y="297" class="label">MCP endpoint</text>
   <text x="491" y="322" class="body">OIDC bearer check</text>
   <text x="491" y="344" class="small">When enabled</text>
-  <text x="491" y="376" class="code">server.auth.oidc</text>
+  <text x="491" y="376" class="code">broker.auth.oidc</text>
   <text x="491" y="400" class="code">/mcp</text>
 
   <rect x="688" y="197" width="246" height="126" rx="12" class="card" fill="#e1f0e8" stroke="#77a68a"/>

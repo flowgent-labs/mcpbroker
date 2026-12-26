@@ -5,18 +5,18 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::TlsAcceptor;
 
-use crate::config::{SecretConfig, TlsConfig};
+use crate::config::{Secrets, TlsConfig};
 
-pub fn acceptor(config: &TlsConfig, secrets: &SecretConfig) -> Result<Option<TlsAcceptor>> {
+pub fn acceptor(config: &TlsConfig, secrets: &Secrets) -> Result<Option<TlsAcceptor>> {
     if !config.enabled() {
         return Ok(None);
     }
     let certificate = STANDARD
-        .decode(secrets.resolve(&config.certificate_base64)?.trim())
+        .decode(config.certificate_base64.trim())
         .context("decode server.tls.certificate_base64")?;
     let key = STANDARD
-        .decode(secrets.resolve(&config.private_key_base64)?.trim())
-        .context("decode server.tls.private_key_base64")?;
+        .decode(secrets.resolve(&config.secret_ref)?.trim())
+        .context("decode private key from server.tls.secret_ref")?;
     ensure!(
         !certificate.is_empty() && !key.is_empty(),
         "server TLS requires both a certificate and a private key"

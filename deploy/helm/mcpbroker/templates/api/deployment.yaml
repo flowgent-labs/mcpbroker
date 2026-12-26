@@ -1,5 +1,5 @@
 {{- if .Values.mcpbroker.api.enabled }}
-{{- $role := dict "root" . "role" "api" "container" "mcp-broker-api" }}
+{{- $role := dict "root" . "role" "api" "container" "mcpbroker-api" }}
 {{- $bundle := include "mcpbroker.roleSecretName" $role }}
 {{- $provider := include "mcpbroker.secretsProvider" . }}
 {{- $config := include "mcpbroker.config" . | fromYaml }}
@@ -37,7 +37,7 @@ spec:
       securityContext:
         {{- include "mcpbroker.podSecurityContext" . | nindent 8 }}
       containers:
-        - name: mcp-broker-api
+        - name: mcpbroker-api
           image: {{ include "mcpbroker.image" . | quote }}
           imagePullPolicy: {{ .Values.mcpbroker.image.pullPolicy }}
           args:
@@ -48,13 +48,13 @@ spec:
             - {{ include "mcpbroker.roleEnvFile" $role }}
             {{- end }}
             - api
+          {{- with .Values.secrets.kubernetes.workloadSecretName }}
+          env:
+            - name: MCPBROKER__BROKER__DEPLOY__WORKLOAD_SECRET_NAME
+              value: {{ . | quote }}
+          {{- end }}
           securityContext:
             {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
-          {{- with .Values.secrets.api.existingSecret }}
-          envFrom:
-            - secretRef:
-                name: {{ . | quote }}
-          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.mcpbroker.api.port }}
@@ -66,7 +66,7 @@ spec:
             httpGet:
               path: /healthz
               port: http
-              scheme: {{ ternary "HTTPS" "HTTP" (not (empty (get $tls "certificate_base64"))) }}
+              scheme: {{ ternary "HTTPS" "HTTP" (not (empty (coalesce (get $tls "certificate_base64") (get $tls "secret_ref")))) }}
           resources:
             {{- toYaml .Values.mcpbroker.api.resources | nindent 12 }}
           volumeMounts:
@@ -77,12 +77,7 @@ spec:
               mountPath: /etc/mcpbroker
               readOnly: true
             - name: sqlite
-              mountPath: /opt/mcp-broker/.sqlite
-            {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
-            - name: credentials
-              mountPath: /var/run/secrets/mcpbroker-csi
-              readOnly: true
-            {{- end }}
+              mountPath: /opt/mcpbroker/.sqlite
       volumes:
         {{- if $bundle }}
         {{- include "mcpbroker.roleBundleVolume" $role | trim | nindent 8 }}
@@ -97,12 +92,4 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- if and .Values.secrets.store.enabled (eq .Values.secrets.store.role "api") }}
-        - name: credentials
-          csi:
-            driver: secrets-store.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: {{ include "mcpbroker.roleName" $role }}
-        {{- end }}
 {{- end }}

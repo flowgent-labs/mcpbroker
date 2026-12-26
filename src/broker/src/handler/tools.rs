@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use anyhow::Result;
-use mcp_broker_common::{
+use anyhow::{ensure, Result};
+use mcpbroker_common::{
     auth::oidc::Identity,
-    config::ServerConfig,
+    config::{BrokerConfig, HttpRoleConfig},
     model::{
         rpc::{JsonRpcRequest, RpcError},
-        Manifest, Tool, VirtualTool,
+        Manifest, NamespaceSeparator, Tool, VirtualTool,
     },
     utils::json::string,
 };
@@ -14,9 +14,11 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
+    artifact::Artifacts,
     input::InputSchemas,
     native::NativeTools,
     pipeline::{Caller, CommandClient, Executor},
+    tfs::Tfs,
     upstream::HttpClient,
 };
 
@@ -31,23 +33,46 @@ pub(crate) struct ToolService {
 }
 
 impl ToolService {
-    pub(crate) fn new(manifest: Manifest, config: &ServerConfig) -> Result<Self> {
-        let spec = manifest.spec;
-        let native = NativeTools::new(spec.native_tools)?;
-        let virtual_schemas = InputSchemas::new(spec.virtual_tools.iter().map(|tool| &tool.tool))?;
+    pub(crate) fn new(
+        manifest: Manifest,
+        http: &HttpRoleConfig,
+        config: &BrokerConfig,
+        separator: NamespaceSeparator,
+        artifacts: Option<Arc<Artifacts>>,
+        tfs: Option<Arc<Tfs>>,
+    ) -> Result<Self> {
+        let mut spec = manifest.spec;
+        for tool in &mut spec.virtual_tools {
+            if tool.enabled && tool.contains_proxy() {
+                ensure!(
+                    tool.tool.input_schema["type"] == "object",
+                    "proxy input_schema must declare type: object"
+                );
+                tool.tool.input_schema["additionalProperties"] = json!(false);
+            }
+        }
+        let http_client = HttpClient::new(&spec, http, config, separator)?;
+        let command = CommandClient::new(&spec, http, config, separator, artifacts)?;
+        let separator = separator.as_str();
+        for tool in &mut spec.virtual_tools {
+            if let Some(namespace) = &tool.namespace {
+                tool.tool.name = format!("{namespace}{separator}{}", tool.tool.name);
+            }
+        }
+        let native = NativeTools::new(spec.native_tools, tfs)?;
+        let virtual_schemas = InputSchemas::new(
+            spec.virtual_tools
+                .iter()
+                .map(|tool| (&tool.tool, tool.contains_proxy())),
+        )?;
         Ok(Self {
             name: manifest.metadata.name,
             native,
             virtual_tools: spec.virtual_tools,
             virtual_schemas,
-            http: HttpClient::new(&spec.upstream, &spec.middleware, config)?,
-            command: CommandClient::new(
-                spec.command_relay_endpoint.as_deref(),
-                config.response.max_message_bytes,
-            )?,
-            jq_workers: Arc::new(Semaphore::new(
-                config.performance.max_in_flight_requests.min(16),
-            )),
+            http: http_client,
+            command,
+            jq_workers: Arc::new(Semaphore::new(http.max_in_flight_requests.min(16))),
         })
     }
 
@@ -68,6 +93,7 @@ impl ToolService {
         &self,
         request: &JsonRpcRequest,
         identity: Identity,
+        session_id: Option<reqwest::header::HeaderValue>,
     ) -> std::result::Result<Value, RpcError> {
         let name = request.params["name"]
             .as_str()
@@ -79,7 +105,13 @@ impl ToolService {
         };
         let result = if let Some(native) = self.native.find_exposed(name) {
             self.native
-                .execute(&self.http, native, arguments, &identity)
+                .execute(
+                    &self.http,
+                    native,
+                    arguments,
+                    &identity,
+                    session_id.as_ref(),
+                )
                 .await
         } else if let Some(tool) = self
             .virtual_tools
@@ -93,7 +125,10 @@ impl ToolService {
             );
             let caller = Caller {
                 identity,
+                session_id,
+                tool_name: tool.tool.name.clone(),
                 request_id: request.id.as_ref().map(string).unwrap_or_default(),
+                meta: request.params["_meta"].as_object().cloned(),
             };
             Executor::new(&self.native, &self.http, &self.command, &self.jq_workers)
                 .run(&tool.pipeline, &input, &caller)

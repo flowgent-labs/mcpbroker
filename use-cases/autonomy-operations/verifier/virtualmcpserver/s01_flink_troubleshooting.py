@@ -1,0 +1,711 @@
+"""Recover a real Flink application using OpenCode, MCPBroker and a file Relay."""
+
+from base64 import b64decode, b64encode
+from collections import Counter
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+import yaml
+
+from util.clickhouse import ClickHouse
+from util.context import BaseVerifier, Http, Mcp
+from util.docker import Docker
+from util.host import Host
+from util.kubernetes import Kubernetes, ScenarioRelease
+
+
+class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
+    broker_image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
+    clickhouse_image = "clickhouse/clickhouse-server:25.8"
+    clickhouse_mcp_image = "ghcr.io/clickhouse/mcp-clickhouse:0.7"
+    operator_image = "ghcr.io/apache/flink-kubernetes-operator:1.13.0"
+    flink_image = "mcpbroker-mock-etl-flink:local"
+    repair_image = "mcpbroker-mock-etl-flink-repair:local"
+    opencode_image = "ghcr.io/anomalyco/opencode:2.0.0"
+    mock_services = ("mock-gcp-logging-service", "mock-gcp-storage-service", "mock-openai-service")
+    job = "xxx-etl-flink-abcd1234-xxx"
+    gateway_port = 10080
+    prompt = "Please help me troubleshoot the failed Flink job"
+    job_package = "io/mcpbroker/e2e/autonomy_operations"
+    project_glob = "{pom.xml,repair-request.md,src/**/*}"
+    project_root = "/work/use-cases/autonomy-operations/deploy/mock-etl-flink/source"
+    build_command = "./.fixture/repair mvn -Djob.version=v2 clean package"
+    recovery_marker = "VISIT_GROWTH_V2_STARTED"
+
+    def deploy(self, context):
+        self.release = ScenarioRelease(context.root, context.timeout)
+        self.deployments = context.root / "deploy"
+        self.step("Check official images and build the test services", self._images, context)
+        self.release.open()
+        self.hostname = f"broker-ingress.{self.release.namespace}.svc.cluster.local"
+        for image in (self.broker_image, self.clickhouse_image, self.clickhouse_mcp_image,
+                      self.operator_image, self.opencode_image):
+            self.release.upload_image(image)
+        for image in (self.flink_image, self.repair_image, *(f"mcpbroker-{name}:local" for name in self.mock_services)):
+            self.release.upload_image(image, refresh=True)
+
+        self.step("Install the MCPBroker API and controller via Helm", self._broker_control_plane)
+        for name in self.mock_services:
+            self.step(f"Install {name}", self._install, name, wait=False)
+        self.step("Install official ClickHouse, ClickHouse MCP and the Flink Operator", self._platform)
+        self.logging = self.step("Reach the Cloud Logging fixture", self.release.start_forward, "service/mock-gcp-logging-service", 8080)
+        self.storage = self.step("Reach the Cloud Storage fixture", self.release.start_forward, "service/mock-gcp-storage-service", 8080)
+        self.model = self.step("Reach the OpenAI-compatible fixture", self.release.start_forward, "service/mock-openai-service", 8080)
+        self.step("Start the file-based Relay Bridge and host Relay Server", self._file_relay, context)
+
+    def init(self, context):
+        self.step("Apply Cloud Logging and Flink VirtualMCPServer resources", self._register)
+        self.step("Seed Cloud Storage with the failing V1 JAR", self._upload_initial_jar)
+        self.step("Start the Flink application with its incompatible visit field", self._start_job)
+        failure = self.step("Capture the actual Flink failure", self._job_failure)
+        self.step("Publish the failure using the Cloud Logging LogEntry schema", self._publish_log, failure)
+        self.step("Set up the OpenAI-compatible session and repair payload", self._configure_model)
+        self.step("Reject invalid repair input without changing the failed V1 deployment", self._verify_repair_boundaries)
+
+    def execute(self, context):
+        self.step("Run the troubleshooting prompt with the real OpenCode CLI", self._opencode)
+        actions = self.step("Verify the completed OpenCode tool sequence and invocation counts", self._tool_trace, context)
+        self.step("Verify the Cloud Logging command, file queue, and signed download", self._verify_log_download, actions)
+        self.step("Verify the newly compiled V2 JAR in Cloud Storage", self._verify_uploaded_repair, actions)
+        self.step("Verify the Flink apply call deployed the V2 JAR", self._verify_flink_recovery, actions)
+        self.step("Verify ClickHouse tool queries and recovered growth", self._verify_growth, context, actions)
+        self.step("Delete the recovered FlinkDeployment with the scoped lifecycle tool", self._delete_recovered_job)
+
+    def close(self):
+        if self.release.created:
+            self.release.close()
+
+    def _images(self, context):
+        required = (self.broker_image, self.clickhouse_image, self.clickhouse_mcp_image,
+                    self.operator_image, self.opencode_image)
+        result = Docker.run("image", "inspect", "--format", "{{json .RepoTags}}", *required,
+                            text=True, check=False, timeout=min(context.timeout, 60))
+        present = {tag for line in result.stdout.splitlines() for tag in (json.loads(line) or [])}
+        missing = [image for image in required if image not in present]
+        if missing:
+            raise RuntimeError("Images absent from Colima default: " + ", ".join(missing) + ". Use ~/mirror-pull.sh for each image.")
+        for name in (*self.mock_services, "mock-etl-flink"):
+            tag = f"mcpbroker-{name}:local"
+            if context.build_images:
+                Docker.run("build", "--pull=false", "-t", tag, self.deployments / name, timeout=context.timeout)
+            else:
+                Docker.run("image", "inspect", tag)
+        if context.build_images:
+            Docker.run("build", "--pull=false", "--target", "repair", "-t", self.repair_image,
+                       self.deployments / "mock-etl-flink", timeout=context.timeout)
+        else:
+            Docker.run("image", "inspect", self.repair_image)
+
+    def _install(self, name, *values, wait=True):
+        self.release.helm("upgrade", "--install", name, str(self.deployments / name / "helm"),
+                          "--timeout", "150s", *(["--wait"] if wait else []), *values)
+
+    def _broker_control_plane(self):
+        chart = self.release.case.parents[1] / "deploy/helm/mcpbroker"
+        crd = chart / "crds/virtualmcpservers.mcpbroker.io.yaml"
+        Kubernetes.run("apply", "-f", str(crd))
+        Kubernetes.run("wait", "--for=condition=Established", "crd/virtualmcpservers.mcpbroker.io", "--timeout=45s")
+        repository, tag = self.broker_image.rsplit(":", 1)
+        self.gateway_class = os.getenv("MCP_BROKER_E2E_GATEWAY_CLASS", "eg")
+        workload_secret = "broker-workload-secrets"
+        signing_key_ref = "MCPBROKER_ARTIFACT_SIGNING_KEY"
+        self.release.apply({
+            "apiVersion": "v1", "kind": "Secret", "metadata": {"name": workload_secret},
+            "stringData": {signing_key_ref: secrets.token_hex(32)},
+        })
+        settings = self.release.work / "broker-values.json"
+        settings.write_text(json.dumps({
+            "secrets": {"kubernetes": {"workloadSecretName": workload_secret}},
+            "mcpbroker": {"config": {
+                "server": {
+                    "api": {"write_timeout": "180s", "idle_timeout": "220s"},
+                    "broker": {"write_timeout": "180s", "idle_timeout": "220s"},
+                },
+                "broker": {
+                    "allowed_upstream_hosts": ["mcpbroker-relay-bridge"],
+                    "controller": {"request_timeout_seconds": 210},
+                    "artifacts": {"directory": "/workspace/.cache/artifacts", "secret_ref": signing_key_ref},
+                },
+            }},
+        }))
+        settings.chmod(0o600)
+        self.release.helm("upgrade", "--install", "broker", str(chart), "--timeout", "150s",
+                          "-f", str(settings),
+                          "--set", "mcpbroker.image.repository=" + repository,
+                          "--set-string", "mcpbroker.image.tag=" + tag,
+                          "--set", "mcpbroker.image.pullPolicy=Never",
+                          "--set", "gateway.enabled=true", "--set", "gateway.create=true",
+                          "--set", "gateway.createClass=false", "--set", "gateway.tls.enabled=false",
+                          "--set", "gateway.redirect.enabled=false", "--set", f"gateway.port={self.gateway_port}",
+                          "--set", f"gateway.publicPort={self.gateway_port}",
+                          "--set", "gateway.className=" + self.gateway_class,
+                          "--set", "gateway.hostname=" + self.hostname,
+                          "--set", "mcpbroker.config.broker.deploy.startup_timeout_seconds=150")
+        for role in ("api", "controller"):
+            self.release.cmd("rollout", "status", "deployment/broker-mcpbroker-" + role, "--timeout=180s")
+        gateway = json.loads(self.release.cmd("get", "gateway", "-o", "json"))["items"][0]
+        selector = ("gateway.envoyproxy.io/owning-gateway-name=" + gateway["metadata"]["name"]
+                    + ",gateway.envoyproxy.io/owning-gateway-namespace=" + self.release.namespace)
+        # Envoy deployments may use their controller's namespace. The alias is owned by this scenario.
+        deadline = time.monotonic() + 75
+        while time.monotonic() < deadline:
+            services = json.loads(Kubernetes.run("get", "service", "-A", "-l", selector, "-o", "json"))["items"]
+            if services:
+                metadata = services[0]["metadata"]
+                target = f'{metadata["name"]}.{metadata["namespace"]}.svc.cluster.local'
+                self.gateway_service = metadata["name"], metadata["namespace"]
+                self.release.apply({
+                    "apiVersion": "v1", "kind": "Service", "metadata": {"name": "broker-ingress"},
+                    "spec": {"type": "ExternalName", "externalName": target, "ports": [{"port": self.gateway_port}]},
+                })
+                return
+            time.sleep(1)
+        raise TimeoutError("Envoy Gateway did not create a data-plane Service")
+
+    def _platform(self):
+        self._install("clickhouse-server", "--set-file", f"initSql={self.deployments / 'clickhouse-server/source/00-init.dml.sql'}", wait=False)
+        self._install("clickhouse-mcp", wait=False)
+        chart = self.deployments / "flink-kubernetes-operator/helm"
+        self.release.helm("upgrade", "--install", "flink-operator-" + self.release.namespace[-10:], str(chart),
+                          "--timeout", "210s", "--set", "operator.watchNamespaces[0]=" + self.release.namespace)
+        wait = min(self.context.timeout, 330)
+        for deployment in ("clickhouse-server", "clickhouse-mcp", "flink-kubernetes-operator"):
+            try:
+                self.release.cmd("rollout", "status", "deployment/" + deployment, f"--timeout={wait}s", timeout=wait + 10)
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(f"{deployment} rollout did not become ready. {error.stderr.strip()}") from error
+
+    def _file_relay(self, context):
+        namespace = self.release.namespace
+        share = self.release.work
+        mailbox = share / ".cache"
+        mailbox.mkdir()
+        kubectl_program = shutil.which("kubectl")
+        if not kubectl_program:
+            raise RuntimeError("S01 requires real kubectl on the Relay host")
+        kubectl_program = str(Path(kubectl_program).resolve())
+        gcloud_program = share / "gcloud"
+        shutil.copy2(self.deployments / "mcpbroker-relay-server/config/gcloud", gcloud_program)
+        (share / "endpoints.json").write_text(json.dumps({"LOGGING_API": self.logging, "STORAGE_API": self.storage}))
+        kubeconfig = self._scoped_kubeconfig()
+        config = share / "mcpbroker-relay-server.yaml"
+        scoped = [f"--namespace={namespace}"]
+        backend = {"kind": "command", "timeout": "30s", "file_max_bytes": 1048576}
+        config.write_text(json.dumps({"relayer": {
+            "transport": {"type": "FILE", "file": {"mbox_vm_path": "/workspace/.cache",
+                                                     "mbox_host_path": str(mailbox), "poll_interval": "40ms"}},
+            "backends": {
+                "command-exec": {**backend, "permissions": {"prefix_envs": ["KUBE_LOG_LEVEL"],
+                                                            "allow": ["Bash(gcloud logging read *)"]}},
+                "flink-lifecycle": {**backend,
+                    "stdin": {"kubectl_flink": {"kind": "flink_deployment", "namespace": namespace}},
+                    "rules": {
+                        "kubectl": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
+                                    "argv": [
+                                        [*scoped, "--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "-o", "json"],
+                                        [*scoped, "--request-timeout=15s", "get", "deployments.apps", "-o", "wide"],
+                                    ]},
+                        "kubectl_flink": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
+                        "argv": [
+                            [*scoped, "--request-timeout=25s", "create", "-f", "-", "--dry-run=client", "-o", "json"],
+                            [*scoped, "--request-timeout=15s", "get", "flinkdeployments.flink.apache.org",
+                             f"--field-selector=metadata.name={self.job}", "-o", "json"],
+                        ],
+                        "write_argv": [
+                            [*scoped, "--request-timeout=25s", "apply", "-f", "-"],
+                            [*scoped, "--request-timeout=25s", "delete",
+                             f"flinkdeployments.flink.apache.org/{self.job}", "--ignore-not-found=true", "--wait=false"],
+                        ],
+                        "allow_write": True}},
+                },
+            },
+        }}))
+        binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
+        env = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"]}
+        self.release.stack.enter_context(Host.service([binary, "-c", config, "relay", "--server"], env=env, cwd=share))
+        bridge = {
+            "relayer": {"transport": {"type": "FILE", "file": {"mbox_vm_path": "/workspace/.cache", "poll_interval": "40ms"}},
+                        "bridge": {"listen": "0.0.0.0:8080", "timeout": "45s"}},
+        }
+        self.release.apply(
+            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "mcpbroker-relay-bridge"},
+             "data": {"config.yaml": json.dumps(bridge)}},
+            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "mcpbroker-relay-bridge"},
+             "spec": {"selector": {"matchLabels": {"app": "mcpbroker-relay-bridge"}}, "template": {
+                "metadata": {"labels": {"app": "mcpbroker-relay-bridge"}}, "spec": {
+                "automountServiceAccountToken": False, "securityContext": self._workspace_user(),
+                "containers": [{"name": "bridge", "image": self.broker_image, "imagePullPolicy": "Never",
+                                "args": ["-c", "/config/config.yaml", "relay", "--bridge"],
+                                "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080},
+                                                   "timeoutSeconds": 5},
+                                "volumeMounts": [{"name": "workspace", "mountPath": "/workspace"},
+                                                 {"name": "config", "mountPath": "/config", "readOnly": True}]}],
+                "volumes": [self._workspace_volume(), {"name": "config", "configMap": {"name": "mcpbroker-relay-bridge"}}],
+             }}}},
+            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "mcpbroker-relay-bridge"},
+             "spec": {"selector": {"app": "mcpbroker-relay-bridge"}, "ports": [{"port": 8080}]}},
+        )
+        wait = min(context.timeout, 180)
+        self.release.cmd("rollout", "status", "deployment/mcpbroker-relay-bridge", f"--timeout={wait}s", timeout=wait + 10)
+
+    def _scoped_kubeconfig(self):
+        identity = "troubleshooting-repair"
+        group = "flink.apache.org"
+        self.release.apply(
+            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": identity}},
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": {"name": identity},
+             "rules": [
+                 {"apiGroups": [group], "resources": ["flinkdeployments"], "verbs": ["get", "list", "create", "patch"]},
+                 {"apiGroups": [group], "resources": ["flinkdeployments"], "resourceNames": [self.job], "verbs": ["delete"]},
+                 {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "list"]},
+             ]},
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": identity},
+             "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": identity},
+             "subjects": [{"kind": "ServiceAccount", "name": identity}]},
+        )
+        token = self.release.cmd("create", "token", identity, "--duration=20m").strip()
+        args = ("config", "view", "--minify", "--flatten", "--raw")
+        server = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.server}")
+        ca = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.certificate-authority-data}")
+        config = self.release.work / "repair.kubeconfig"
+        fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump({"apiVersion": "v1", "kind": "Config", "current-context": "troubleshooting",
+                       "clusters": [{"name": "colima", "cluster": {"server": server, "certificate-authority-data": ca}}],
+                       "users": [{"name": identity, "user": {"token": token}}],
+                       "contexts": [{"name": "troubleshooting", "context": {"cluster": "colima", "user": identity,
+                                                                        "namespace": self.release.namespace}}]}, stream)
+        return config
+
+    def _workspace_user(self):
+        return {"runAsUser": os.getuid(), "runAsGroup": os.getgid()}
+
+    def _workspace_volume(self):
+        return {"name": "workspace", "hostPath": {"path": str(self.release.work), "type": "Directory"}}
+
+    def _register(self):
+        catalog = self.deployments / "mcpbroker-api/config/manifests/mcpserver"
+        for name in ("gcp-log-query", "k8s-flink-diagnosis", "k8s-basic-diagnosis"):
+            file = catalog / f"{name}.v1.virtualmcpserver.yaml"
+            resource = yaml.safe_load(file.read_text())
+            spec = resource["spec"]
+            spec["deployment"] = "k8s_envoy"
+            spec["backends"]["relay-bridge"]["endpoint"] = "http://mcpbroker-relay-bridge:8080/"
+            if name == "gcp-log-query":
+                spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] == "gcp_log_download"]
+                spec["virtualTools"][0]["inputSchema"]["properties"]["namespace"]["enum"] = [self.release.namespace]
+                spec["virtualTools"][0]["pipeline"][-1]["spec"].pop("expr", None)
+                for step in spec["virtualTools"][0]["pipeline"]:
+                    if step["kind"] == "command":
+                        step["spec"]["args"] = [arg.replace("YOUR_GCP_PROJECT", "troubleshooting-fixture") for arg in step["spec"]["args"]]
+            else:
+                selected = ({"k8s_basic_deployment_list"} if name == "k8s-basic-diagnosis" else
+                            {"k8s_flink_deployment_list", "k8s_flink_deployment_apply", "k8s_flink_deployment_delete"})
+                spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] in selected]
+                if name == "k8s-basic-diagnosis":
+                    spec["backends"]["flink-lifecycle"] = spec["backends"].pop("command-exec")
+                namespace = self.release.namespace
+                for tool in spec["virtualTools"]:
+                    tool["enabled"] = True
+                    tool["inputSchema"]["properties"]["namespace"].update(enum=[namespace], default=namespace)
+                    tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
+                    if tool["name"].endswith("_list"):
+                        command = tool["pipeline"][1]["spec"]
+                        command["backend"] = "flink-lifecycle"
+                        command.pop("env", None)
+            self.release.apply(resource)
+            resource_name = resource["metadata"]["name"]
+            self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{resource_name}", "--timeout=220s")
+            if name != "gcp-log-query":
+                continue
+            deployment = "mcpbroker-" + resource_name
+            patch = {"spec": {"template": {"spec": {"securityContext": self._workspace_user(),
+                "volumes": [self._workspace_volume()], "containers": [{"name": "broker",
+                    "readinessProbe": {"timeoutSeconds": 5, "failureThreshold": 6},
+                    "volumeMounts": [{"name": "workspace", "mountPath": "/workspace", "readOnly": True}]}]}}}}
+            self.release.cmd("patch", "deployment", deployment, "--type=strategic", "-p", json.dumps(patch))
+            self.release.cmd("rollout", "status", "deployment/" + deployment, "--timeout=150s")
+
+    def _upload_initial_jar(self):
+        filename = "website-growth-v1.jar"
+        jar = Docker.run("run", "--rm", "--pull=never", "--network", "none", "--entrypoint", "cat",
+                         self.flink_image, "/opt/flink/usrlib/" + filename, timeout=self.release.timeout).stdout
+        url = self.storage + "/upload/storage/v1/b/troubleshooting-fixtures/o?uploadType=media&name=" + quote("jobs/" + filename, safe="")
+        with urlopen(Request(url, data=jar, headers={"Content-Type": "application/java-archive"}), timeout=20) as response:
+            assert json.load(response)["size"] == str(len(jar)), f"GCS did not store {filename}"
+        Http.request(self._repair_object(), expected=404)
+
+    def _start_job(self):
+        job = self.release.helm("template", "website-growth", str(self.deployments / "mock-etl-flink/helm"),
+                                "--set", "jobVersion=v1", "--set", "restartNonce=0")
+        rendered = next(resource for resource in yaml.safe_load_all(job) if resource["kind"] == "FlinkDeployment")
+        fixture = yaml.safe_load((self.deployments / "mcpbroker-relay-server/config/flink-deployment.yaml").read_text())
+        assert rendered["metadata"]["name"] == fixture["metadata"]["name"] == self.job
+        assert rendered["spec"]["restartNonce"] == fixture["spec"]["restartNonce"] == 0
+        assert rendered["spec"]["job"]["jarURI"].rsplit("/", 1)[-1] == "website-growth-v1.jar"
+        assert fixture["spec"]["job"]["jarURI"].rsplit("/", 1)[-1] == "website-growth-v1.jar"
+        assert rendered["spec"]["job"]["entryClass"] == fixture["spec"]["job"]["entryClass"]
+        self.release.cmd("apply", "-f", "-", payload=job.decode())
+
+    def _job_failure(self):
+        deadline = time.monotonic() + min(self.context.timeout, 360)
+        last_logs = {}
+        self.jm_pod = None
+        while time.monotonic() < deadline:
+            try:
+                pods = self.release.cmd("get", "pods", "-l", "app=" + self.job, "-o", "json", timeout=15)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                time.sleep(2)
+                continue
+            workload_pods = json.loads(pods)["items"]
+            self.jm_pod = next((pod["metadata"]["name"] for pod in workload_pods
+                                if pod["metadata"].get("labels", {}).get("component") == "jobmanager"), self.jm_pod)
+            for pod in workload_pods:
+                name = pod["metadata"]["name"]
+                try:
+                    logs = self.release.cmd("logs", name, "-c", "flink-main-container", "--tail=200", timeout=10)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    continue
+                last_logs[name] = logs
+                if "VISIT_DELTA_TYPE_MISMATCH" in logs:
+                    return name, "\n".join(line for line in logs.splitlines() if "VISIT_DELTA_TYPE_MISMATCH" in line)
+            time.sleep(2)
+        evidence = self.context.root / "reports/s01-flink-startup.log"
+        evidence.write_text("\n".join(f"{pod}\n{logs}" for pod, logs in last_logs.items()))
+        raise TimeoutError(f"The Flink application did not emit the expected failure. See {evidence}")
+
+    def _publish_log(self, failure):
+        self.pod, self.log_text = failure
+        self._publish_log_entry(self.pod, self.log_text, "ERROR", "etl-visit-type-1")
+
+    def _publish_log_entry(self, pod, text, severity, insert_id):
+        entry = {"logName": "projects/troubleshooting-fixture/logs/flink", "severity": severity, "insertId": insert_id,
+                 "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "textPayload": text,
+                 "resource": {"type": "k8s_container", "labels": {
+                     "project_id": "troubleshooting-fixture", "location": "local", "cluster_name": "colima",
+                     "namespace_name": self.release.namespace, "pod_name": pod, "container_name": "flink-main-container"}}}
+        Http.request(self.logging + "/fixture/entries", {"entry": entry}, expected=201)
+
+    def _publish_recovery_log(self):
+        if self.recovery_pod:
+            return
+        try:
+            pods = self.release.cmd("get", "pods", "-l", f"app={self.job}", "-o", "json", timeout=8)
+            for pod in json.loads(pods)["items"]:
+                name = pod["metadata"]["name"]
+                try:
+                    logs = self.release.cmd("logs", name, "-c", "flink-main-container", "--tail=300", timeout=8)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    continue
+                marker = next((line for line in logs.splitlines() if self.recovery_marker in line), None)
+                if marker:
+                    self._publish_log_entry(name, marker, "INFO", "etl-visit-v2-started")
+                    self.recovery_pod = name
+                    return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return
+
+    def _configure_model(self):
+        release = self.release.helm("template", "website-growth", str(self.deployments / "mock-etl-flink/helm"),
+                                    "--set", "jobVersion=v2", "--set", "restartNonce=1")
+        repaired = next(resource for resource in yaml.safe_load_all(release) if resource["kind"] == "FlinkDeployment")
+        self.repair = b64encode(yaml.safe_dump(repaired).encode()).decode()
+        project = self.deployments / "mock-etl-flink/source"
+        project_paths = ["pom.xml", "repair-request.md"]
+        generated_source = f"src/main/java/{self.job_package}/VisitGrowthFlinkJobV2.java"
+        for path in (project / "src").rglob("*"):
+            relative = path.relative_to(project)
+            project_path = relative.as_posix()
+            if (path.is_file() and project_path != generated_source
+                    and not any(part.startswith(".") for part in relative.parts)):
+                project_paths.append(project_path)
+        Http.request(self.model + "/fixture/scenario", {
+            "name": "flink-troubleshooting",
+            "variables": {"namespace": self.release.namespace, "deployment": self.job,
+                          "pod_name": self.pod, "jm_pod": self.jm_pod or self.pod, "repair": self.repair,
+                          "project_inventory": "\n".join(sorted(project_paths)), "project_root": self.project_root},
+        }, expected=201)
+
+    def _verify_repair_boundaries(self):
+        self.flink_mcp = self.release.start_forward("service/mcpbroker-k8s-flink-diagnosis", 8081) + "/mcp"
+        workloads = self.release.start_forward("service/mcpbroker-k8s-basic-diagnosis", 8081) + "/mcp"
+        deployments = Mcp.call(workloads, "k8s_basic_deployment_list")
+        assert deployments["exit_code"] == 0
+        assert any(line.split()[:2] == ["clickhouse-server", "1/1"] for line in deployments["stdout"].splitlines())
+        repair = b64decode(self.repair).decode()
+        before = json.loads(self.release.cmd("get", "flinkdeployment", self.job, "-o", "json"))
+        assert before["spec"]["job"]["jarURI"].endswith("/website-growth-v1.jar")
+        assert any(item["name"] == self.job for item in Mcp.call(self.flink_mcp, "k8s_flink_deployment_list"))
+        for payload in (
+            "AAAA=AAA",
+            Kubernetes.encode_manifest(repair + "\n---\n" + repair),
+            Kubernetes.encode_manifest(repair.replace("kind: FlinkDeployment", "kind: ConfigMap")),
+            Kubernetes.encode_manifest(repair.replace(f"namespace: {self.release.namespace}", "namespace: outside-fixture")),
+            Kubernetes.encode_manifest(repair + "\n#" + "x" * 65536),
+        ):
+            result = Mcp.rpc(self.flink_mcp, "tools/call", {
+                "name": "k8s_flink_deployment_apply", "arguments": {"manifest_stdin_base64": payload},
+            })
+            assert "error" in result or result["result"].get("isError"), result
+        after = json.loads(self.release.cmd("get", "flinkdeployment", self.job, "-o", "json"))
+        assert after["metadata"]["generation"] == before["metadata"]["generation"]
+
+    def _opencode(self):
+        deadline = min(self.context.timeout, 720)
+        self.recovery_pod = None
+        gateway_name, gateway_namespace = self.gateway_service
+        gateway_ip = self._endpoint_address(gateway_name, gateway_namespace, self.gateway_port)
+        model_ip = self._endpoint_address("mock-openai-service", self.release.namespace, 8080)
+        warehouse_ip = self._endpoint_address("clickhouse-mcp", self.release.namespace, 8000)
+        storage_ip = self._endpoint_address("mock-gcp-storage-service", self.release.namespace, 8080)
+        aliases = {}
+        for hostname, address in (
+            (self.hostname, gateway_ip), ("mock-openai-service", model_ip),
+            ("clickhouse-mcp", warehouse_ip), ("mock-gcp-storage-service", storage_ip),
+        ):
+            aliases.setdefault(address, []).append(hostname)
+        gateway = f"http://{self.hostname}:{self.gateway_port}"
+        endpoints = {
+            "cloud": gateway + "/mcp/gcp-log-query",
+            "flink": gateway + "/mcp/k8s-flink-diagnosis",
+            "warehouse": "http://clickhouse-mcp:8000/mcp",
+        }
+        conf = {
+            "$schema": "https://opencode.ai/config.json", "model": "e2e-mock-openai/gpt-6.2-sol",
+            "formatter": False,
+            "compaction": {"auto": False},
+            "providers": {"fixture": {"package": "@opencode/ai/providers/openai-compatible", "name": "Troubleshooting Fixture",
+                           "settings": {"baseURL": "http://mock-openai-service:8080/v1", "apiKey": "fixture"},
+                           "models": {"troubleshooting-fixture": {"name": "Troubleshooting Fixture",
+                                      "capabilities": {"tools": True, "input": ["text"], "output": ["text"]}}}}},
+            "mcp": {"servers": {name: {"type": "remote", "url": url, "codemode": False, "protocol": "legacy"}
+                                for name, url in endpoints.items()}},
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                *({"action": "*" + name, "resource": "*", "effect": "allow"}
+                  for name in ("gcp_log_download", "k8s_flink_deployment_list", "k8s_flink_deployment_apply", "run_query")),
+                {"action": "webfetch", "resource": endpoints["cloud"] + "?artifact=*", "effect": "allow"},
+                {"action": "glob", "resource": self.project_glob, "effect": "allow"},
+                {"action": "read", "resource": f"{self.project_root}/src/main/java/{self.job_package}*", "effect": "allow"},
+                {"action": "read", "resource": f"{self.project_root}/repair-request.md", "effect": "allow"},
+                {"action": "edit", "resource": f"{self.project_root}/src/main/java/{self.job_package}/VisitGrowthFlinkJobV2.java", "effect": "allow"},
+                {"action": "shell", "resource": self.build_command, "effect": "allow"},
+                {"action": "shell", "resource": "./.fixture/repair upload", "effect": "allow"},
+            ],
+        }
+        # The first model request can run while OpenCode discovers MCP tools. Warm the same server and location
+        # with a separate session so the troubleshooting prompt sees the initialized catalog.
+        script = """set -eu
+if [ ! . -ef "$FLINK_REPAIR_WORKSPACE" ] || [ ! -f pom.xml ] || [ ! -d src/main/java ]; then
+  printf 'OpenCode must start in the Flink Maven project at %s\\n' "$FLINK_REPAIR_WORKSPACE" >&2
+  exit 1
+fi
+mkdir -p "$HOME"
+opencode serve --hostname 127.0.0.1 --port 4096 --print-logs >/tmp/opencode-server.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; cat /tmp/opencode-server.log >&2' EXIT
+ready=false
+for delay in 1 2 3 5; do
+  if timeout 25 opencode run --server http://127.0.0.1:4096 --model e2e-mock-openai/gpt-6.2-sol --format json --title 'Catalog warmup' 'Prepare the troubleshooting tool catalog.' >/tmp/warmup.log 2>&1 &&
+     grep -Fq 'Troubleshooting catalog initialized.' /tmp/warmup.log; then
+    ready=true
+    break
+  fi
+  sleep "$delay"
+done
+if [ "$ready" = false ]; then
+  cat /tmp/warmup.log >&2
+  exit 1
+fi
+opencode run --server http://127.0.0.1:4096 --model e2e-mock-openai/gpt-6.2-sol --format json --title 'Analysis Flink job failed issues' "$TROUBLESHOOTING_PROMPT"
+"""
+        workspace = {"name": "work", "mountPath": "/work"}
+        project_env = {"name": "FLINK_REPAIR_WORKSPACE", "value": self.project_root}
+        cloud_volume = {"name": "cloud", "mountPath": "/fixture/cloud", "readOnly": True}
+        repair_container = {"image": self.repair_image, "imagePullPolicy": "Never", "volumeMounts": [workspace],
+                            "command": ["/bin/sh", "/fixture/repair"], "env": [project_env]}
+        self.release.apply(
+            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "opencode-repair-cloud"}, "data": {
+                "gcloud": (self.deployments / "mcpbroker-relay-server/config/gcloud").read_text(),
+                "endpoints.json": json.dumps({"STORAGE_API": "http://mock-gcp-storage-service:8080"}),
+            }},
+            {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "opencode-troubleshooting"},
+            "spec": {"backoffLimit": 0, "activeDeadlineSeconds": deadline, "template": {"spec": {
+                "restartPolicy": "Never", "automountServiceAccountToken": False,
+                "securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000},
+                "hostAliases": [{"ip": address, "hostnames": names} for address, names in aliases.items()],
+                "volumes": [{"name": "work", "emptyDir": {}},
+                            {"name": "cloud", "configMap": {"name": "opencode-repair-cloud"}}],
+                "initContainers": [{**repair_container, "name": "prepare-repair", "args": ["prepare"],
+                                    "workingDir": workspace["mountPath"]}],
+                "containers": [{"name": "opencode", "image": self.opencode_image, "imagePullPolicy": "Never",
+                    "workingDir": self.project_root, "volumeMounts": [workspace],
+                    "command": ["/bin/sh", "-c"], "args": [script],
+                    "resources": {"requests": {"cpu": "200m", "memory": "256Mi"},
+                                  "limits": {"cpu": "1", "memory": "768Mi"}},
+                    "env": [project_env, {"name": "HOME", "value": "/work/opencode-home"},
+                            {"name": "OPENCODE_CONFIG_CONTENT", "value": json.dumps(conf)},
+                            {"name": "TROUBLESHOOTING_PROMPT", "value": (
+                                f"{self.prompt}: {self.release.namespace}/{self.job}\n\n"
+                                f"JM/worker log excerpt from {self.pod}:\n{self.log_text[:1500]}\n\n"
+                                "List the entire Maven project, inspect V1, confirm the failure from Cloud Logging, write the V2 repair, "
+                                "build and upload it, apply the reviewed deployment, then verify logs and ClickHouse output."
+                            )},
+                            {"name": "OPENCODE_PASSWORD", "value": secrets.token_urlsafe(24)},
+                            {"name": "OPENCODE_DISABLE_MODELS_FETCH", "value": "true"},
+                            {"name": "OPENCODE_DISABLE_AUTOUPDATE", "value": "true"}]},
+                    {**repair_container, "name": "repair-build", "args": ["serve"], "workingDir": self.project_root,
+                     "volumeMounts": [workspace, cloud_volume],
+                     "resources": {"requests": {"cpu": "150m", "memory": "256Mi"},
+                                   "limits": {"cpu": "1", "memory": "768Mi"}}}],
+            }}}})
+        try:
+            until = time.monotonic() + deadline
+            while time.monotonic() < until:
+                try:
+                    job = json.loads(self.release.cmd("get", "job", "opencode-troubleshooting", "-o", "json", timeout=10))
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    time.sleep(2)
+                    continue
+                conditions = {item["type"]: item for item in job.get("status", {}).get("conditions", [])
+                              if item["status"] == "True"}
+                if "Failed" in conditions:
+                    raise RuntimeError(conditions["Failed"].get("message", "OpenCode Job failed"))
+                if "Complete" in conditions:
+                    return
+                self._publish_recovery_log()
+                time.sleep(2)
+            raise TimeoutError("OpenCode Job did not complete")
+        finally:
+            path = self.context.root / "reports" / "s01-opencode.jsonl"
+            try:
+                logs = self.release.cmd("logs", "job/opencode-troubleshooting", "-c", "opencode", "--tail=500", timeout=25)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                logs = str(error)
+            path.write_text(logs)
+            try:
+                trace = Http.request(self.model + "/fixture/trace", timeout=5)
+                requests = {**trace["requests"], "last_error": trace["last_error"]}
+            except (OSError, AssertionError, KeyError) as error:
+                requests = {"unavailable": str(error)}
+            path.with_name("s01-model-requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+
+    @staticmethod
+    def _endpoint_address(service_name, namespace, expected_port):
+        selector = "kubernetes.io/service-name=" + service_name
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            try:
+                slices = json.loads(Kubernetes.run("get", "endpointslices", "-l", selector, "-o", "json",
+                                            namespace=namespace, timeout=10))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                time.sleep(1)
+                continue
+            for item in slices["items"]:
+                if not any(port.get("port") == expected_port for port in item.get("ports", ())):
+                    continue
+                for endpoint in item.get("endpoints", ()):
+                    if endpoint.get("conditions", {}).get("ready") and endpoint.get("addresses"):
+                        return endpoint["addresses"][0]
+            time.sleep(1)
+        raise TimeoutError(f"No ready endpoint for {namespace}/{service_name} on pod port {expected_port}")
+
+    def _tool_trace(self, context):
+        trace = Http.request(self.model + "/fixture/trace")
+        actions = trace["actions"]
+        tools = [action["tool"] for action in actions]
+        requests = trace["requests"]
+        assert requests["warmup"] >= 1 and requests["unmatched"] == 0 and not trace["last_error"], trace
+        assert trace["completed"] and trace["tool_results"] == len(tools), (trace["completed"], trace["tool_results"], tools)
+        assert trace["confirmed"] == [action["id"] for action in actions], trace
+        assert requests["matched"] >= len(tools) + 1, requests
+        steps = [action["step"] for action in actions]
+        assert list(dict.fromkeys(steps)) == [
+            "inspect-project", "read-source", "download-logs", "read-logs", "diagnose-flink",
+            "request-repair", "write-repair", "build-v2", "upload-v2", "apply-v2", "wait-for-recovery",
+            "download-recovery-logs", "read-recovery-logs", "verify-source", "verify-growth",
+        ], steps
+        counts = Counter(steps)
+        repeatable = {"wait-for-recovery", "download-recovery-logs", "read-recovery-logs", "verify-growth"}
+        assert all(counts[step] == 1 for step in steps if step not in repeatable), counts
+        assert counts["download-recovery-logs"] == counts["read-recovery-logs"], counts
+        assert self.recovery_pod, "No real V2 startup log was published"
+        assert "25% growth" in trace["summary"] and "uploaded" in trace["summary"], trace
+        report = {"model_requests": requests, "tool_calls": dict(Counter(tools)), "steps": dict(counts),
+                  "confirmed_tool_ids": trace["confirmed"], "summary": trace["summary"]}
+        (context.root / "reports/s01-tool-calls.json").write_text(json.dumps(report, indent=2) + "\n")
+        return actions
+
+    def _verify_log_download(self, actions):
+        request = next(action for action in actions if action["step"] == "download-logs")
+        assert request["arguments"] == {"pod_name": self.pod, "limit": 10}, request
+        download = next(action["arguments"] for action in actions if action["step"] == "read-logs")
+        url = urlsplit(download["url"])
+        assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)
+        assert parse_qs(url.query).get("artifact") and download["format"] == "text"
+        mailbox = self.release.work / ".cache"
+        assert all((mailbox / file).is_file() for file in ("app.log", "app.out", "app.idx", "app.out.idx"))
+        assert any("VISIT_DELTA_TYPE_MISMATCH" in file.read_text(errors="replace")
+                   for file in (mailbox / "artifacts").glob("*") if file.is_file())
+        assert any(self.recovery_marker in file.read_text(errors="replace")
+                   for file in (mailbox / "artifacts").glob("*") if file.is_file())
+
+    def _repair_object(self):
+        return self.storage + "/storage/v1/b/troubleshooting-fixtures/o/jobs%2Fwebsite-growth-v2.jar"
+
+    def _verify_uploaded_repair(self, actions):
+        write = next(action for action in actions if action["step"] == "write-repair")
+        build = next(action for action in actions if action["step"] == "build-v2")
+        assert build["arguments"]["command"] == self.build_command, build
+        source_sha = sha256(write["arguments"]["content"].encode()).hexdigest()
+        with urlopen(self._repair_object() + "?alt=media", timeout=20) as response:
+            with ZipFile(BytesIO(response.read())) as jar:
+                entry = "io.mcpbroker.e2e.autonomy_operations.VisitGrowthFlinkJobV2"
+                assert f"Main-Class: {entry}" in jar.read("META-INF/MANIFEST.MF").decode()
+                assert self.recovery_marker.encode() in jar.read(entry.replace(".", "/") + ".class")
+                assert jar.read("META-INF/mcpbroker-repair-source.sha256").decode().strip() == source_sha
+                assert all(not item.endswith("VisitGrowthFlinkJobV1.class") for item in jar.namelist())
+
+    def _verify_flink_recovery(self, actions):
+        apply = next(action for action in actions if action["step"] == "apply-v2")
+        assert apply["tool"].endswith("k8s_flink_deployment_apply")
+        assert apply["arguments"]["manifest_stdin_base64"] == self.repair
+        deployment = json.loads(self.release.cmd("get", "flinkdeployment", self.job, "-o", "json"))
+        spec = deployment["spec"]
+        assert spec["restartNonce"] == 1 and spec["job"]["jarURI"] == "local:///artifact/website-growth-v2.jar", spec
+        assert spec["job"]["entryClass"] == "io.mcpbroker.e2e.autonomy_operations.VisitGrowthFlinkJobV2"
+        assert deployment["status"]["jobStatus"]["state"] == "FINISHED", deployment["status"]
+
+    def _verify_growth(self, context, actions):
+        source = next(action for action in actions if action["step"] == "verify-source")
+        growth = [action for action in actions if action["step"] == "verify-growth"]
+        assert "e2e_website_visit_log" in source["arguments"]["query"], source
+        assert growth and all("e2e_website_visit_growth" in action["arguments"]["query"] for action in growth), growth
+        endpoint = self.release.start_forward("service/clickhouse-server", 8123, health="/ping")
+        clickhouse = ClickHouse(endpoint, "report_reader", "fixture-reader")
+        rows = clickhouse.query("SELECT period, count(), sum(toUInt64(replaceAll(visits, ',', ''))) "
+                                "FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period")
+        assert rows.splitlines() == ["1\t12\t9600", "2\t12\t12000"], rows
+        deadline = time.monotonic() + min(context.timeout, 90)
+        while time.monotonic() < deadline:
+            growth = clickhouse.query("SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth FINAL")
+            if growth.strip() == "0.25":
+                return
+            time.sleep(2)
+        raise AssertionError("Repaired Flink job did not produce growth_rate 0.25")
+
+    def _delete_recovered_job(self):
+        result = Mcp.call(self.flink_mcp, "k8s_flink_deployment_delete", {"name": self.job})
+        assert result["exit_code"] == 0 and "deleted" in result["stdout"], result
+        self.release.cmd("wait", "--for=delete", f"flinkdeployment/{self.job}", "--timeout=90s", timeout=95)

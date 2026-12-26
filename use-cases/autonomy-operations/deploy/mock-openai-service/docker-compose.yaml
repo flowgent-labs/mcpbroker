@@ -1,0 +1,5 @@
+services:
+  mock-openai-service:
+    profiles: [live-troubleshooting]
+    image: mcpbroker-mock-openai-service:local
+    build: .

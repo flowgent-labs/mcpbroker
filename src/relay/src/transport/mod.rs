@@ -1,3 +1,4 @@
+pub(crate) mod direct;
 pub mod file_queue;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -5,8 +6,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 
-use mcp_broker_common::{
-    config::RelayConfig,
+use mcpbroker_common::{
+    config::{RelayConfig, Secrets, TransportKind},
     model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
 };
 
@@ -49,16 +50,18 @@ pub enum QueueError {
     Timeout,
 }
 
-pub fn provider(config: &RelayConfig) -> Result<Box<dyn TransportProvider + '_>> {
-    match config.transport.kind.as_str() {
-        "file_queue" => Ok(Box::new(FileQueueProvider::new(
-            &config.transport.file_queue,
-            &config.proxy,
+pub fn provider<'a>(
+    config: &'a RelayConfig,
+    secrets: &Secrets,
+) -> Result<Box<dyn TransportProvider + 'a>> {
+    match config.transport.kind {
+        TransportKind::File => Ok(Box::new(FileQueueProvider::new(
+            &config.transport.file,
+            &config.bridge,
+            secrets
+                .resolve_optional(&config.transport.file.secret_ref)?
+                .unwrap_or_default(),
         ))),
-        "http" | "mqtt" | "redis_stream" => bail!(
-            "relay transport {} is reserved and has no registered implementation",
-            config.transport.kind
-        ),
-        kind => bail!("unknown relay transport {kind}"),
+        TransportKind::Connect => bail!("CONNECT transport uses the HTTP relay listener"),
     }
 }

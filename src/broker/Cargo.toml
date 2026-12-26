@@ -1,12 +1,12 @@
 [package]
-name = "mcp-broker-runtime"
+name = "mcpbroker-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["multipart"] }
 chrono.workspace = true
 futures.workspace = true
 httpdate.workspace = true
@@ -14,12 +14,22 @@ humantime.workspace = true
 jaq-core.workspace = true
 jaq-json.workspace = true
 jaq-std.workspace = true
+jsonwebtoken.workspace = true
 jsonschema.workspace = true
-mcp-broker-common.workspace = true
+mcpbroker-common.workspace = true
+mcpbroker-relay.workspace = true
 percent-encoding.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 serde.workspace = true
 serde_json.workspace = true
+sha1 = "0.10"
 tokio.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

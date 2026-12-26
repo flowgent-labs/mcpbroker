@@ -1,0 +1,33 @@
+swagger: '2.0'
+info: {title: Customer Configuration API, version: '1'}
+host: mock-business-customer-api-service:8080
+schemes: [http]
+produces: [application/json]
+paths:
+  /ping:
+    get:
+      operationId: GetPing
+      parameters:
+        - {name: tag, in: query, type: array, collectionFormat: multi, items: {type: string}}
+      responses:
+        '200': {description: Ping result}
+  /v1/customers/{customerId}/configuration:
+    get:
+      operationId: GetCustomerConfiguration
+      summary: Look up a customer's settlement configuration
+      parameters:
+        - {name: customerId, in: path, required: true, type: string}
+      responses:
+        '200':
+          description: Customer configuration
+          schema: {$ref: '#/definitions/CustomerConfiguration'}
+        '404': {description: Unknown customer}
+definitions:
+  CustomerConfiguration:
+    type: object
+    required: [customerId, region, settlementCurrency, settlementTimeZone]
+    properties:
+      customerId: {type: string, example: cust-1001}
+      region: {type: string, example: eu-west-1}
+      settlementCurrency: {type: string, example: EUR}
+      settlementTimeZone: {type: string, example: Europe/Paris}

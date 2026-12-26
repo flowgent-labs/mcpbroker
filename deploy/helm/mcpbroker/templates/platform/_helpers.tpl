@@ -2,9 +2,10 @@
 {{- $cfg := deepCopy .Values.mcpbroker.config -}}
 {{- $server := get $cfg "server" | default dict -}}
 {{- $api := get $server "api" | default dict -}}
-{{- $_ := set $api "api_http_bind" (printf "0.0.0.0:%v" .Values.mcpbroker.api.port) -}}
+{{- $_ := set $api "bind" (printf "0.0.0.0:%v" .Values.mcpbroker.api.port) -}}
 {{- $_ := set $server "api" $api -}}
-{{- $deploy := get $server "deploy" | default dict -}}
+{{- $broker := get $cfg "broker" | default dict -}}
+{{- $deploy := get $broker "deploy" | default dict -}}
 {{- $_ := set $deploy "namespace" .Release.Namespace -}}
 {{- $_ := set $deploy "image" (include "mcpbroker.image" .) -}}
 {{- if .Values.gateway.enabled -}}
@@ -17,32 +18,24 @@
 {{- $_ := set $deploy "gateway_port" .Values.gateway.publicPort -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $server "deploy" $deploy -}}
-{{- $controller := get $server "controller" | default dict -}}
+{{- $_ := set $broker "deploy" $deploy -}}
+{{- $controller := get $broker "controller" | default dict -}}
 {{- $_ := set $controller "namespace" .Release.Namespace -}}
 {{- $tls := get $server "tls" | default dict -}}
-{{- $apiScheme := ternary "https" "http" (not (empty (get $tls "certificate_base64"))) -}}
+{{- $apiScheme := ternary "https" "http" (not (empty (coalesce (get $tls "certificate_base64") (get $tls "secret_ref")))) -}}
 {{- if not (get $controller "api_url") -}}
 {{- $_ := set $controller "api_url" (printf "%s://%s-api:%v" $apiScheme (include "mcpbroker.fullname" .) .Values.mcpbroker.api.port) -}}
 {{- end -}}
-{{- if .Values.secrets.controller.existingSecret -}}
-{{- $_ := set $controller "api_token_file" "/var/run/secrets/mcp-broker-controller/api-token" -}}
-{{- else if and (include "mcpbroker.roleSecretName" (dict "root" . "role" "controller")) (not (or (get $controller "api_token_file") (get $controller "api_token_env"))) -}}
-{{- $auth := get $server "auth" | default dict -}}
+{{- if and (include "mcpbroker.roleSecretName" (dict "root" . "role" "controller")) (not (hasKey $controller "secret_ref")) -}}
+{{- $auth := get $broker "auth" | default dict -}}
 {{- $oidc := get $auth "oidc" | default dict -}}
 {{- if get $oidc "enabled" -}}
-{{- $_ := set $controller "api_token_env" .Values.secrets.controller.tokenKey -}}
+{{- $_ := set $controller "secret_ref" "MCP_BROKER_CONTROLLER_TOKEN" -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $server "controller" $controller -}}
+{{- $_ := set $broker "controller" $controller -}}
 {{- $_ := set $cfg "server" $server -}}
-{{- if .Values.secrets.workload.existingSecret -}}
-{{- $secret := get $cfg "secret" | default dict -}}
-{{- $k8s := get $secret "kubernetes" | default dict -}}
-{{- $_ := set $k8s "workload_env_secret" .Values.secrets.workload.existingSecret -}}
-{{- $_ := set $secret "kubernetes" $k8s -}}
-{{- $_ := set $cfg "secret" $secret -}}
-{{- end -}}
+{{- $_ := set $cfg "broker" $broker -}}
 {{- $mgmt := get $cfg "mgmt" | default dict -}}
 {{- $otel := get $mgmt "otel" | default dict -}}
 {{- if and .Values.jaeger.enabled (get $otel "enabled") (empty (get $otel "endpoint")) -}}
@@ -50,7 +43,17 @@
 {{- $_ := set $mgmt "otel" $otel -}}
 {{- $_ := set $cfg "mgmt" $mgmt -}}
 {{- end -}}
-{{- toYaml $cfg -}}
+{{- $sections := list "server" "mgmt" "logging" "cache" "storage" "broker" "relayer" -}}
+{{- range $section := keys $cfg -}}
+{{- if not (has $section $sections) -}}
+{{- fail (printf "unknown MCPBroker configuration section %q" $section) -}}
+{{- end -}}
+{{- end -}}
+{{- range $section := $sections -}}
+{{- if hasKey $cfg $section -}}
+{{- printf "%s\n" (toYaml (dict $section (get $cfg $section))) -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{- define "mcpbroker.configChecksum" -}}
@@ -70,7 +73,7 @@ capabilities:
   drop: [ALL]
 {{- end }}
 {{- define "mcpbroker.kubernetesEnabled" -}}
-{{- if has "k8s_envoy" .Values.mcpbroker.config.server.deploy.allowed_modes }}true{{ end -}}
+{{- if has "k8s_envoy" .Values.mcpbroker.config.broker.deploy.allowed_modes }}true{{ end -}}
 {{- end }}
 
 {{- define "mcpbroker.secretsProvider" -}}
@@ -97,18 +100,18 @@ alibabacloud
 {{- end -}}
 {{- end -}}
 
-{{- define "mcpbroker.roleEnvFile" -}}
-{{- if eq (include "mcpbroker.secretsProvider" .root) "vault" -}}
-/vault/secrets/env
-{{- else -}}
-/run/secret/mcpbroker/env
+{{- define "mcpbroker.roleSecretMountPath" -}}
+/var/secret/mcpbroker
 {{- end -}}
+
+{{- define "mcpbroker.roleEnvFile" -}}
+{{- printf "%s/env" (include "mcpbroker.roleSecretMountPath" .) -}}
 {{- end -}}
 
 {{- define "mcpbroker.roleBundleMount" -}}
 {{- if ne (include "mcpbroker.secretsProvider" .root) "vault" -}}
 - name: credential-source
-  mountPath: /run/secret/mcpbroker
+  mountPath: {{ include "mcpbroker.roleSecretMountPath" . }}
   readOnly: true
 {{- end -}}
 {{- end -}}
@@ -143,6 +146,8 @@ vault.hashicorp.com/agent-run-as-user: "65532"
 vault.hashicorp.com/agent-run-as-group: "65532"
 vault.hashicorp.com/role: {{ required (printf "secrets.vault.%sRole is required" .role) (index $settings (printf "%sRole" .role)) | quote }}
 vault.hashicorp.com/agent-inject-secret-env: {{ $path | quote }}
+vault.hashicorp.com/secret-volume-path-env: {{ include "mcpbroker.roleSecretMountPath" . | quote }}
+vault.hashicorp.com/agent-inject-file-env: "env"
 vault.hashicorp.com/agent-inject-template-env: {{ printf "{{- with secret %q -}}{{ %s }}{{- end -}}" $path (ternary ".Data.env" ".Data.data.env" (eq $version "1")) | quote }}
 vault.hashicorp.com/agent-inject-perms-env: "0400"
 {{- end -}}

@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::{self, Authenticator},
     route::{request::origin_allowed, response::limit_http},
@@ -25,7 +25,7 @@ pub(super) fn routes(
     auth: Arc<Authenticator>,
     metrics: Arc<Metrics>,
 ) -> Router {
-    let index = state.config.server.web_root.join("index.html");
+    let index = state.config.broker.web_root.join("index.html");
     let router = Router::new()
         .route("/servers", get(list).post(create))
         .route("/servers/{name}", get(details).delete(delete))
@@ -59,7 +59,7 @@ pub(super) fn routes(
         .fold(public, |router, path| {
             router.route_service(path, ServeFile::new(index.clone()))
         })
-        .fallback_service(ServeDir::new(&state.config.server.web_root))
+        .fallback_service(ServeDir::new(&state.config.broker.web_root))
     } else {
         public
     }
@@ -71,7 +71,7 @@ async fn management_limits(
     next: Next,
 ) -> Response {
     let cfg = &app.config.server;
-    if !origin_allowed(request.headers(), &cfg.allowed_origins) {
+    if !origin_allowed(request.headers(), &app.config.broker.allowed_origins) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(_permit) = app.requests.try_acquire() else {
@@ -81,11 +81,11 @@ async fn management_limits(
         )
             .into_response();
     };
-    let timeout = cfg.write_timeout_seconds;
-    let response = if timeout == 0 {
+    let timeout = cfg.api.write_timeout;
+    let response = if timeout.is_zero() {
         next.run(request).await
     } else {
-        match tokio::time::timeout(Duration::from_secs(timeout), next.run(request)).await {
+        match tokio::time::timeout(timeout, next.run(request)).await {
             Ok(result) => result,
             Err(_) => (
                 StatusCode::GATEWAY_TIMEOUT,
@@ -94,5 +94,5 @@ async fn management_limits(
                 .into_response(),
         }
     };
-    limit_http(response, cfg.response.max_message_bytes).await
+    limit_http(response, cfg.api.response_max_message_bytes).await
 }

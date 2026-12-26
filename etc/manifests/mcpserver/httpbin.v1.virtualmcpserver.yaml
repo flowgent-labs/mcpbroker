@@ -1,0 +1,50 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: httpbin-mcp
+  annotations:
+    mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
+spec:
+  backends:
+    httpbin:
+      kind: upstream
+      endpoint: https://httpbin.org
+      transport: local
+      auth:
+        oidc:
+          enabled: false
+          discovery_url: ""
+          client_id: ""
+          client_secret_env: null
+          scopes: ""
+  nativeTools:
+    # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
+    # Omit expose to discover all tools from tools/list.
+    - backend: httpbin
+      openapi_path: ./openapi/httpbin.yaml
+  virtualTools:
+    - name: inspect_http_request
+      description: Generate a request ID, echo it with a tag, and return a compact request summary.
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          tag: {type: string, default: mcpbroker, minLength: 1, maxLength: 64}
+      pipeline:
+        - id: trace
+          kind: call
+          spec:
+            tool: get_uuid
+            parse: json
+          require: {field: uuid}
+        - id: echoed
+          kind: call
+          spec:
+            tool: echo_get
+            args: {request_id: $trace.uuid, tag: $input.tag}
+            parse: json
+        - id: result
+          kind: return
+          spec:
+            from: $echoed
+            expr: '{request_id: .args.request_id, tag: .args.tag, url}'

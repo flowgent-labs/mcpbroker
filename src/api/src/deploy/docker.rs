@@ -12,7 +12,7 @@ use bollard::{
     Docker,
 };
 
-use mcp_broker_common::{config::Config, model::Manifest};
+use mcpbroker_common::{config::Config, model::Manifest};
 
 use super::{ready, render, timeout, workload_name, BrokerDeployer};
 
@@ -23,7 +23,7 @@ pub struct DockerBrokerDeployer;
 impl BrokerDeployer for DockerBrokerDeployer {
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let docker = connect()?;
-        let settings = &config.server.deploy;
+        let settings = &config.broker.deploy;
         let name = workload_name(&manifest.metadata.name);
         let port = format!("{}/tcp", settings.container_port);
         match docker.inspect_container(&name, None).await {
@@ -44,7 +44,7 @@ impl BrokerDeployer for DockerBrokerDeployer {
             Err(error) => return Err(error.into()),
         }
         let mut env = Vec::new();
-        for name in &config.secret.workload_env {
+        for name in &settings.workload_env {
             env.push(format!(
                 "{name}={}",
                 std::env::var(name)
@@ -74,11 +74,17 @@ impl BrokerDeployer for DockerBrokerDeployer {
         };
         let container = ContainerConfig {
             image: Some(settings.image.clone()),
-            entrypoint: Some(vec!["mcp-broker".into()]),
+            entrypoint: Some(vec!["mcpbroker".into()]),
             cmd: Some(
-                ["--config", "/tmp/mcp-broker-config.yaml", "broker"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    "--config",
+                    "/tmp/mcpbroker-config.yaml",
+                    "broker",
+                    "--manifest",
+                    "/tmp/mcpbroker-manifest.yaml",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             env: Some(env),
             labels: Some(labels(&manifest.metadata.name)),
@@ -107,18 +113,12 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 )
             })?;
         let start = async {
-            let (rendered, manifest) = render(
-                manifest,
-                config,
-                Path::new("/tmp/mcp-broker-manifest.yaml"),
-                settings.container_port,
-                false,
-                None,
-            )?;
+            let (rendered, manifest) =
+                render(manifest, config, settings.container_port, false, None)?;
             let mut archive = tar::Builder::new(Vec::new());
             for (path, data) in [
-                ("mcp-broker-config.yaml", rendered),
-                ("mcp-broker-manifest.yaml", manifest),
+                ("mcpbroker-config.yaml", rendered),
+                ("mcpbroker-manifest.yaml", manifest),
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(data.len() as u64);
@@ -179,7 +179,7 @@ fn connect() -> Result<Docker> {
 }
 
 async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> Result<String> {
-    let settings = &config.server.deploy;
+    let settings = &config.broker.deploy;
     let authority = if settings.docker_publish_ip.is_empty() {
         ensure!(
             settings.docker_network.is_some(),
@@ -204,8 +204,8 @@ async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> R
 
 fn labels(name: &str) -> HashMap<String, String> {
     HashMap::from([
-        ("app.kubernetes.io/name".into(), "mcp-broker".into()),
-        ("mcp-broker/virtual-server".into(), name.into()),
+        ("app.kubernetes.io/name".into(), "mcpbroker".into()),
+        ("mcpbroker/virtual-server".into(), name.into()),
     ])
 }
 

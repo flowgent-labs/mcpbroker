@@ -16,7 +16,7 @@ const modules = new Map<string, ReturnType<typeof makeModules>>()
 
 function makeModules(entry: string) {
   const runtime = createInstance({
-    name: 'mcp_broker_authguard',
+    name: 'mcpbroker_authguard',
     remotes: [{ name: 'authguard', entry, type: 'module', entryGlobalName: 'authguard' }],
     shared: {
       react: { version: React.version, lib: () => React, shareConfig: { singleton: true, requiredVersion: false } },

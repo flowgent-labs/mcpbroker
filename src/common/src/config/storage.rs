@@ -31,7 +31,7 @@ pub struct SqliteConfig {
 impl Default for SqliteConfig {
     fn default() -> Self {
         Self {
-            url: "sqlite://./.sqlite/mcp-broker.db".into(),
+            url: "sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db".into(),
             max_connections: 5,
             connect_timeout: Duration::from_secs(5),
         }
@@ -43,7 +43,7 @@ impl Default for SqliteConfig {
 pub struct PostgresConfig {
     pub url: String,
     pub username: String,
-    pub password: String,
+    pub secret_ref: String,
     pub max_connections: u32,
     pub min_connections: u32,
     #[serde(with = "humantime_serde")]
@@ -58,7 +58,7 @@ impl Default for PostgresConfig {
         Self {
             url: String::new(),
             username: String::new(),
-            password: String::new(),
+            secret_ref: String::new(),
             max_connections: 20,
             min_connections: 0,
             connect_timeout: Duration::from_secs(5),

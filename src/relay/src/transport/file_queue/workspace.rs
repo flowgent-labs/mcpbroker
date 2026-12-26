@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use mcp_broker_common::config::{FileQueueConfig, ProxyConfig};
+use mcpbroker_common::config::{BridgeConfig, FileQueueConfig};
 use tokio::sync::OnceCell;
 
 use crate::transport::{Transport, TransportProvider, Workspace};
@@ -15,7 +15,8 @@ use super::{key, log::active, FileQueueTransport, Side};
 
 pub(in crate::transport) struct FileQueueProvider<'a> {
     config: &'a FileQueueConfig,
-    proxy: &'a ProxyConfig,
+    bridge: &'a BridgeConfig,
+    configured_key: String,
     mailbox: OnceCell<HostMailbox>,
 }
 
@@ -27,10 +28,15 @@ struct HostMailbox {
 }
 
 impl<'a> FileQueueProvider<'a> {
-    pub(in crate::transport) fn new(config: &'a FileQueueConfig, proxy: &'a ProxyConfig) -> Self {
+    pub(in crate::transport) fn new(
+        config: &'a FileQueueConfig,
+        bridge: &'a BridgeConfig,
+        configured_key: String,
+    ) -> Self {
         Self {
             config,
-            proxy,
+            bridge,
+            configured_key,
             mailbox: OnceCell::new(),
         }
     }
@@ -46,7 +52,7 @@ impl<'a> FileQueueProvider<'a> {
                 let (_, relative) = vm_mailbox(&vm)?;
                 let root = host_workspace(host, &relative)?;
                 let mailbox = prepare_mailbox(&root, &relative)?;
-                let key = key::provision(&mailbox, &root, &self.config.encrypt_key)?;
+                let key = key::provision(&mailbox, &root, &self.configured_key)?;
                 Ok(HostMailbox {
                     root,
                     relative,
@@ -62,7 +68,7 @@ impl<'a> FileQueueProvider<'a> {
 impl TransportProvider for FileQueueProvider<'_> {
     async fn proxy(&self) -> Result<Transport> {
         let interval = self
-            .proxy
+            .bridge
             .poll_interval
             .unwrap_or(self.config.poll_interval);
         ensure!(
@@ -72,16 +78,11 @@ impl TransportProvider for FileQueueProvider<'_> {
         let (project, queue, mailbox_key) = if let Some(vm) = &self.config.mbox_vm_path {
             let (root, relative) = vm_mailbox(vm)?;
             let queue = prepare_mailbox(&root, &relative)?;
-            let mailbox_key = key::wait(
-                &queue,
-                &self.config.encrypt_key,
-                self.proxy.timeout,
-                interval,
-            )
-            .await?;
+            let mailbox_key =
+                key::wait(&queue, &self.configured_key, self.bridge.timeout, interval).await?;
             (root, queue, Some(mailbox_key))
         } else {
-            let queue = absolute(&self.config.outbox_dir_on_vm)?;
+            let queue = absolute(Path::new(".cache"))?;
             let project = queue
                 .parent()
                 .context("queue must have a project directory")?
@@ -90,11 +91,11 @@ impl TransportProvider for FileQueueProvider<'_> {
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
-                self.config,
+                &self.configured_key,
                 &project,
                 &queue,
                 Side::Proxy,
-                (self.proxy.timeout, interval),
+                (self.bridge.timeout, interval),
                 mailbox_key,
             )
             .await?,
@@ -110,11 +111,7 @@ impl TransportProvider for FileQueueProvider<'_> {
             self.config.mbox_vm_path.is_none(),
             "server mailbox mode requires mbox_host_path"
         );
-        discover(
-            &self.config.inbox_root_on_host,
-            &self.config.outbox_dir_on_vm,
-        )
-        .await
+        discover(Path::new("."), Path::new(".cache")).await
     }
 
     async fn open(&self, workspace: &Workspace) -> Result<Transport> {
@@ -129,11 +126,11 @@ impl TransportProvider for FileQueueProvider<'_> {
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
-                self.config,
+                &self.configured_key,
                 &workspace.project,
                 queue,
                 Side::Server,
-                (self.proxy.timeout, self.config.poll_interval),
+                (self.bridge.timeout, self.config.poll_interval),
                 mailbox_key,
             )
             .await?,
@@ -288,4 +285,10 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     } else {
         Ok(std::env::current_dir()?.join(path))
     }
+}
+
+pub(crate) fn connect_workspace() -> Result<Workspace> {
+    let project = std::env::current_dir()?;
+    let queue = project.join(".cache");
+    Ok(workspace(project, queue.clone(), &queue))
 }

@@ -1,9 +1,0 @@
-relay:
-  transport:
-    type: file_queue
-    file_queue:
-      poll_interval: 40ms
-      mbox_vm_path: /workspace/.cache
-  proxy:
-    listen: "0.0.0.0:8080"
-    timeout: 8s

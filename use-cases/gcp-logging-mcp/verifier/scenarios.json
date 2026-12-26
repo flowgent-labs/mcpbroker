@@ -1,8 +1,0 @@
-[
-  {"id":"mcp-initialize-list","probe":"mcp.protocol"},
-  {"id":"oidc-management","probe":"auth.management_oidc"},
-  {"id":"relay-named-mcp","probe":"relay.forwarding"},
-  {"id":"relay-stdio-artifact-offsets","probe":"relay.stdio"},
-  {"id":"pipeline-command-artifact","probe":"pipeline.query"},
-  {"id":"pipeline-invalid-time-window","probe":"pipeline.invalid_window"}
-]

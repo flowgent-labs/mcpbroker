@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use mcp_broker_common::{
+use mcpbroker_common::{
     model::{validate_name, DeploymentMode, Manifest},
     route::request::read_body,
     storage::VirtualServerRecord,
@@ -40,7 +40,7 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
         deployment: manifest.spec.deployment,
         source: entry.source,
         management_origin: entry.management_owner.as_deref().map(|owner| {
-            if owner == mcp_broker_common::model::resource::MIGRATION_OWNER {
+            if owner == mcpbroker_common::model::resource::MIGRATION_OWNER {
                 "migration"
             } else {
                 "kubernetes"
@@ -67,11 +67,13 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
 
 pub(crate) async fn console_settings(State(app): State<ControlPlane>) -> Json<Value> {
     let server = &app.config.server;
+    let broker = &app.config.broker;
     Json(json!({
-        "mode":server.mode,"oidc":server.auth.oidc,"deploymentModes":server.deploy.allowed_modes,
-        "authguardRemote":server.authguard_remote,"performance":{
-            "read_timeout_seconds":server.request.timeout.as_secs(),"write_timeout_seconds":server.write_timeout_seconds,
-            "idle_timeout_seconds":server.idle_timeout_seconds,"max_concurrency":server.performance.max_in_flight_requests
+        "mode":if broker.allow_local_commands { "local" } else { "online" },
+        "oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
+        "authguardRemote":broker.authguard_remote,"performance":{
+            "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":server.broker.write_timeout.as_secs(),
+            "idle_timeout_seconds":server.broker.idle_timeout.as_secs(),"max_concurrency":server.broker.max_in_flight_requests
         }
     }))
 }
@@ -121,7 +123,8 @@ pub(crate) async fn create(
         .unwrap_or_default()
         .to_owned();
     let bytes = read(&app, request).await?;
-    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes))
+    let root = app.config.broker.manifests_dir.clone();
+    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes, &root))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::bad)?;
@@ -150,8 +153,8 @@ async fn read(app: &ControlPlane, request: Request) -> ApiResult<axum::body::Byt
     let config = &app.config.server;
     read_body(
         request.into_body(),
-        config.request.max_message_bytes,
-        config.request.timeout,
+        config.api.max_message_bytes,
+        config.api.timeout,
     )
     .await
     .map_err(|status| ApiError(status, "unreadable request body".into()))

@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+work=${FLINK_REPAIR_WORKSPACE:-/work}
+tool_dir=$work/.fixture
+project=${FLINK_REPAIR_PROJECT:-/fixture/project}
+gcloud=${FLINK_REPAIR_GCLOUD:-/fixture/cloud/gcloud}
+package=io/mcpbroker/e2e/autonomy_operations
+jarname=website-growth-v2.jar
+
+wait_for() {
+    remaining=$2
+    until [ -f "$1" ]; do
+        if [ "$remaining" -le 0 ]; then
+            printf 'Timed out waiting for %s\n' "$1" >&2
+            return 1
+        fi
+        remaining=$((remaining - 1))
+        sleep 1
+    done
+}
+
+build_jar() {
+    IFS= read -r version < "$tool_dir/build.request" || return
+    [ "$version" = "-Djob.version=v2" ] || return 2
+    java_src=src/main/java/$package
+    repair_source=$java_src/VisitGrowthFlinkJobV2.java
+    test -f "$repair_source" || return
+    resources=$tool_dir/repair-resources/${version#-Djob.version=}/META-INF
+    mkdir -p "$resources" || return
+    source_sha=$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$repair_source") || return
+    printf '%s\n' "$source_sha" > "$resources/mcpbroker-repair-source.sha256" || return
+    mvn --batch-mode --offline "$version" clean package || return
+    test -f "target/$jarname" || return
+    printf 'SOURCE SHA256: %s\n' "$source_sha"
+    printf 'BUILD SUCCESS: %s\n' "$jarname"
+}
+
+request_action() {
+    action=$1
+    printf '%s\n' "${2:-}" > "$tool_dir/$action.request.tmp"
+    mv "$tool_dir/$action.request.tmp" "$tool_dir/$action.request"
+    wait_for "$tool_dir/$action.status" 90
+    cat "$tool_dir/$action.log"
+    return "$(cat "$tool_dir/$action.status")"
+}
+
+serve_action() {
+    action=$1
+    shift
+    wait_for "$tool_dir/$action.request" 360
+    status=0
+    "$@" > "$tool_dir/$action.log" 2>&1 || status=$?
+    printf '%s\n' "$status" > "$tool_dir/$action.status.tmp"
+    mv "$tool_dir/$action.status.tmp" "$tool_dir/$action.status"
+    if [ "$status" -ne 0 ]; then
+        cat "$tool_dir/$action.log" >&2
+    fi
+    return "$status"
+}
+
+case "${1:-}" in
+    prepare)
+        mkdir -p "$tool_dir"
+        cp -R "$project/." "$work/"
+        if [ -e "$work/src/main/java/$package/VisitGrowthFlinkJobV2.java" ]; then
+            printf 'The repair workspace already contains V2 source\n' >&2
+            exit 1
+        fi
+        cp "$0" "$tool_dir/repair"
+        chmod +x "$tool_dir/repair"
+        ;;
+    serve)
+        cd "$work"
+        serve_action build build_jar
+        serve_action upload python3 "$gcloud" storage cp -- "target/$jarname" \
+            "gs://troubleshooting-fixtures/jobs/$jarname"
+        ;;
+    mvn)
+        if [ "$#" -ne 4 ] || [ "$2" != "-Djob.version=v2" ] || [ "$3" != clean ] || [ "$4" != package ]; then
+            printf 'Usage: repair mvn -Djob.version=v2 clean package\n' >&2
+            exit 2
+        fi
+        request_action build "$2"
+        ;;
+    upload)
+        request_action upload
+        ;;
+    *)
+        printf 'Usage: repair prepare|serve|mvn -Djob.version=v2 clean package|upload\n' >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,168 @@
+x-broker-environment: &broker-environment
+  MCPBROKER__SERVER__BROKER__BIND: "0.0.0.0:8081"
+  MCPBROKER__BROKER__ARTIFACTS__DIRECTORY: /workspace/.cache/artifacts
+  MCPBROKER__BROKER__ARTIFACTS__SECRET_REF: MCPBROKER_ARTIFACT_SIGNING_KEY
+  MCPBROKER__RELAYER: "{}"
+  MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
+
+x-broker-fixture: &broker-fixture
+  extends:
+    file: ../compose-images.yaml
+    service: runtime
+  entrypoint: ["/bin/sh", "-c"]
+  command:
+    - |-
+        set -eu
+
+        manifest=/tmp/broker-fixture-manifest.yaml
+
+        # Redirect the checked-in manifest to the isolated Compose services.
+        sed \
+            -e 's|http://127.0.0.1:8080/|http://mcpbroker-relay-bridge:8080/|' \
+            -e 's|https://iq.example.com|http://mock-business-customer-api-service:8080/iq|' \
+            -e 's|https://nexus.example.com|http://mock-business-customer-api-service:8080/nexus|' \
+            /fixtures/virtualmcpserver.yaml > "$$manifest"
+        case "$${MCPBROKER_FIXTURE_PROFILE:-}" in
+            gcp)
+                sed -i -e 's/command-exec/cloud-command/g' -e 's/YOUR_GCP_PROJECT/fixture/g' "$$manifest"
+                ;;
+            sonarqube)
+                sed -i \
+                    -e 's|https://sonarqube.example.com|http://mock-business-customer-api-service:8080|' \
+                    -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
+                    -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
+                    -e '/^        env: SONARQUBE_TOKEN$$/d' \
+                    -e 's/^\([[:space:]]\{10,\}\)backend: sonarqube$$/&\n\1retry: fixture-sonar/' "$$manifest"
+                cat >> "$$manifest" <<'EOF'
+          middleware:
+            retry:
+              fixture-sonar:
+                max_retries: 1
+                max_elapsed_time: 5s
+        EOF
+                ;;
+        esac
+        exec mcpbroker -c /fixtures/mcpbroker.yaml broker --manifest "$$manifest"
+  volumes:
+    - &broker-config ./config/mcpbroker.yaml:/fixtures/mcpbroker.yaml:ro
+    - &relay-workspace-mount relay-workspace:/workspace:ro
+  depends_on: [mock-business-customer-api-service, mcpbroker-relay-bridge]
+
+services:
+  clickhouse-proxy-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://clickhouse-proxy-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-bq-query-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: gcp
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://gcp-bq-query-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/gcp-bq-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-logging-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: gcp
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://gcp-logging-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-pg-query-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: gcp
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://gcp-pg-query-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/gcp-pg-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  gcp-storage-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: gcp
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://gcp-storage-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/gcp-storage.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  k8s-basic-diagnosis-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://k8s-basic-diagnosis-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  k8s-flink-diagnosis-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://k8s-flink-diagnosis-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  sonarqube-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: sonarqube
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://sonarqube-mcp:8081/mcp
+      SONAR_OIDC_SECRET: fixture
+    depends_on:
+      mock-business-customer-api-service:
+        condition: service_started
+      mcpbroker-relay-bridge:
+        condition: service_started
+      keycloak:
+        condition: service_healthy
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - &openapi-fixtures ../mcpbroker-api/config/manifests/mcpserver/openapi:/tmp/openapi:ro
+  sonatype-iq-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://sonatype-iq-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/sonatype-iq.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+  sonatype-nexus-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://sonatype-nexus-mcp:8081/mcp
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/sonatype-nexus.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - *openapi-fixtures
+  native-file-metrics-mcp:
+    <<: *broker-fixture
+    environment:
+      <<: *broker-environment
+      MCPBROKER__SERVER__BROKER__WRITE_TIMEOUT: 1s
+      MCPBROKER__MGMT__ENABLED: "true"
+      MCPBROKER__MGMT__HOST: 0.0.0.0
+    volumes:
+      - *broker-config
+      - *relay-workspace-mount
+      - ../mcpbroker-api/config/manifests/mcpserver/native-file-transfer.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - *openapi-fixtures

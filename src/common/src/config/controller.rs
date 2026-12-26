@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -7,8 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct ControllerConfig {
     pub namespace: String,
     pub api_url: String,
-    pub api_token_env: Option<String>,
-    pub api_token_file: Option<PathBuf>,
+    pub secret_ref: String,
     pub api_required_scope: Option<String>,
     pub request_timeout_seconds: u64,
     pub reconcile_interval_seconds: u64,
@@ -19,8 +16,7 @@ impl Default for ControllerConfig {
         Self {
             namespace: "default".into(),
             api_url: "http://127.0.0.1:8081".into(),
-            api_token_env: None,
-            api_token_file: None,
+            secret_ref: String::new(),
             api_required_scope: None,
             request_timeout_seconds: 90,
             reconcile_interval_seconds: 60,

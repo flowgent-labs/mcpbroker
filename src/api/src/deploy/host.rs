@@ -7,7 +7,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use mcp_broker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
+use mcpbroker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
 
 use super::{render, timeout, workload_name, BrokerDeployer};
 
@@ -33,7 +33,7 @@ impl BrokerDeployer for HostBrokerDeployer {
             children.remove(name);
         }
         let workload = workload_name(name);
-        let dir = config.server.deploy.state_dir.join(&workload);
+        let dir = config.broker.deploy.state_dir.join(&workload);
         tokio::fs::create_dir_all(&dir).await?;
         let dir = tokio::fs::canonicalize(dir).await?;
         let binary = dir.join(if cfg!(windows) {
@@ -59,7 +59,7 @@ impl BrokerDeployer for HostBrokerDeployer {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
-        let (rendered, data) = render(manifest, config, &manifest_path, 0, true, None)?;
+        let (rendered, data) = render(manifest, config, 0, true, None)?;
         write_atomic(&config_path, &rendered)?;
         write_atomic(&manifest_path, &data)?;
         let log = OpenOptions::new()
@@ -87,7 +87,8 @@ impl BrokerDeployer for HostBrokerDeployer {
                 .iter()
                 .any(|base| key.eq_ignore_ascii_case(base))
                     || config
-                        .secret
+                        .broker
+                        .deploy
                         .workload_env
                         .iter()
                         .any(|name| key == name.as_str())
@@ -96,7 +97,8 @@ impl BrokerDeployer for HostBrokerDeployer {
         command
             .args(["--config"])
             .arg(&config_path)
-            .arg("broker")
+            .args(["broker", "--manifest"])
+            .arg(&manifest_path)
             .env("MCP_BROKER_READY_FILE", &ready_path)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)

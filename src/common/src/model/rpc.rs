@@ -1,6 +1,6 @@
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct JsonRpcRequest {
@@ -10,6 +10,8 @@ pub struct JsonRpcRequest {
     pub method: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub params: Value,
+    #[serde(flatten)]
+    extensions: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -61,28 +63,43 @@ impl JsonRpcRequest {
             id,
             method: method.into(),
             params,
+            extensions: Map::new(),
         }
+    }
+
+    pub fn tool_call(id: Value, name: String, arguments: Value) -> Self {
+        Self::new(
+            Some(id),
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, RpcError> {
         let value: Value =
             serde_json::from_slice(bytes).map_err(|_| RpcError::new(-32700, "parse error"))?;
-        let method = value
-            .get("method")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        if value.get("jsonrpc") != Some(&json!("2.0")) || method.is_none() {
+        let Value::Object(mut fields) = value else {
+            return Err(RpcError::new(-32600, "invalid request"));
+        };
+        let method = match fields.remove("method") {
+            Some(Value::String(method)) if !method.is_empty() => method,
+            _ => return Err(RpcError::new(-32600, "invalid request")),
+        };
+        if fields.remove("jsonrpc") != Some(json!("2.0")) {
             return Err(RpcError::new(-32600, "invalid request"));
         }
-        let id = value.get("id").cloned();
+        let id = fields.remove("id");
         if id.as_ref().is_some_and(|id| id_key(id).is_none()) {
             return Err(RpcError::new(-32600, "invalid request id"));
         }
-        Ok(Self::new(
+        let params = fields.remove("params").unwrap_or_default();
+        Ok(Self {
+            jsonrpc: "2.0",
             id,
-            method.unwrap_or_default(),
-            value.get("params").cloned().unwrap_or_default(),
-        ))
+            method,
+            params,
+            extensions: fields,
+        })
     }
 }
 

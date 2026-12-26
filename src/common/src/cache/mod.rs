@@ -3,7 +3,7 @@ mod redis;
 
 use anyhow::Result;
 
-use crate::config::{CacheConfig, CacheProvider, SecretConfig};
+use crate::config::{CacheConfig, CacheProvider, Secrets};
 
 use self::{memory::MemoryCache, redis::RedisCache};
 
@@ -38,7 +38,7 @@ enum Backend {
 }
 
 impl Cache {
-    pub async fn connect(config: &CacheConfig, secrets: &SecretConfig) -> Result<Self> {
+    pub async fn connect(config: &CacheConfig, secrets: &Secrets) -> Result<Self> {
         let backend = match config.provider {
             CacheProvider::Memory => Backend::Memory(MemoryCache::new(&config.memory)?),
             CacheProvider::Redis => {

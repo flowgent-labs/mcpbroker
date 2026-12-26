@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{ensure, Result};
 use redis::{cluster::ClusterClientBuilder, cluster_async::ClusterConnection, AsyncCommands as _};
 
-use crate::config::{RedisConfig, SecretConfig};
+use crate::config::{RedisConfig, Secrets};
 
 pub(super) struct RedisCache {
     connection: ClusterConnection,
@@ -11,7 +11,7 @@ pub(super) struct RedisCache {
 }
 
 impl RedisCache {
-    pub(super) async fn connect(config: &RedisConfig, secrets: &SecretConfig) -> Result<Self> {
+    pub(super) async fn connect(config: &RedisConfig, secrets: &Secrets) -> Result<Self> {
         ensure!(
             !config.nodes.is_empty(),
             "Redis cache requires at least one cluster node"
@@ -24,7 +24,7 @@ impl RedisCache {
             config.min_retry_wait <= config.max_retry_wait,
             "invalid Redis retry waits"
         );
-        let password = secrets.resolve(&config.password)?;
+        let password = secrets.resolve_optional(&config.secret_ref)?;
         let mut builder = ClusterClientBuilder::new(config.nodes.clone())
             .connection_timeout(config.connection_timeout)
             .response_timeout(config.response_timeout)
@@ -34,7 +34,7 @@ impl RedisCache {
         if !config.username.is_empty() {
             builder = builder.username(&config.username);
         }
-        if !password.is_empty() {
+        if let Some(password) = password.filter(|value| !value.is_empty()) {
             builder = builder.password(&password);
         }
         if config.read_from_replica {

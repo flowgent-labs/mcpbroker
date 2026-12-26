@@ -1,0 +1,51 @@
+openapi: 3.0.3
+info:
+  title: SonarQube API
+  version: 1.0.0
+paths:
+  /api/issues/search:
+    get:
+      operationId: GetIssuesSearch
+      parameters:
+      - name: components
+        in: query
+        required: true
+        schema: &id001
+          type: string
+      - name: branch
+        in: query
+        schema:
+          type: string
+          nullable: true
+      - name: inNewCodePeriod
+        in: query
+        schema:
+          type: boolean
+      - name: resolved
+        in: query
+        schema: *id001
+      - name: ps
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: severities
+        in: query
+        schema: *id001
+      - name: types
+        in: query
+        schema: *id001
+      responses:
+        '200':
+          description: Successful response
+  /api/sources/issue_snippets:
+    get:
+      operationId: GetSourcesIssueSnippets
+      parameters:
+      - name: issueKey
+        in: query
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Successful response

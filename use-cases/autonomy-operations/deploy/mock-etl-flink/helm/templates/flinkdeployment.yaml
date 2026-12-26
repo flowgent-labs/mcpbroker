@@ -1,0 +1,53 @@
+{{- $version := .Values.jobVersion }}
+{{- if not (has $version (list "v1" "v2")) }}
+  {{- fail "mock-etl-flink jobVersion must be v1 or v2" }}
+{{- end }}
+{{- $jar := printf "website-growth-%s.jar" $version }}
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: {{ .Values.name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  image: {{ .Values.flinkImage }}
+  imagePullPolicy: Never
+  flinkVersion: v2_2
+  serviceAccount: flink-runner
+  restartNonce: {{ .Values.restartNonce }}
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: "1"
+    restart-strategy.type: none
+    kubernetes.operator.job.restart.failed: "false"
+  jobManager:
+    resource: {memory: "768m", cpu: 0.3}
+  taskManager:
+    resource: {memory: "1024m", cpu: 0.3}
+  podTemplate:
+    spec:
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      initContainers:
+        - name: download-artifact
+          image: {{ .Values.artifactImage }}
+          imagePullPolicy: Never
+          command: ["python3", "-c"]
+          args:
+            - from urllib.request import urlretrieve; urlretrieve("http://mock-gcp-storage-service:8080/storage/v1/b/troubleshooting-fixtures/o/jobs%2F{{ $jar }}?alt=media", "/artifact/{{ $jar }}")
+          volumeMounts:
+            - {name: artifact, mountPath: /artifact}
+      containers:
+        - name: flink-main-container
+          volumeMounts:
+            - {name: artifact, mountPath: /artifact, readOnly: true}
+      volumes:
+        - name: artifact
+          emptyDir: {}
+  job:
+    jarURI: local:///artifact/{{ $jar }}
+    entryClass: io.mcpbroker.e2e.autonomy_operations.VisitGrowthFlinkJob{{ upper $version }}
+    args: ["http://clickhouse-server:8123"]
+    parallelism: 1
+    upgradeMode: stateless
+    state: running

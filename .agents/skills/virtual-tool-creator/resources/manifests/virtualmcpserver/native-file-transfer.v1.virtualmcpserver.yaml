@@ -1,0 +1,34 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: native-file-transfer
+  annotations:
+    mcpbroker.io/description: Verify native binary upload, signed download and upstream session handling.
+spec:
+  deployment: host
+  auth:
+    oidc:
+      enabled: false
+  backends:
+    file-transfer:
+      kind: upstream
+      endpoint: http://mock-business-customer-api-service:8080
+      transport: local
+      auth:
+        oidc:
+          enabled: false
+    private:
+      kind: upstream
+      endpoint: http://mock-business-customer-api-service:8080
+      transport: local
+      enable_mcp_session_forward: false
+      auth:
+        oidc:
+          enabled: false
+  nativeTools:
+    # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
+    # Omit expose to discover all tools from tools/list.
+    - backend: file-transfer
+      openapi_path: ./openapi/file-transfer.yaml
+    - backend: private
+      openapi_path: ./openapi/file-transfer-private.yaml

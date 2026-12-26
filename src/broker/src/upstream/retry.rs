@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use mcp_broker_common::model::RetryPolicy;
+use mcpbroker_common::model::RetryPolicy;
 
 use super::Reply;
 

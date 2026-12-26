@@ -1,0 +1,62 @@
+relayer:
+  transport:
+    type: FILE
+    file:
+      poll_interval: 40ms
+      mbox_vm_path: /workspace/.cache
+      mbox_host_path: /workspace/.cache
+  backends:
+    sonarqube-mcp:
+      kind: upstream
+      url: http://sonarqube-mcp:8081/mcp
+    gcp-logging-mcp:
+      kind: upstream
+      url: http://gcp-logging-mcp:8081/mcp
+    k8s-flink-diagnosis-mcp:
+      kind: upstream
+      url: http://k8s-flink-diagnosis-mcp:8081/mcp
+    gcp-bq-query-mcp:
+      kind: upstream
+      url: http://gcp-bq-query-mcp:8081/mcp
+    gcp-pg-query-mcp:
+      kind: upstream
+      url: http://gcp-pg-query-mcp:8081/mcp
+    gcp-storage-mcp:
+      kind: upstream
+      url: http://gcp-storage-mcp:8081/mcp
+    k8s-basic-diagnosis-mcp:
+      kind: upstream
+      url: http://k8s-basic-diagnosis-mcp:8081/mcp
+    sonatype-iq-mcp:
+      kind: upstream
+      url: http://sonatype-iq-mcp:8081/mcp
+    sonatype-nexus-mcp:
+      kind: upstream
+      url: http://sonatype-nexus-mcp:8081/mcp
+    clickhouse-mcp:
+      kind: upstream
+      url: http://mock-business-customer-api-service:8080/clickhouse/mcp
+      strip_meta: false
+    cloud-command:
+      kind: command
+      timeout: 5s
+      file_max_bytes: 1048576
+      permissions:
+        prefix_envs: [KUBE_LOG_LEVEL]
+        allow:
+          - "Bash(gcloud version)"
+          - "Bash(gcloud logging read *)"
+          - "Bash(gcloud alpha bq query *)"
+          - "Bash(gcloud storage cat *)"
+          - "Bash(gcloud storage cp *)"
+    # Compose tests exercise the denial path. S01 grants a scoped real kubectl on its Relay Server.
+    command-exec:
+      kind: command
+      timeout: 5s
+      permissions:
+        allow: []
+    flink-lifecycle:
+      kind: command
+      timeout: 5s
+      permissions:
+        allow: []

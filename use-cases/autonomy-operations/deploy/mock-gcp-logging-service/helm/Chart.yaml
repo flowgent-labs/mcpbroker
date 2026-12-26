@@ -1,0 +1,3 @@
+apiVersion: v2
+name: mock-gcp-logging-service
+version: 0.1.0

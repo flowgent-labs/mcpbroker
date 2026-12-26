@@ -9,4 +9,4 @@ if [ -n "${MCPBROKER_RUNTIME_TLS_CA_BASE64:-}" ]; then
   export SSL_CERT_FILE="$trust_bundle"
 fi
 
-exec /usr/local/bin/mcp-broker "$@"
+exec /usr/local/bin/mcpbroker "$@"

@@ -1,0 +1,232 @@
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use axum::{
+    body::to_bytes,
+    extract::{Request, State},
+    http::{header, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::any,
+    Json, Router,
+};
+use mcpbroker_common::{config::Config, model::Manifest};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+const NAME: &str = "clickhouse_select_top_platdev";
+const SESSION: &str = "clickhouse-session";
+const PROTOCOL: &str = "2025-03-26";
+const SELECT: &str =
+    "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `started_at` DESC LIMIT ";
+const CUSTOM_SELECT: &str =
+    "SELECT `status`, `job_name` FROM `etl_dev`.`job_runs` ORDER BY `job_name` ASC LIMIT 16";
+
+#[derive(Default)]
+struct Counters {
+    requests: AtomicUsize,
+    closed: AtomicUsize,
+}
+
+#[tokio::test]
+async fn clickhouse_proxy_has_independent_sessions_and_validates_the_local_contract() {
+    tokio::task::LocalSet::new()
+        .run_until(verify_clickhouse_proxy())
+        .await;
+}
+
+async fn verify_clickhouse_proxy() {
+    let counters = Arc::new(Counters::default());
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
+    let app = Router::new()
+        .route("/mcp", any(clickhouse))
+        .with_state(counters.clone());
+    let remote = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+    let files = tempfile::tempdir().unwrap();
+    let token = files.path().join("upstream-token");
+    std::fs::write(&token, "fixture-gateway-token").unwrap();
+    let mut manifest = Manifest::parse(include_str!(
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
+    ))
+    .unwrap();
+    let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();
+    backend.endpoint = format!("http://{address}/mcp");
+    backend.transport = Some("local".into());
+    backend
+        .auth
+        .get_or_insert_with(Default::default)
+        .static_auth
+        .web_token_file = Some(token.to_string_lossy().into_owned());
+    let tool = manifest
+        .spec
+        .virtual_tools
+        .iter_mut()
+        .find(|tool| tool.tool.name == NAME)
+        .unwrap();
+    tool.tool.input_schema["additionalProperties"] = json!(true);
+    let file = files.path().join("manifest.json");
+    std::fs::write(&file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen = socket.local_addr().unwrap();
+    drop(socket);
+    let mut config = Config::default();
+    config.server.broker.bind = listen;
+    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(
+        config,
+        mcpbroker_runtime::BrokerSource::Manifest(file),
+    ));
+    let client = reqwest::Client::new();
+    let health = format!("http://{listen}/healthz");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !client
+            .get(&health)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let endpoint = format!("http://{listen}/mcp");
+    let request = |method: &'static str, params: Value| {
+        client
+            .post(&endpoint)
+            .bearer_auth("caller-token")
+            .json(&json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}))
+    };
+    let listed: Value = request("tools/list", Value::Null)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 6, "{listed}");
+    let top = tools.iter().find(|tool| tool["name"] == NAME).unwrap();
+    assert_eq!(top["inputSchema"]["additionalProperties"], false);
+    for args in [
+        json!({"query":"SELECT 1"}),
+        json!({"limit":201}),
+        json!({"limit":"10"}),
+        json!({"columns": ["unknown_column"]}),
+        json!({"columns": ["status", "status"]}),
+        json!({"database": "etl_uat"}),
+        json!({"table_name": "job_runs; SELECT 1"}),
+    ] {
+        let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    let hidden: Value = request("tools/call", json!({"name":"run_query"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hidden["error"]["code"], -32602, "{hidden}");
+    assert_eq!(counters.requests.load(Ordering::Relaxed), 0);
+
+    for (limit, expected, tool_error) in [
+        (0, "9223372036854775809", false),
+        (200, "empty rows", false),
+        (11, "JSON-RPC error -32602", true),
+        (12, "reported a tool error", true),
+        (13, "response id", true),
+        (14, "upstream response exceeds", true),
+        (15, "HTTP 307", true),
+        (16, "custom rows", false),
+    ] {
+        let args = if limit == 0 {
+            json!({})
+        } else if limit == 16 {
+            json!({"limit": limit, "columns": ["status", "job_name"], "order_by": "job_name", "order_direction": "asc"})
+        } else {
+            json!({"limit":limit})
+        };
+        let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["isError"] == true, tool_error, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(expected) && !text.contains("private") && !text.contains("unprojected"),
+            "{text}"
+        );
+    }
+    assert_eq!(counters.closed.load(Ordering::Relaxed), 8);
+    broker.abort();
+    remote.abort();
+}
+
+async fn clickhouse(State(counters): State<Arc<Counters>>, request: Request) -> Response {
+    counters.requests.fetch_add(1, Ordering::Relaxed);
+    assert_eq!(
+        request.headers()[header::AUTHORIZATION],
+        "Bearer fixture-gateway-token"
+    );
+    if request.method() == Method::DELETE {
+        assert_eq!(request.headers()["mcp-session-id"], SESSION);
+        counters.closed.fetch_add(1, Ordering::Relaxed);
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    assert_eq!(request.method(), Method::POST);
+    let headers = request.headers().clone();
+    let data = to_bytes(request.into_body(), 8192).await.unwrap();
+    let request: Value = serde_json::from_slice(&data).unwrap();
+    let id = &request["id"];
+    assert_eq!(request["jsonrpc"], "2.0");
+    if request["method"] == "initialize" {
+        assert!(!headers.contains_key("mcp-session-id"));
+        return ([("mcp-session-id", SESSION)], Json(json!({
+            "jsonrpc":"2.0", "id":id, "result":{"protocolVersion":PROTOCOL,"capabilities":{"tools":{}}}
+        }))).into_response();
+    }
+    assert_eq!(headers["mcp-session-id"], SESSION);
+    assert_eq!(headers["mcp-protocol-version"], PROTOCOL);
+    if request["method"] == "notifications/initialized" {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    assert_eq!(request["method"], "tools/call");
+    assert_ne!(id, &json!(2));
+    assert_eq!(request["params"]["name"], "run_query");
+    let args = request["params"]["arguments"].as_object().unwrap();
+    assert_eq!(args.len(), 1);
+    let query = args["query"].as_str().unwrap();
+    if query == CUSTOM_SELECT {
+        return Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"custom rows"}]}})).into_response();
+    }
+    let limit = query.strip_prefix(SELECT).expect(query);
+    let result = match limit {
+        "10" => serde_json::from_str(r#"{"content":[{"type":"text","text":"unprojected"}],"structuredContent":{"rows":[{"started_at_ns":9223372036854775809}]}}"#).unwrap(),
+        "11" => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"private detail"}})).into_response(),
+        "12" => json!({"isError":true,"content":[{"type":"text","text":"private details"}]}),
+        "13" => return Json(json!({"jsonrpc":"2.0","id":"mismatched","result":{"content":[]}})).into_response(),
+        "14" => json!({"content":[{"type":"text","text":"x".repeat(1024 * 1024)}]}),
+        "15" => return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/other")]).into_response(),
+        "200" => {
+            let data = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"empty rows"}]}});
+            return ([(header::CONTENT_TYPE,"text/event-stream")], format!("event: message\ndata: {data}\n\n")).into_response();
+        }
+        _ => panic!("unexpected SQL limit {limit}"),
+    };
+    Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}

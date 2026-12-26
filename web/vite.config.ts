@@ -6,8 +6,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '')
   return {
     plugins: [react(), federation({
-      name: 'mcp_broker',
-      filename: 'assets/mcp-broker-remoteEntry.js',
+      name: 'mcpbroker',
+      filename: 'assets/mcpbroker-remoteEntry.js',
       exposes: {
         './SidebarMenu': './src/federation/SidebarMenu.tsx',
         './ProfileMenu': './src/federation/ProfileMenu.tsx',

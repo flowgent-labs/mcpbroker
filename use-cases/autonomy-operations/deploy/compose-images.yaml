@@ -1,0 +1,21 @@
+x-build: &build
+  context: ../../..
+  dockerfile: deploy/docker/Dockerfile
+  args:
+    RUST_IMAGE: ${MCP_BROKER_RUST_IMAGE:-rust:1.99.1-bookworm}
+    NODE_IMAGE: ${MCP_BROKER_NODE_IMAGE:-node:22-bookworm-slim}
+    RUNTIME_IMAGE: ${MCP_BROKER_RUNTIME_IMAGE:-debian:bookworm-slim}
+
+services:
+  runtime:
+    image: ${MCP_BROKER_IMAGE:-mcpbroker:local}
+    build:
+      <<: *build
+      target: runtime
+    pull_policy: never
+  fixtures:
+    image: ${MCP_BROKER_FIXTURE_IMAGE:-mcpbroker-fixtures:local}
+    build:
+      <<: *build
+      target: fixtures
+    pull_policy: never

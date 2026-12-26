@@ -1,14 +1,9 @@
 # Shared Compose configuration. Use role-specific env files for overrides.
 server:
-  mode: online
   api:
-    api_http_bind: "0.0.0.0:8081"
+    bind: "0.0.0.0:8081"
   broker:
-    api_http_bind: "0.0.0.0:8081"
-  auth:
-    oidc:
-      enabled: false
-  allowed_upstream_hosts: [httpbin.org]
+    bind: "0.0.0.0:8081"
 mgmt:
   enabled: false
   host: 0.0.0.0
@@ -23,19 +18,20 @@ cache:
   provider: Memory
   redis:
     nodes: [rediss://redis:6379]
-    password: "${MCPBROKER_CACHE_REDIS_PASSWORD}"
+    secret_ref: MCPBROKER_CACHE_REDIS_PASSWORD
 storage:
   provider: SQLite
   sqlite:
-    url: sqlite:///opt/mcp-broker/.sqlite/mcp-broker.db
+    url: sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db
   postgres:
     url: postgresql://postgresql:5432/mcpbroker?sslmode=verify-full
     username: mcpbroker
-    password: "${MCPBROKER_STORAGE_POSTGRES_PASSWORD}"
-secret:
-  provider: Env
-relay: {}
+    secret_ref: MCPBROKER_STORAGE_POSTGRES_PASSWORD
 broker:
-  virtual_mcp_server:
-    name: httpbin-mcp
-    manifest: etc/manifests/mcpserver/httpbin-mcp.yaml
+  import_manifests_on_start: false
+  allow_local_commands: false
+  auth:
+    oidc:
+      enabled: false
+  allowed_upstream_hosts: [httpbin.org]
+relayer: {}

@@ -6,13 +6,13 @@ pub use docker::DockerBrokerDeployer;
 pub use host::HostBrokerDeployer;
 pub use kubernetes::EnvoyKubernetesBrokerDeployer;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
 
-use mcp_broker_common::{
-    config::{BrokerConfig, Config, InstanceConfig, MgmtConfig},
+use mcpbroker_common::{
+    config::{Config, MgmtConfig},
     model::{DeploymentMode, Manifest},
 };
 
@@ -44,27 +44,27 @@ impl Deployers {
 }
 
 pub fn workload_name(name: &str) -> String {
-    format!("mcp-broker-{name}")
+    format!("mcpbroker-{name}")
 }
 
 fn render(
     manifest: &Manifest,
     defaults: &Config,
-    path: &Path,
     port: u16,
     host: bool,
     public_url: Option<&str>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut server = defaults.server.clone();
-    server.broker.api_http_bind = if host {
+    server.broker.bind = if host {
         ([127, 0, 0, 1], port).into()
     } else {
         ([0, 0, 0, 0], port).into()
     };
     // Managed workloads receive HTTP from the runtime or gateway that terminates TLS.
     server.tls = Default::default();
+    let mut broker = defaults.broker.clone();
     if let Some(public_url) = public_url {
-        server.public_mcp_url = Some(public_url.into());
+        broker.public_mcp_url = Some(public_url.into());
     }
     let config = Config {
         server,
@@ -78,23 +78,24 @@ fn render(
         },
         logging: defaults.logging.clone(),
         cache: defaults.cache.clone(),
-        secret: defaults.secret.clone(),
-        broker: BrokerConfig {
-            virtual_mcp_server: InstanceConfig {
-                name: manifest.metadata.name.clone(),
-                manifest: path.to_owned(),
-            },
-        },
+        broker,
         ..Config::default()
     };
+    let mut runtime_manifest = manifest.clone();
+    runtime_manifest.spec.native_tool_groups = None;
+    runtime_manifest.spec.expose = None;
+    for backend in runtime_manifest.spec.backends.values_mut() {
+        backend.openapi = None;
+        backend.openapi_path = None;
+    }
     Ok((
         serde_yaml::to_string(&config)?.into_bytes(),
-        serde_yaml::to_string(manifest)?.into_bytes(),
+        serde_yaml::to_string(&runtime_manifest)?.into_bytes(),
     ))
 }
 
 fn timeout(config: &Config) -> Duration {
-    Duration::from_secs(config.server.deploy.startup_timeout_seconds.max(1))
+    Duration::from_secs(config.broker.deploy.startup_timeout_seconds.max(1))
 }
 
 async fn ready(base: &str, wait: Duration) -> Result<()> {
@@ -128,7 +129,7 @@ mod tests {
     #[test]
     fn host_workload_inherits_otel_without_binding_the_control_plane_management_port() {
         let manifest = Manifest::parse(include_str!(
-            "../../../../etc/manifests/mcpserver/httpbin-mcp.yaml"
+            "../../../../etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"
         ))
         .unwrap();
         let mut config = Config::default();
@@ -137,20 +138,18 @@ mod tests {
         config.mgmt.otel.enabled = true;
         config.mgmt.otel.endpoint = "https://collector.example.com:4317".into();
         config.mgmt.otel.sample_rate = 0.25;
+        config.broker.protocol.namespace_separator =
+            mcpbroker_common::model::NamespaceSeparator::Single;
 
-        let (yaml, _) = render(
-            &manifest,
-            &config,
-            Path::new("manifest.yaml"),
-            8081,
-            true,
-            None,
-        )
-        .unwrap();
+        let (yaml, _) = render(&manifest, &config, 8081, true, None).unwrap();
         let workload: Config = serde_yaml::from_slice(&yaml).unwrap();
         assert!(!workload.mgmt.enabled);
         assert!(workload.mgmt.otel.enabled);
         assert_eq!(workload.mgmt.otel.endpoint, config.mgmt.otel.endpoint);
         assert_eq!(workload.mgmt.otel.sample_rate, 0.25);
+        assert_eq!(
+            workload.broker.protocol.namespace_separator,
+            config.broker.protocol.namespace_separator
+        );
     }
 }

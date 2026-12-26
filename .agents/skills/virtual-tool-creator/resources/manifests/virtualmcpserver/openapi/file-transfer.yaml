@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: native-file-transfer API
+  version: 1.0.0
+paths:
+  /fixture/files/download:
+    get:
+      operationId: Download
+      responses:
+        '200':
+          description: Successful response
+  /fixture/files/slow:
+    get:
+      operationId: SlowResponse
+      responses:
+        '200':
+          description: Successful response
+  /fixture/files/upload:
+    post:
+      operationId: Upload
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Successful response

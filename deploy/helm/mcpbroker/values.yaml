@@ -3,7 +3,7 @@ fullnameOverride: ""
 
 mcpbroker:
   image:
-    repository: mcp-broker
+    repository: mcpbroker
     tag: local
     pullPolicy: IfNotPresent
   api:
@@ -41,8 +41,11 @@ mcpbroker:
   example:
     enabled: false
   config:
-    server:
-      mode: online
+    broker:
+      protocol:
+        namespace_separator: "__"
+      import_manifests_on_start: false
+      allow_local_commands: false
       auth:
         oidc:
           enabled: false
@@ -69,9 +72,13 @@ mcpbroker:
     storage:
       provider: SQLite
       sqlite:
-        url: sqlite:///opt/mcp-broker/.sqlite/mcp-broker.db
+        url: sqlite:///opt/mcpbroker/.sqlite/mcpbroker.db
+      postgres:
+        secret_ref: MCPBROKER_STORAGE_POSTGRES_PASSWORD
     cache:
       provider: Memory
+      redis:
+        secret_ref: MCPBROKER_CACHE_REDIS_PASSWORD
 
 # Infrastructure can come from this release or an existing installation.
 envoy_gateway:
@@ -183,11 +190,14 @@ certs:
     solvers: []
 
 # Each configured control-plane role reads one KEY=VALUE bundle from its provider.
+# Runtime secret_ref values name entries in the bundle.
 secrets:
   provider: kubernetes  # kubernetes | gcp | aws | azure | alicloud | vault
   kubernetes:
     apiSecretName: ""
     controllerSecretName: ""
+    # Separate key-per-entry Secret for dynamically deployed Broker instances.
+    workloadSecretName: ""
   gcp:
     providerName: gcp  # gcp (open-source CSI) | gke (managed add-on)
     # Full Secret Manager resource names, including the desired version.
@@ -217,20 +227,6 @@ secrets:
     controllerRole: ""
     apiKvVersion: 2
     controllerKvVersion: 2
-  # Key-per-entry Kubernetes Secrets remain available for existing deployments.
-  api:
-    existingSecret: ""
-  controller:
-    existingSecret: ""
-    tokenKey: MCP_BROKER_CONTROLLER_TOKEN
-  workload:
-    existingSecret: ""
-  store:
-    enabled: false
-    provider: ""
-    parameters: {}
-    role: api
-    data: []
 
 jaeger:
   enabled: false

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
-    config::ControllerConfig,
+use mcpbroker_common::{
+    config::{ControllerConfig, Secrets},
     model::{
         resource::{AppliedResource, ApplyResource, KubernetesOwner},
         url,
@@ -16,14 +16,11 @@ pub(super) struct BrokerApi {
     client: reqwest::Client,
     base: Url,
     config: ControllerConfig,
+    secrets: Secrets,
 }
 
 impl BrokerApi {
-    pub(super) fn new(config: &ControllerConfig) -> Result<Self> {
-        ensure!(
-            config.api_token_env.is_none() || config.api_token_file.is_none(),
-            "choose one controller API token source"
-        );
+    pub(super) fn new(config: &ControllerConfig, secrets: &Secrets) -> Result<Self> {
         ensure!(
             config.request_timeout_seconds > 0,
             "controller API timeout must be positive"
@@ -41,6 +38,7 @@ impl BrokerApi {
             client,
             base,
             config: config.clone(),
+            secrets: secrets.clone(),
         })
     }
 
@@ -68,7 +66,7 @@ impl BrokerApi {
             .pop_if_empty()
             .extend(["api", "resources", name]);
         let mut request = self.client.request(method, url).json(&body);
-        if let Some(token) = self.token().await? {
+        if let Some(token) = self.token()? {
             request = request.bearer_auth(token);
         }
         let response = request.send().await?;
@@ -84,18 +82,9 @@ impl BrokerApi {
         Ok(body)
     }
 
-    async fn token(&self) -> Result<Option<String>> {
-        let token = match (
-            &self.config.api_token_file,
-            self.config.api_token_env.as_deref(),
-        ) {
-            (Some(path), _) => tokio::fs::read_to_string(path)
-                .await
-                .context("read controller API token file")?,
-            (None, Some(name)) => {
-                std::env::var(name).context("read controller API token environment variable")?
-            }
-            (None, None) => return Ok(None),
+    fn token(&self) -> Result<Option<String>> {
+        let Some(token) = self.secrets.resolve_optional(&self.config.secret_ref)? else {
+            return Ok(None);
         };
         let token = token.trim();
         ensure!(!token.is_empty(), "controller API token is empty");

@@ -1,40 +1,133 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
-use mcp_broker_common::{
+use mcpbroker_common::{
+    config::{BrokerConfig, CommandConfig, HttpRoleConfig},
     model::{
-        rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
-        url, StepSpec,
+        command::decode_command_stdin, permissions::Permissions, relay_tool_name,
+        rpc::JsonRpcRequest, url, BackendKind, ManifestSpec, NamespaceSeparator, StepSpec,
     },
-    route::response::collect_http,
+    route::mcp::read_reply,
 };
+use mcpbroker_relay::{authorize_remote, LocalCommand};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+use crate::{
+    artifact::Artifacts,
+    upstream::{Credentials, Tunnel},
+};
 
 use super::context::{parse_response, Scope};
 
 pub(crate) struct CommandClient {
-    client: reqwest::Client,
-    endpoint: Option<reqwest::Url>,
+    backends: BTreeMap<String, CommandBackend>,
     max_bytes: usize,
+    artifacts: Option<Arc<Artifacts>>,
+    separator: NamespaceSeparator,
+}
+
+enum CommandBackend {
+    Local(LocalCommand),
+    Relay {
+        endpoint: reqwest::Url,
+        client: reqwest::Client,
+        tunnel: Option<Tunnel>,
+        permissions: Option<Permissions>,
+        file_max_bytes: Option<usize>,
+        via: Vec<String>,
+        credentials: Credentials,
+        timeout: Option<Duration>,
+    },
 }
 
 impl CommandClient {
-    pub(crate) fn new(endpoint: Option<&str>, max_bytes: usize) -> Result<Self> {
+    pub(crate) fn new(
+        spec: &ManifestSpec,
+        http: &HttpRoleConfig,
+        config: &BrokerConfig,
+        separator: NamespaceSeparator,
+        artifacts: Option<Arc<Artifacts>>,
+    ) -> Result<Self> {
+        let backends = spec
+            .backends
+            .iter()
+            .filter(|(_, backend)| backend.kind == BackendKind::Command)
+            .map(|(name, backend)| {
+                let timeout = backend
+                    .timeout
+                    .as_deref()
+                    .map(humantime::parse_duration)
+                    .transpose()?;
+                let permissions = backend.permissions.clone().map(Into::into);
+                let command_backend = if let Some((_, relay)) = spec.transport_relay(backend)? {
+                    let connect = relay.relay_protocol.is_some();
+                    let target = if connect { backend } else { relay };
+                    let builder =
+                        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+                    let client = match &target.tls {
+                        Some(tls) => tls.configure(builder)?,
+                        None => builder,
+                    }
+                    .build()?;
+                    CommandBackend::Relay {
+                        endpoint: url(&target.endpoint)?,
+                        client,
+                        tunnel: connect
+                            .then(|| Tunnel::new(relay, backend.tls.as_ref()))
+                            .transpose()?,
+                        credentials: Credentials::new(target.auth.clone().unwrap_or_default()),
+                        permissions: permissions.map(Permissions::new).transpose()?,
+                        file_max_bytes: backend.file_max_bytes,
+                        via: backend.via.clone(),
+                        timeout,
+                    }
+                } else {
+                    ensure!(
+                        config.allow_local_commands,
+                        "local command backends are disabled"
+                    );
+                    let mut settings = CommandConfig {
+                        permissions: Some(
+                            permissions.context("local command requires permissions")?,
+                        ),
+                        ..Default::default()
+                    };
+                    if let Some(timeout) = timeout {
+                        settings.timeout = timeout;
+                    }
+                    if let Some(bytes) = backend.file_max_bytes {
+                        settings.file_max_bytes = bytes;
+                    }
+                    let root = std::env::current_dir()?;
+                    let directory = config
+                        .artifacts
+                        .as_ref()
+                        .map(|cfg| cfg.directory.clone())
+                        .unwrap_or_else(|| root.join(".cache/artifacts"));
+                    CommandBackend::Local(LocalCommand::new(settings, root, directory)?)
+                };
+                Ok((name.clone(), command_backend))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-            endpoint: endpoint.map(url).transpose()?,
-            max_bytes,
+            backends,
+            max_bytes: http.response_max_message_bytes,
+            artifacts,
+            separator,
         })
     }
 
-    pub(super) async fn call(&self, spec: &StepSpec, scope: &Scope<'_>) -> Result<Value> {
-        let relay = self
-            .endpoint
-            .as_ref()
-            .context("command relay is unavailable")?;
+    pub(super) async fn call(
+        &self,
+        spec: &StepSpec,
+        scope: &Scope<'_>,
+        tool_name: &str,
+    ) -> Result<Value> {
+        let backend = self
+            .backends
+            .get(&spec.backend)
+            .context("unknown command backend")?;
         let shell = if spec.shell.is_empty() {
             "bash"
         } else {
@@ -44,7 +137,11 @@ impl CommandClient {
         if args.is_null() {
             args = json!([]);
         }
-        let mut output = scope.render(&spec.output)?;
+        let mut output = if spec.output_mode.is_empty() {
+            scope.render(&spec.output)?
+        } else {
+            json!({"mode": spec.output_mode})
+        };
         if output.is_object() {
             // Local artifact hints from MCPFather are handled by the shared relay workspace.
             if let Some(object) = output.as_object_mut() {
@@ -52,45 +149,221 @@ impl CommandClient {
                 object.remove("filename");
             }
         }
-        let request = JsonRpcRequest::new(
-            Some(json!(Uuid::new_v4())),
-            "vtools/cmd/exec",
-            json!({
-                "shell":shell, "command":spec.command, "args":args, "env":scope.render(&json!(spec.env))?, "output":output
-            }),
-        );
+        let input = scope.stdin(&spec.stdin_base64)?;
+        decode_command_stdin(&input)?;
+        let mut params = json!({
+            "shell":shell, "command":spec.command, "args":args, "env":scope.render(&json!(spec.env))?, "output":output
+        });
+        if !input.is_empty() {
+            params["stdin_base64"] = json!(input);
+        }
+        let expected_output = params["output"].clone();
         let timeout = spec
             .timeout
             .as_deref()
             .map(humantime::parse_duration)
             .transpose()?
             .unwrap_or(Duration::from_secs(60));
-        let response = self
-            .client
-            .post(relay.clone())
-            .timeout(timeout)
-            .json(&request)
-            .send()
-            .await?;
-        let status = response.status();
-        let reply: JsonRpcResponse =
-            serde_json::from_slice(&collect_http(response, self.max_bytes).await?)
-                .with_context(|| format!("invalid relay response ({status})"))?;
-        ensure!(
-            reply.jsonrpc == "2.0" && id_key(&reply.id) == request.id.as_ref().and_then(id_key),
-            "relay response ID mismatch"
-        );
-        let result = reply.into_result().map_err(|error| match error.data {
-            Some(data) => anyhow::anyhow!("{}: {data}", error.message),
-            None => anyhow::anyhow!("{}", error.message),
-        })?;
+        let mut result = match backend {
+            CommandBackend::Local(local) => tokio::time::timeout(timeout, local.execute(params))
+                .await?
+                .map_err(command_error)?,
+            CommandBackend::Relay {
+                endpoint,
+                client,
+                tunnel,
+                credentials,
+                permissions,
+                file_max_bytes,
+                via,
+                timeout: limit,
+            } => {
+                if let Some(permissions) = permissions {
+                    authorize_remote(permissions, &params, &std::env::current_dir()?)
+                        .map_err(command_error)?;
+                }
+                if let Some(limit) = file_max_bytes {
+                    ensure!(
+                        params["output"].is_null() || params["output"].is_object(),
+                        "command output must be an object"
+                    );
+                    let requested = params["output"]["max_bytes"].as_u64().unwrap_or_default();
+                    ensure!(
+                        requested <= *limit as u64,
+                        "command output exceeds backend file_max_bytes"
+                    );
+                }
+                let via = if spec.via.is_empty() { via } else { &spec.via };
+                let name = relay_tool_name(self.separator, via, &spec.backend, tool_name);
+                let request = JsonRpcRequest::tool_call(json!(Uuid::new_v4()), name, params);
+                let timeout = limit.map_or(timeout, |limit| limit.min(timeout));
+                let tunnel = match tunnel {
+                    Some(tunnel) => Some(tunnel.client().await?),
+                    None => None,
+                };
+                let result = self
+                    .execute_rpc(
+                        tunnel.as_ref().unwrap_or(client),
+                        endpoint,
+                        credentials,
+                        &request,
+                        timeout,
+                    )
+                    .await?
+                    .get_mut("structuredContent")
+                    .map(Value::take)
+                    .filter(Value::is_object)
+                    .context("relay returned no command result")?;
+                if let Some(limit) = file_max_bytes.filter(|_| result["artifact"].is_object()) {
+                    ensure!(
+                        result["artifact"]["size_bytes"]
+                            .as_u64()
+                            .is_some_and(|size| size <= limit as u64),
+                        "relay artifact exceeds backend file_max_bytes or has no size"
+                    );
+                }
+                result
+            }
+        };
+        let output = &expected_output;
+        if output["stream"] == "stdout" {
+            ensure!(
+                result["exit_code"].as_i64() == Some(0),
+                "command failed; no download was published"
+            );
+            ensure!(
+                result["artifact"]["truncated"] != true,
+                "command output exceeded the download size limit"
+            );
+            ensure!(
+                result["artifact"]["stream"] == "stdout",
+                "relay did not confirm stdout-only file output; update Relay Server"
+            );
+        }
+        if output["mode"] == "file" && result["exit_code"] == 0 {
+            if let (Some(store), Some(artifact)) = (&self.artifacts, result.get_mut("artifact")) {
+                if artifact["truncated"] != true {
+                    let limit = output["max_bytes"].as_u64().filter(|&bytes| bytes > 0);
+                    store.sign(artifact, limit).await?;
+                }
+            }
+        }
         if spec.parse == "json" {
             if let Some(stdout) = result.get("stdout").and_then(Value::as_str) {
-                let mut result = result.clone();
-                result["stdout"] = parse_response(stdout.as_bytes(), "json")?;
-                return Ok(result);
+                result["stdout"] = parse_response(stdout.as_bytes(), "")?;
             }
         }
         Ok(result)
+    }
+
+    async fn execute_rpc(
+        &self,
+        client: &reqwest::Client,
+        endpoint: &reqwest::Url,
+        credentials: &Credentials,
+        request: &JsonRpcRequest,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let response = client
+            .post(endpoint.clone())
+            .timeout(timeout)
+            .headers(credentials.headers(client).await?)
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(request)
+            .send()
+            .await?;
+        let reply = read_reply(response, request.id.as_ref(), self.max_bytes)
+            .await?
+            .context("missing relay response")?;
+        reply.into_result().map_err(command_error)
+    }
+}
+
+fn command_error(error: mcpbroker_common::model::rpc::RpcError) -> anyhow::Error {
+    match error.data {
+        Some(data) => anyhow::anyhow!("{}: {data}", error.message),
+        None => anyhow::anyhow!("{}", error.message),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use mcpbroker_common::{config::ArtifactConfig, model::Manifest};
+
+    #[tokio::test]
+    async fn local_commands_execute_and_remote_permissions_are_checked_before_sending() {
+        let manifest = Manifest::parse(
+            r#"
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata: {name: command-test}
+spec:
+  backends:
+    relay-bridge: {kind: relay, endpoint: 'http://127.0.0.1:1/'}
+    command-local:
+      kind: command
+      transport: local
+      permissions:
+        allow: ['Bash(echo *)']
+        deny: ['Bash(echo blocked)']
+    command-remote:
+      kind: command
+      transport: relay-bridge
+      permissions:
+        prefix_envs: []
+        allow: ['Bash(echo *)']
+        deny: ['Bash(echo blocked)']
+"#,
+        )
+        .unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let config = BrokerConfig {
+            artifacts: Some(ArtifactConfig {
+                directory: work.path().into(),
+                secret_ref: "FIXTURE_KEY".into(),
+                ttl: Duration::from_secs(30),
+                max_bytes: 4096,
+            }),
+            ..Default::default()
+        };
+        let client = CommandClient::new(
+            &manifest.spec,
+            &HttpRoleConfig::default(),
+            &config,
+            NamespaceSeparator::Double,
+            None,
+        )
+        .unwrap();
+        let scope = Scope {
+            input: &Value::Null,
+            outputs: BTreeMap::new(),
+            item: None,
+            request_id: "fixture",
+            mcp_request_id: "fixture",
+            timestamp: "",
+        };
+        let mut step = StepSpec::default();
+        step.backend = "command-local".into();
+        step.command = "echo".into();
+        step.args = json!(["approved"]);
+        let result = client.call(&step, &scope, "fixture").await.unwrap();
+        assert_eq!(result["exit_code"], 0);
+        assert_eq!(result["stdout"], "approved\n");
+        step.args = json!(["blocked"]);
+        for backend in ["command-local", "command-remote"] {
+            step.backend = backend.into();
+            let error = client.call(&step, &scope, "fixture").await.unwrap_err();
+            assert!(error.to_string().contains("denied by permissions"));
+        }
+        step.args = json!(["approved"]);
+        step.env.insert("UNAPPROVED".into(), json!("fixture"));
+        let error = client.call(&step, &scope, "fixture").await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("environment variable is not approved"));
     }
 }

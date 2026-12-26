@@ -1,10 +1,14 @@
 mod console;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use clap::{ArgGroup, Parser, Subcommand};
-use mcp_broker_common::{apm::logging, config::Config};
+use mcpbroker_common::{
+    apm::{logging, metrics},
+    config::Config,
+};
+use mcpbroker_runtime::BrokerSource;
 
 #[derive(Parser)]
 #[command(version, about = "Enterprise-grade stateless MCP broker")]
@@ -22,14 +26,22 @@ enum Command {
     /// Run the management API and web console.
     Api,
     /// Serve one virtual MCP server.
-    Broker,
+    #[command(group(ArgGroup::new("source").args(["manifest", "name"])))]
+    Broker {
+        /// Run this VirtualMCPServer manifest using its metadata.name.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Load the named VirtualMCPServer from the configured catalog.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Reconcile VirtualMCPServer custom resources through the management API.
     Controller,
     /// Bridge a sandbox and its host.
-    #[command(group(ArgGroup::new("role").required(true).multiple(false).args(["proxy", "server"])))]
+    #[command(group(ArgGroup::new("role").required(true).multiple(false).args(["bridge", "server"])))]
     Relay {
-        #[arg(long)]
-        proxy: bool,
+        #[arg(long, alias = "proxy")]
+        bridge: bool,
         #[arg(long)]
         server: bool,
     },
@@ -47,40 +59,59 @@ fn main() -> Result<()> {
             .with_context(|| format!("load environment file {}", path.display()))?;
     }
     let config = match &cli.command {
-        Command::Api | Command::Controller | Command::Console { .. } => {
-            Config::load_control_plane(&cli.config)?
-        }
         Command::Relay { .. } => Config::load_relay(&cli.config)?,
-        Command::Broker => Config::load(&cli.config)?,
+        _ => Config::load(&cli.config)?,
     };
-    let workers = config.server.performance.worker_threads;
-    ensure!(
-        workers > 0,
-        "server.performance.worker_threads must be positive"
-    );
+    let workers = match &cli.command {
+        Command::Broker { .. } => config.server.broker.worker_threads,
+        _ => config.server.api.worker_threads,
+    };
+    ensure!(workers > 0, "HTTP worker_threads must be positive");
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
         .build()?
         .block_on(async {
             let service_name = match &cli.command {
-                Command::Api => config.server.api.service_name.as_str(),
-                Command::Broker => config.server.broker.service_name.as_str(),
-                Command::Controller => "mcp-broker-controller",
-                Command::Relay { proxy: true, .. } => "mcp-broker-relay-proxy",
-                Command::Relay { .. } => "mcp-broker-relay-server",
-                Command::Console { .. } => "mcp-broker-console",
+                Command::Api => "mcpbroker-api",
+                Command::Broker { .. } => "mcpbroker",
+                Command::Controller => "mcpbroker-controller",
+                Command::Relay { bridge: true, .. } => "mcpbroker-relay-bridge",
+                Command::Relay { .. } => "mcpbroker-relay-server",
+                Command::Console { .. } => "mcpbroker-console",
             };
             let _telemetry = logging::init(&config.logging, &config.mgmt.otel, service_name)?;
+            let _management = if matches!(&cli.command, Command::Controller | Command::Relay { .. })
+            {
+                metrics::start(&config.mgmt, Arc::new(metrics::Metrics::default()), None).await?
+            } else {
+                None
+            };
             match cli.command {
-                Command::Api => mcp_broker_api::run(config).await,
-                Command::Controller => mcp_broker_controller::run(&config.server.controller).await,
-                Command::Broker => mcp_broker_runtime::run(config).await,
-                Command::Relay { proxy: true, .. } => {
-                    mcp_broker_relay::run_proxy(&config.relay).await
+                Command::Api => mcpbroker_api::run(config).await,
+                Command::Controller => {
+                    mcpbroker_controller::run(&config.broker.controller, &config.secrets).await
                 }
-                Command::Relay { .. } => mcp_broker_relay::run_server(&config.relay).await,
-                Command::Console { url } => console::run(&config.server, url).await,
+                Command::Broker { manifest, name } => {
+                    let source = match (manifest, name) {
+                        (Some(path), _) => BrokerSource::Manifest(path),
+                        (_, Some(name)) => BrokerSource::Catalog(name),
+                        (None, None) => BrokerSource::Configured,
+                    };
+                    mcpbroker_runtime::run(config, source).await
+                }
+                Command::Relay { bridge: true, .. } => {
+                    mcpbroker_relay::run_bridge(&config.relayer, &config.secrets).await
+                }
+                Command::Relay { .. } => {
+                    mcpbroker_relay::run_server(
+                        &config.relayer,
+                        &config.secrets,
+                        config.broker.protocol.namespace_separator,
+                    )
+                    .await
+                }
+                Command::Console { url } => console::run(&config, url).await,
             }
         })
 }

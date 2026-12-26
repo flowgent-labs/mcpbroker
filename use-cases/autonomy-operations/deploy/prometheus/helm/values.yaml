@@ -1,0 +1,4 @@
+image: prom/prometheus:v3.5.0
+imagePullPolicy: Never
+scrapeInterval: 2s
+scrapeTimeout: 1s

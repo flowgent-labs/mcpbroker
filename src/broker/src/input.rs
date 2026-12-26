@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use mcp_broker_common::model::Tool;
+use mcpbroker_common::model::{input_validator, Tool};
 use serde_json::{Map, Value};
 
 pub(crate) struct InputSchemas(BTreeMap<String, jsonschema::Validator>);
 
 impl InputSchemas {
-    pub(crate) fn new<'a>(tools: impl Iterator<Item = &'a Tool>) -> Result<Self> {
+    pub(crate) fn new<'a>(tools: impl Iterator<Item = (&'a Tool, bool)>) -> Result<Self> {
         let schemas = tools
-            .map(|tool| {
-                let validator = jsonschema::validator_for(&tool.input_schema)
-                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+            .map(|(tool, local_only)| {
+                let validator = input_validator(&tool.input_schema, local_only)?;
                 Ok((tool.name.clone(), validator))
             })
             .collect::<Result<_>>()?;

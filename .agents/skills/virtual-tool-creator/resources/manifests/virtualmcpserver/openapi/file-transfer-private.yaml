@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info:
+  title: native-file-transfer API
+  version: 1.0.0
+paths:
+  /fixture/files/session:
+    get:
+      operationId: CheckPrivateSession
+      responses:
+        '200':
+          description: Successful response

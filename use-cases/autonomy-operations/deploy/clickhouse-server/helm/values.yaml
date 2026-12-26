@@ -1,0 +1,6 @@
+image: clickhouse/clickhouse-server:25.8
+env:
+  CLICKHOUSE_USER: "fixture"
+  CLICKHOUSE_PASSWORD: "fixture-writer"
+  CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+initSql: ""

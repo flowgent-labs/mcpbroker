@@ -1,0 +1,54 @@
+---
+name: virtual-tool-creator
+description: Author MCPBroker VirtualMCPServer manifests and virtual tool pipelines from workflow requirements or existing Bash, jq, or yq scripts. Use for composing native MCP tools, proxying MCP tools, calling HTTP backends, or configuring approved local and relayed commands.
+---
+
+# Virtual Tool Creator
+
+Build a complete `mcpbroker.io/v1` `VirtualMCPServer` manifest or extend the user's existing manifest. Use the [manifest schema](../../../etc/manifests/schema/virtualmcpserver.v1.schema.json) as the field contract. Keep the service identity in `metadata.name`, the tool contract in `inputSchema`, and the implementation in `pipeline`.
+
+## Workflow
+
+1. Determine the requested inputs, output shape, dependencies, and execution environment. Read the manifest's `spec.nativeTools` before referencing a native tool. For an existing MCP endpoint, use its tool catalog to verify names and schemas. Keep operation names and targets fixed in the manifest.
+2. For a new workflow, map each operation and its data dependencies before writing the pipeline. For a script translation, identify its API calls, transformations, loop boundaries, and exit conditions. Use [Bash-to-pipeline patterns](references/bash-to-pipeline-mapping.md) for translation.
+3. Define a bounded object `inputSchema` before `pipeline` on each new virtual tool. Use `additionalProperties: false`, typed values, enums for approved targets, and length, pattern, or numeric bounds for dynamic values.
+4. Validate the manifest against the repository schema. The repository's `cargo test --workspace --locked` checks the bundled manifests, backend references, and runtime contracts. For a requested runtime check, use `mcpbroker broker --manifest <path>` and exercise `tools/list` and `tools/call` with appropriate fixtures.
+
+## Pipeline Semantics
+
+| Step | Use |
+| --- | --- |
+| `call` | Invoke a named native tool with `spec.tool` and `spec.args`. Use `parse: json` when a non-JSON reply should fail. |
+| `proxy` | Invoke a fixed tool on an MCP backend with `spec.backend`. Map arguments explicitly in `spec.vars`. |
+| `http` | Call a named HTTP backend with `spec.backend`, a fixed method, and an origin-relative path. Read the response through `$step.body` or `$step.headers`. |
+| `command` | Execute a fixed executable with a literal argv array through a named command backend. |
+| `jq` | Transform data from `spec.from` using `spec.expr` and optional `spec.vars`. |
+| `foreach` | Process an array with a bounded concurrent sub-pipeline. Set `preserveOrder` when the output must follow the input order. |
+| `emit` / `return` | Finish a foreach sub-pipeline with `emit` and the top-level pipeline with `return`. Both can apply a jq expression. |
+
+Keep step IDs unique within their pipeline. Use `$input.field` for input values, `$stepId.field` for earlier results, and `$item.field` for foreach bindings. Command argv and environment values also support scalar templates such as `'--project={{.input.project}}'`.
+
+## Backends and Credentials
+
+- A `kind: upstream` backend declares its real `endpoint`. Register native tools in `spec.nativeTools` with an explicit `backend` and an OpenAPI document supplied by `openapi_path` or the backend. Without groups, the schema associated with `backends.default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `transport: local` for a direct connection or a relay backend with `relay_protocol: connect` for relayed HTTP operations.
+- A command backend declares `transport` explicitly. Use `direct-exec` by convention with `transport: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
+- A relay backend's `auth` authenticates the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
+- Relayed calls use standard MCP `tools/call`. Match `broker.protocol.namespace_separator` across the Broker and Relay Server, and on any additional relay hop. It defaults to `"__"`. Use `spec.tool` when the public virtual tool name differs from the upstream MCP tool name. The proxy reply exposes `content` and `structuredContent`. Use `timeout` and `maxResponseBytes` to bound the call.
+
+## Command and Data Boundaries
+
+Keep the executable, flags, subcommands, and argument boundaries under developer control. Pass each argument as one string. Supply values through schema-validated references or templates and use a fixed `--` when supported by the executable. Keep argv free of shell source and substitutions. Preserve legal argument values unmodified. MCPBroker limits each argument to 4,096 UTF-8 bytes and the aggregate argv to 16,384 bytes.
+
+Use `stdinBase64` for validated single-line Base64 content. The decoded maximum is 64 KiB. Keep resource validation and approved writes distinct. For file results, use `output: {mode: file, stream: stdout}`, check the exit status, and return the signed artifact metadata. Use `$stepId.artifact.url` when the caller needs the download link.
+
+For SQL, keep statements and clauses developer-controlled, allowlist identifiers, and bound numeric input. For storage, validate `bucket` and `objectPath` independently and assemble the exact URI inside the pipeline. For logs, build one filter argument from typed values and preserve the intended escaping.
+
+## Shared Examples
+
+The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
+
+- Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
+- MCP proxy with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml)
+- Command-backed diagnostics and artifacts [Cloud Logging](resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml), [Cloud Storage](resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml), [BigQuery](resources/manifests/virtualmcpserver/gcp-bq-query.v1.virtualmcpserver.yaml), [Cloud SQL PostgreSQL](resources/manifests/virtualmcpserver/gcp-pg-query.v1.virtualmcpserver.yaml)
+- Scoped resource diagnostics and manifest input [Kubernetes](resources/manifests/virtualmcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml), [Flink](resources/manifests/virtualmcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml)
+- Native binary and multipart transfers [File transfer](resources/manifests/virtualmcpserver/native-file-transfer.v1.virtualmcpserver.yaml)

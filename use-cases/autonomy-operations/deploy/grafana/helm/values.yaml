@@ -1,0 +1,6 @@
+image: grafana/grafana:12.1.1
+imagePullPolicy: Never
+prometheus:
+  url: http://prometheus:9090
+  scrapeInterval: 2s
+dashboard: ""

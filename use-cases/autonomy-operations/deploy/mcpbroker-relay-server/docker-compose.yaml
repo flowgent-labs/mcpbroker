@@ -1,0 +1,12 @@
+services:
+  mcpbroker-relay-server:
+    extends:
+      file: ../compose-images.yaml
+      service: fixtures
+    command: ["-c", "/config/mcpbroker.yaml", "relay", "--server"]
+    environment:
+      PATH: /config:/usr/local/bin:/usr/bin:/bin
+      MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL: "1"
+    volumes:
+      - ./config:/config:ro
+      - relay-workspace:/workspace

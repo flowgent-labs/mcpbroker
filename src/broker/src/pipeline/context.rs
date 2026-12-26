@@ -66,32 +66,52 @@ impl Scope<'_> {
         self.reference(text)
     }
 
+    fn template(&self, text: &str, substitute: impl Fn(Value) -> Result<String>) -> Result<String> {
+        let mut out = String::new();
+        let mut remaining = text;
+        while let Some((prefix, rest)) = remaining.split_once("{{") {
+            out.push_str(prefix);
+            let (expression, suffix) = rest
+                .split_once("}}")
+                .context("unterminated command template")?;
+            let expression = expression
+                .trim()
+                .strip_prefix('.')
+                .context("command template requires a dotted reference")?;
+            let value = match expression {
+                "request_id" => json!(self.request_id),
+                "mcp_request_id" => json!(self.mcp_request_id),
+                "timestamp" => json!(self.timestamp),
+                expression => self.reference(&format!("${expression}"))?,
+            };
+            out.push_str(&substitute(value)?);
+            remaining = suffix;
+        }
+        out.push_str(remaining);
+        Ok(out)
+    }
+
+    pub(super) fn stdin(&self, text: &str) -> Result<String> {
+        let string = |value: Value| match value {
+            Value::String(text) => Ok(text),
+            _ => bail!("stdin_base64 must resolve to a string"),
+        };
+        if text.contains("{{") {
+            self.template(text, string)
+        } else if text.starts_with('$') {
+            string(self.reference(text)?)
+        } else {
+            Ok(text.to_owned())
+        }
+    }
+
     pub fn render(&self, value: &Value) -> Result<Value> {
         match value {
-            Value::String(text) if text.contains("{{") => {
-                let mut out = String::new();
-                let mut remaining = text.as_str();
-                while let Some((prefix, rest)) = remaining.split_once("{{") {
-                    out.push_str(prefix);
-                    let (expression, suffix) = rest
-                        .split_once("}}")
-                        .context("unterminated command template")?;
-                    let expression = expression
-                        .trim()
-                        .strip_prefix('.')
-                        .context("command template requires a dotted reference")?;
-                    let value = match expression {
-                        "request_id" => json!(self.request_id),
-                        "mcp_request_id" => json!(self.mcp_request_id),
-                        "timestamp" => json!(self.timestamp),
-                        expression => self.reference(&format!("${expression}"))?,
-                    };
-                    out.push_str(&mcp_broker_common::utils::json::string(&value));
-                    remaining = suffix;
-                }
-                out.push_str(remaining);
-                Ok(json!(out))
-            }
+            Value::String(text) if text.contains("{{") => self
+                .template(text, |value| {
+                    Ok(mcpbroker_common::utils::json::string(&value))
+                })
+                .map(Value::String),
             Value::String(text) if text.starts_with('$') => {
                 let root = text[1..].split('.').next().unwrap_or_default();
                 if root == "input"
@@ -137,8 +157,11 @@ pub fn navigate<'a>(mut value: &'a Value, path: &str) -> Result<&'a Value> {
 }
 
 pub(crate) struct Caller {
-    pub(crate) identity: mcp_broker_common::auth::oidc::Identity,
+    pub(crate) identity: mcpbroker_common::auth::oidc::Identity,
     pub(crate) request_id: String,
+    pub(crate) tool_name: String,
+    pub(crate) session_id: Option<reqwest::header::HeaderValue>,
+    pub(crate) meta: Option<Map<String, Value>>,
 }
 
 pub(super) fn parse_response(data: &[u8], mode: &str) -> Result<Value> {

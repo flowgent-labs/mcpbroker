@@ -9,7 +9,7 @@ use kube::{
     },
     Api, ResourceExt,
 };
-use mcp_broker_common::model::{
+use mcpbroker_common::model::{
     resource::{ApplyResource, KubernetesOwner},
     Manifest,
 };
