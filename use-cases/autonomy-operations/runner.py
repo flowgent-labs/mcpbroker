@@ -2,7 +2,7 @@
 """Deploy, execute and report the autonomy troubleshooting operations scenarios."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime
 import importlib
 import json
 import os
@@ -18,12 +18,14 @@ sys.dont_write_bytecode = True
 from util.context import BaseVerifier, Context
 from util.docker import Docker
 from util.kubernetes import KubernetesCleaner, ScenarioRelease
+from util.report import RunReport
 
 
 class Runner:
     def __init__(self, case):
         self.case = case
         self.reports = case / "reports"
+        self.started = datetime.now().astimezone()
 
     def parse_args(self):
         parser = argparse.ArgumentParser(description=__doc__)
@@ -40,9 +42,12 @@ class Runner:
         parser.add_argument("--cleanup-after-run", action="store_true")
         parser.add_argument("--inside-compose", action="store_true", help=argparse.SUPPRESS)
         parser.add_argument("--round-number", type=int, default=1, help=argparse.SUPPRESS)
+        parser.add_argument("--run-id", help=argparse.SUPPRESS)
         args = parser.parse_args()
         if min(args.rounds, args.timeout, args.round_number) < 1:
             parser.error("rounds and timeout must be positive")
+        if args.inside_compose and args.round_number > args.rounds:
+            parser.error("the Compose verifier round exceeds the planned rounds")
         return args
 
     def scenario_catalog(self):
@@ -82,22 +87,7 @@ class Runner:
                     selected.append(scenario)
         return selected
 
-    def write_report(self, path, value):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(value, indent=2) + "\n")
-        temporary.replace(path)
-
-    def archive_reports(self, deployer, report):
-        paths = (self.reports / report, self.reports / f"{deployer}-summary.json", self.reports / "rounds" / deployer)
-        archive = self.reports / "archive" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") / deployer
-        for path in paths:
-            if path.exists():
-                archive.mkdir(parents=True, exist_ok=True)
-                destination = "rounds" if path.is_dir() else path.name
-                path.rename(archive / destination)
-
-    def run_verifier(self, scenario, args, number):
+    def run_verifier(self, scenario, args, number, evidence):
         result = {"id": scenario["id"], "number": scenario["number"], "passed": False, "steps": []}
         verifier = None
         try:
@@ -105,7 +95,8 @@ class Runner:
             verifier_type = getattr(importlib.import_module(module), name)
             if not issubclass(verifier_type, BaseVerifier):
                 raise TypeError(f"{name} must extend BaseVerifier")
-            context = Context(self.case, scenario.get("server"), timeout=args.timeout, round_number=number, build_images=not args.skip_image_build)
+            context = Context(self.case, scenario.get("server"), evidence, timeout=args.timeout,
+                              round_number=number, build_images=not args.skip_image_build)
             verifier = verifier_type(context)
             result["steps"] = verifier.steps
             verifier.step("deploy", verifier.deploy, context)
@@ -129,12 +120,13 @@ class Runner:
         print(f"{status} {result['number']} {result['id']}", flush=True)
         return result
 
-    def run_round(self, scenarios, args, number):
+    def run_round(self, scenarios, args, number, report):
         results = []
         for scenario in scenarios:
-            result = self.run_verifier(scenario, args, number)
+            evidence = report.evidence(scenario, number)
+            result = self.run_verifier(scenario, args, number, evidence)
             results.append(result)
-            self.write_report(self.reports / "rounds" / args.deployer / str(number) / f"{scenario['number']}.json", result)
+            report.record(result, evidence, number)
         return results
 
     def cleanup(self, args):
@@ -152,7 +144,7 @@ class Runner:
                 status = 1
         return status
 
-    def compose_round(self, scenarios, args, number, project=None, override=None):
+    def compose_round(self, scenarios, args, number, report, project=None, override=None):
         services = {"mcpbroker-api", "mcpbroker-relay-bridge", "mcpbroker-relay-server"}
         fixture_scenarios = scenarios
         if any(item.get("discover_relay_backends") for item in scenarios):
@@ -165,32 +157,29 @@ class Runner:
             raise RuntimeError("Compose deployment failed")
         command = [
             "--profile", "verify", "run", "--rm", "--no-deps", "verifier",
-            "--inside-compose", "--round-number", str(number), "--timeout", str(args.timeout),
+            "--inside-compose", "--run-id", report.run_id, "--round-number", str(number),
+            "--rounds", str(args.rounds), "--timeout", str(args.timeout),
             "--scenario", ",".join(item["number"] for item in scenarios),
         ]
         Docker.compose(self.case, *command, **settings)
-        return [
-            json.loads((self.reports / "rounds" / "docker" / str(number) / f"{item['number']}.json").read_text())
-            for item in scenarios
-        ]
 
-    def deploy_round(self, scenarios, args, number, run_id):
-        if args.deployer == "kubernetes":
-            return self.run_round(scenarios, args, number)
+    def deploy_round(self, scenarios, args, number, report, compose_id):
+        if args.inside_compose or args.deployer == "kubernetes":
+            return self.run_round(scenarios, args, number, report)
         if args.skip_clean or args.rounds == 1:
             if not args.skip_clean and Docker.compose(self.case, "down", "--volumes", timeout=args.timeout):
                 raise RuntimeError("Compose project cleanup failed")
-            return self.compose_round(scenarios, args, number)
+            return self.compose_round(scenarios, args, number, report)
 
         # Give consecutive clean rounds distinct bridges and IP subnets.
         base = os.getenv("COMPOSE_PROJECT_NAME", self.case.name)
-        project = f"{base}-{run_id}-{number}"
-        subnet = f"10.240.{(int(run_id[:4], 16) + number) % 250}.0/24"
+        project = f"{base}-{compose_id}-{number}"
+        subnet = f"10.240.{(int(compose_id[:4], 16) + number) % 250}.0/24"
         with TemporaryDirectory(prefix="mcpbroker-compose-round-") as directory:
             override = Path(directory) / "network.yaml"
             override.write_text(json.dumps({"networks": {"default": {"ipam": {"config": [{"subnet": subnet}]}}}}))
             try:
-                return self.compose_round(scenarios, args, number, project, override)
+                return self.compose_round(scenarios, args, number, report, project, override)
             finally:
                 if Docker.compose(self.case, "down", "--volumes", timeout=args.timeout, project=project, override=override):
                     raise RuntimeError(f"Compose project {project} cleanup failed")
@@ -210,35 +199,47 @@ class Runner:
         except ValueError as error:
             print(error, file=sys.stderr)
             return 2
-        name = "latest.json" if args.deployer == "docker" else "kubernetes.json"
-        if args.inside_compose:
-            results = self.run_round(scenarios, args, args.round_number)
+        if args.inside_compose and args.run_id:
+            report = RunReport(self.reports, args.run_id, args.rounds)
+            results = self.run_round(scenarios, args, args.round_number, report)
             return int(not all(item["passed"] for item in results))
-        self.archive_reports(args.deployer, name)
+        report = RunReport.create(self.reports, self.started, args.rounds)
+        print(f"E2E run {report.run_id}", flush=True)
         status = 1
+        rounds = []
+        error = None
         try:
-            rounds = []
-            run_id = uuid4().hex[:8]
+            compose_id = uuid4().hex[:8]
             for number in range(1, args.rounds + 1):
-                round_reports = self.reports / "rounds" / args.deployer / str(number)
-                round_reports.mkdir(parents=True, exist_ok=True)
                 for item in scenarios:
-                    (round_reports / f"{item['number']}.json").unlink(missing_ok=True)
+                    report.evidence(item, number).mkdir(parents=True)
                 print(f"Round {number}/{args.rounds}", flush=True)
-                results = self.deploy_round(scenarios, args, number, run_id)
-                self.write_report(self.reports / name, results)
-                rounds.append(results)
-            self.write_report(self.reports / f"{args.deployer}-summary.json", rounds)
+                try:
+                    self.deploy_round(scenarios, args, number, report, compose_id)
+                except (Exception, KeyboardInterrupt) as failure:
+                    rounds.append(report.collect(scenarios, number, str(failure) or "E2E run interrupted."))
+                    raise
+                rounds.append(report.collect(scenarios, number))
             status = int(not all(item["passed"] for results in rounds for item in results))
         except KeyboardInterrupt:
             status = 130
+            error = "E2E run interrupted."
         except Exception:
+            error = traceback.format_exc()
             traceback.print_exc()
         finally:
             reused_project = args.skip_clean or args.rounds == 1
-            if args.cleanup_after_run and args.deployer == "docker" and reused_project:
-                if Docker.compose(self.case, "down", "--volumes", timeout=args.timeout) and status == 0:
+            try:
+                if args.cleanup_after_run and args.deployer == "docker" and reused_project and not args.inside_compose:
+                    if Docker.compose(self.case, "down", "--volumes", timeout=args.timeout):
+                        raise RuntimeError("Compose project cleanup failed")
+            except Exception:
+                error = "\n".join(detail for detail in (error, traceback.format_exc()) if detail)
+                traceback.print_exc()
+                if status == 0:
                     status = 1
+            finally:
+                report.summarize(args.deployer, rounds, error)
         return status
 
 

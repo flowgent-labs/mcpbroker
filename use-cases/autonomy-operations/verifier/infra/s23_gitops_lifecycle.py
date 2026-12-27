@@ -61,8 +61,7 @@ class E2ES23GitopsResourceLifecycleVerifier(BaseVerifier):
         self.stack.callback(release.close)
         release.open()
         self.namespace = release.namespace
-        evidence = context.root / "reports" / "gitops"
-        evidence.mkdir(parents=True, exist_ok=True)
+        evidence = context.evidence
         state = Path(self.stack.enter_context(TemporaryDirectory(prefix="mcpbroker-gitops-")))
         listen = f"127.0.0.1:{Host.available_port()}"
         self.api = "http://" + listen

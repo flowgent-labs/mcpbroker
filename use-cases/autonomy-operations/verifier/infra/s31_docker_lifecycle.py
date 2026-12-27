@@ -34,9 +34,7 @@ class E2ES31DockerLifecycleVerifier(BaseVerifier):
                 "deploy": {"allowed_modes": ["docker"], "image": image, "startup_timeout_seconds": 40},
             },
         }))
-        reports = context.root / "reports/docker-lifecycle"
-        reports.mkdir(exist_ok=True)
-        self.stack.enter_context(Host.broker(binary, path, "api", reports, {"DOCKER_HOST": socket}))
+        self.stack.enter_context(Host.broker(binary, path, "api", context.evidence, {"DOCKER_HOST": socket}))
         Http.wait(f"http://{listen}/healthz")
 
     def init(self, context):
