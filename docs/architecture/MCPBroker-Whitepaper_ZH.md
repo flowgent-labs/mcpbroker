@@ -65,7 +65,7 @@ Controller 监听 `VirtualMCPServer` 资源并将期望配置提交到 API。Kub
 
 #### 3.1 控制面
 
-API 支持列表与详情、预览 OpenAPI 导入、创建和删除。Web 向导和 CLI 共用管理 API，API 也接受完整的 YAML 或 JSON manifest。`virtual_mcp_servers` 保存版本化 manifest 和生命周期状态。在线创建先保留名称，随后调度 workload，收到就绪结果后记录状态和端点。删除先领取生命周期状态，再清理基础设施。清理失败可重试。API 启动时继续未完成的创建、删除，并重建原来处于就绪状态的 Host 子进程。每组工作负载资源由一个控制面管理。
+API 支持列表与详情、预览 OpenAPI 导入、创建和删除。Web 向导和 CLI 共用管理 API，API 也接受完整的 YAML 或 JSON manifest。`vms_servers` 保存版本化 manifest 和生命周期状态。在线创建先保留名称，随后调度 workload，收到就绪结果后记录状态和端点。删除先领取生命周期状态，再清理基础设施。清理失败可重试。API 启动时继续未完成的创建、删除，并重建原来处于就绪状态的 Host 子进程。每组工作负载资源由一个控制面管理。
 
 #### 3.2 数据面
 
@@ -137,13 +137,17 @@ Proxy 匹配数字或字符串 JSON-RPC ID。通知无需等待响应。Server �
 
 | 方式 | 权威来源 | 实现机制 |
 | --- | --- | --- |
-| Migration DML | 通过变更评审的 `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | DML 将完整资源写入 `virtual_mcp_servers.desired_manifest`，将 `desired_owner` 设为 `migration`。API 启动后及定期从数据库协调 workload。更新时递增 `desired_generation`，将 `desired_manifest` 设为 SQL `NULL` 表示删除。 |
+| Migration DML | 通过变更评审的 `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/init.dml.sql` | DML 将完整资源写入 `vms_servers.desired_manifest`，将 `desired_owner` 设为 `migration`。API 启动后及定期从数据库协调 workload。更新时递增 `desired_generation`，将 `desired_manifest` 设为 SQL `NULL` 表示删除。 |
 | 启动目录导入 | `broker.manifests_dir` 下经评审的 YAML 或 JSON，默认 `etc/manifests/mcpserver` | 开启 `broker.import_manifests_on_start` 后，API 和使用目录库的 Broker 校验并导入清单目录或文件。目录库有多个实例时使用 `--name` 选择。直接使用 `--manifest` 时，本地 Broker 也会解析声明中的 OpenAPI 分组并保存结果。 |
 | Kubernetes GitOps | Git 中审批后的命名空间内 `VirtualMCPServer`，由 Helm、kubectl 或 GitOps 同步器应用 | `mcpbroker controller` watch 资源，向管理 API 提交 namespace、UID、generation 和 manifest。API 持久化期望状态、校验部署策略并调用选定 deployer。Controller 回写 `status.observedGeneration`、Ready 条件与 endpoint。删除时 finalizer 等待 workload 清理。 |
 
-现有 Web 向导和 CLI 继续通过管理 API 创建在线实例。每个名字只有一个管理来源，应用拒绝跨来源覆盖。Kubernetes 所有权由 namespace 与 UID 共同确定，API 拒绝过期 generation。声明式配置发生变化时，API 以同名替换 workload。`virtual_mcp_servers` 对每个实例保留一行，在同一行独立记录期望状态和已应用配置，以便恢复中断的替换。实例和迁移账本均使用 UUIDv7 主键。替换期间服务可能短暂不可用。
+现有 Web 向导和 CLI 继续通过管理 API 创建在线实例。每个名字只有一个管理来源，应用拒绝跨来源覆盖。Kubernetes 所有权由 namespace 与 UID 共同确定，API 拒绝过期 generation。声明式配置发生变化时，API 以同名替换 workload。`vms_servers` 对每个实例保留一行，在同一行独立记录期望状态和已应用配置，以便恢复中断的替换。所有业务表和迁移账本均使用 UUIDv7 主键。自然键采用二进制索引，字符列均有显式长度限制。虚拟工具目录保留命名空间和工具名，支持不同命名空间下的同名工具。替换期间服务可能短暂不可用。
 
-已应用快照在同一条 `virtual_mcp_servers` 记录内保存后端、解析后的原生工具及虚拟工具。SQLite 与 PostgreSQL 使用相同的快照格式。Broker 将快照加载到内存工具注册表，受管副本接收已解析的快照。清单未变时复用已保存的快照。替换 OpenAPI 文件时同步更新清单或其版本注解。管理 API 在自己的 manifest 目录内解析受管资源的 OpenAPI 路径。
+已应用快照在同一条 `vms_servers` 记录内保存后端、解析后的原生工具及虚拟工具。SQLite 与 PostgreSQL 使用相同的快照格式。Broker 将快照加载到内存工具注册表，受管副本接收已解析的快照。清单未变时复用已保存的快照。替换 OpenAPI 文件时同步更新清单或其版本注解。管理 API 在自己的 manifest 目录内解析受管资源的 OpenAPI 路径。
+
+控制台通过 `vms_backends`、`vms_native_tools` 和 `vms_virtual_tools` 查询已应用工具目录。API 在写入已应用快照时同步这些投影。更新控制台管理的资源会创建新的期望 generation，替换工作负载就绪后才记录已应用 generation。Local 和 GitOps 资源仍由各自来源管理。手动停止控制台资源会暂停自动协调，直至操作员重新启动。
+
+部署实例和主要生命周期事件保存在 `dep_instances` 和 `dep_events`。Relay 节点可向管理 API 注册并定期上报心跳，由控制面判定离线。内部告警和管理审计独立持久化。Prometheus 保留运行指标，Jaeger 保留 OTLP spans，管理 API 按需聚合查询。
 
 迁移脚本按带时区的时间戳排序并在构建时内嵌。每个版本的 DDL、DML 和 checksum 记录在同一事务中提交。SQLite 使用立即写事务，PostgreSQL 使用事务级 advisory lock。新变更追加新版本。[迁移加载器](../../src/common/build.rs) · [迁移执行器](../../src/common/src/storage/migration.rs)
 
@@ -170,7 +174,7 @@ Relay 把传输交付确认留在 transport 接口。文件队列适用于能共
 
 由 MCPFather 迁移时，导入后的操作描述和流水线进入同一份 `VirtualMCPServer` manifest。依赖既有客户端契约的集成应保留原工具名、参数 Schema 和返回字段，并按源实现回归场景核对行为。
 
-应用继续读取旧 manifest 的 `spec.description`，并优先使用 `metadata.annotations["mcpbroker.io/description"]`。使用旧 SQLite 默认路径的部署可通过 `storage.sqlite.url` 指向现有文件。
+应用继续读取旧 manifest 的 `spec.description`，并优先使用 `metadata.annotations["mcpbroker.io/description"]`。部署可通过 `storage.sqlite.url` 指定 SQLite 路径。从早期开发版迁移到合并后的初始化版本时，需要使用新数据库。
 
 文件 relay 支持既有 `app.log` / `app.out` 命名和记录格式。现有 Kubernetes 集群中的 CRD 需要按发行版本显式更新。应用 JSON Schema 与 CRD 的共享字段按同一资源版本维护。[CRD 更新](../../deploy/helm/mcpbroker/README.md#render-and-update)
 

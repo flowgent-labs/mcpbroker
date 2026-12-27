@@ -23,6 +23,14 @@ struct HostWorkload {
 
 #[async_trait]
 impl BrokerDeployer for HostBrokerDeployer {
+    async fn running(&self, name: &str, _config: &Config) -> Result<bool> {
+        let mut children = self.children.lock().await;
+        match children.get_mut(name) {
+            Some(workload) => Ok(workload.child.try_wait()?.is_none()),
+            None => Ok(false),
+        }
+    }
+
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let name = &manifest.metadata.name;
         let mut children = self.children.lock().await;

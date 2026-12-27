@@ -19,6 +19,7 @@ impl ControlPlane {
         &self,
         name: &str,
         mut request: ApplyResource,
+        actor: Option<&str>,
     ) -> ApiResult<AppliedResource> {
         validate_name(name).map_err(ApiError::bad)?;
         let owner = request.owner.key().map_err(ApiError::bad)?;
@@ -104,6 +105,10 @@ impl ControlPlane {
         {
             return Err(owner_conflict());
         }
+        self.store
+            .audit(actor.or(Some(&owner)), "apply", name, "ok")
+            .await
+            .map_err(ApiError::internal)?;
         self.reconcile_name(name, false).await
     }
 
@@ -111,16 +116,23 @@ impl ControlPlane {
         &self,
         name: &str,
         owner: KubernetesOwner,
+        actor: Option<&str>,
     ) -> ApiResult<()> {
         validate_name(name).map_err(ApiError::bad)?;
         let owner = owner.key().map_err(ApiError::bad)?;
         let _guard = self.lock(name).await;
         let desired = self.store.desired(name).await.map_err(ApiError::internal)?;
-        if desired.is_some_and(|desired| desired.owner == owner) {
-            self.store
-                .mark_resource_deleted(name, &owner)
-                .await
-                .map_err(ApiError::internal)?;
+        if let Some(desired) = desired.filter(|desired| desired.owner == owner) {
+            if !desired.is_deleted() {
+                self.store
+                    .mark_resource_deleted(name, &owner)
+                    .await
+                    .map_err(ApiError::internal)?;
+                self.store
+                    .audit(actor.or(Some(&owner)), "remove", name, "ok")
+                    .await
+                    .map_err(ApiError::internal)?;
+            }
             self.reconcile_name(name, false).await?;
         }
         Ok(())
@@ -144,6 +156,9 @@ impl ControlPlane {
         let Some(desired) = self.store.desired(name).await.map_err(ApiError::internal)? else {
             return Ok(AppliedResource { endpoint: None });
         };
+        if desired.owner == "console" {
+            return self.reconcile_console(name, &desired, restore_host).await;
+        }
         let active = self.store.get(name).await.map_err(ApiError::internal)?;
         if active
             .as_ref()

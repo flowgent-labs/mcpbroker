@@ -5,16 +5,22 @@ use axum::{
     body::to_bytes,
     extract::Request,
     http::{header, Method, StatusCode},
+    middleware,
     response::{IntoResponse, Response},
     Json, Router,
 };
 use mcpbroker_common::{
+    apm::{
+        metrics::{self, Metrics},
+        trace,
+    },
     config::{RelayConfig, Secrets, TransportKind},
     model::{rpc::JsonRpcRequest, NamespaceSeparator},
     route::server::serve,
     utils::shutdown::shutdown,
 };
 use tokio::task::JoinHandle;
+use tracing::Instrument as _;
 
 use crate::{
     dispatch::Dispatch,
@@ -25,9 +31,10 @@ pub async fn run(
     config: &RelayConfig,
     secrets: &Secrets,
     separator: NamespaceSeparator,
+    metrics: Arc<Metrics>,
 ) -> Result<()> {
     if config.transport.kind == TransportKind::Connect {
-        return run_connect(config, secrets, separator).await;
+        return run_connect(config, secrets, separator, metrics).await;
     }
     let factory = transport::provider(config, secrets)?;
     let mut workers: BTreeMap<PathBuf, JoinHandle<()>> = BTreeMap::new();
@@ -54,7 +61,16 @@ pub async fn run(
             if workers.contains_key(&workspace.project) {
                 continue;
             }
-            match start_worker(factory.as_ref(), workspace, config, secrets, separator).await {
+            match start_worker(
+                factory.as_ref(),
+                workspace,
+                config,
+                secrets,
+                separator,
+                metrics.clone(),
+            )
+            .await
+            {
                 Ok(worker) => {
                     workers.insert(workspace.project.clone(), worker);
                 }
@@ -84,16 +100,34 @@ async fn start_worker(
     config: &RelayConfig,
     secrets: &Secrets,
     separator: NamespaceSeparator,
+    metrics: Arc<Metrics>,
 ) -> Result<JoinHandle<()>> {
     let transport = factory.open(workspace).await?;
     let dispatcher = Dispatch::new(config, workspace, secrets, separator)?;
     let interval = factory.interval();
+    let monitor = crate::monitor::queue(
+        transport.clone(),
+        metrics.clone(),
+        workspace.project.to_string_lossy().into(),
+        "requests",
+    );
     Ok(tokio::spawn(async move {
+        let _monitor = monitor;
         loop {
             match transport.poll().await {
                 Ok(deliveries) => {
-                    for delivery in deliveries {
-                        let response = dispatcher.handle(&delivery.request).await;
+                    for mut delivery in deliveries {
+                        metrics.relay_request();
+                        let span = tracing::info_span!(
+                            "relay.server",
+                            otel.kind = "consumer",
+                            trace_id = tracing::field::Empty,
+                            span_id = tracing::field::Empty
+                        );
+                        if let Ok(request) = &mut delivery.request {
+                            trace::parent(&span, &request.take_relay_trace());
+                        }
+                        let response = dispatcher.handle(&delivery.request).instrument(span).await;
                         while let Err(error) =
                             transport.complete(&delivery, response.as_ref()).await
                         {
@@ -113,25 +147,32 @@ async fn run_connect(
     config: &RelayConfig,
     secrets: &Secrets,
     separator: NamespaceSeparator,
+    metrics: Arc<Metrics>,
 ) -> Result<()> {
     let listen = config.transport.connect.listen;
     let timeout = config.transport.connect.timeout;
     let workspace = transport::file_queue::connect_workspace()?;
     let dispatcher = Arc::new(Dispatch::new(config, &workspace, secrets, separator)?);
+    let counts = metrics.clone();
     let router = Router::new()
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         .fallback(move |request: Request| {
             let dispatcher = dispatcher.clone();
-            async move { connect_request(dispatcher, request, timeout).await }
-        });
+            let counts = counts.clone();
+            async move { connect_request(dispatcher, request, timeout, counts).await }
+        })
+        .layer(middleware::from_fn_with_state(metrics, metrics::record));
     serve(router, listen).await
 }
 
+#[tracing::instrument(skip_all, name = "relay.server")]
 async fn connect_request(
     dispatcher: Arc<Dispatch>,
     request: Request,
     timeout: std::time::Duration,
+    metrics: Arc<Metrics>,
 ) -> Response {
+    metrics.relay_request();
     if request.headers().contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -163,8 +204,12 @@ async fn connect_request(
     let Ok(body) = to_bytes(request.into_body(), 4 * 1024 * 1024).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let request = JsonRpcRequest::parse(&body);
+    let mut request = JsonRpcRequest::parse(&body);
+    if let Ok(request) = &mut request {
+        request.take_relay_trace();
+    }
     let Ok(reply) = tokio::time::timeout(timeout, dispatcher.handle(&request)).await else {
+        metrics.relay_timeout();
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     };
     match reply {

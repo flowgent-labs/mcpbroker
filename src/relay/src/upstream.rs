@@ -95,7 +95,7 @@ impl Upstreams {
             Ok(Ok(None)) => Ok(Value::Null),
             Err(_) => Err(RpcError::new(-32000, "upstream MCP request timed out")),
             Ok(Err(error)) => {
-                tracing::warn!(upstream = %route.url, %error, "MCP relay upstream failed");
+                tracing::warn!(upstream = name, error = %error, "MCP relay upstream failed");
                 Err(RpcError::new(-32000, "upstream MCP request failed"))
             }
         }

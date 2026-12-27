@@ -49,15 +49,15 @@ x-broker-fixture: &broker-fixture
   depends_on: [mock-business-customer-api-service, mcpbroker-relay-bridge]
 
 services:
-  clickhouse-proxy-mcp:
+  clickhouse-query-mcp:
     <<: *broker-fixture
     environment:
       <<: *broker-environment
-      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://clickhouse-proxy-mcp:8081/mcp
+      MCPBROKER__BROKER__PUBLIC_MCP_URL: http://clickhouse-query-mcp:8081/mcp
     volumes:
       - *broker-config
       - *relay-workspace-mount
-      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
   gcp-bq-query-mcp:
     <<: *broker-fixture
     environment:

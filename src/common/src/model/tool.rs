@@ -57,6 +57,8 @@ impl NativeToolExpose {
 pub struct NativeTool {
     #[serde(flatten)]
     pub tool: Tool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_operation_id: Option<String>,
     #[serde(default = "enabled")]
     pub exposed: bool,
     #[serde(default = "default_backend", alias = "upstream")]

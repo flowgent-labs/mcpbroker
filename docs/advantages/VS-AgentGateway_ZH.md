@@ -30,7 +30,7 @@ AgentGateway 支持 CEL 改写 MCP 请求和响应、外部 ExtMCP 处理器，�
 
 两个产品都能把已部署的 MCP 服务接入同一入口。AgentGateway 使用 **Virtual MCP**，MCPBroker 使用命名后端。配置各上游的传输和认证后，Agent 可以在同一入口发现并调用工具。 [AgentGateway Virtual MCP](https://agentgateway.dev/docs/standalone/latest/integrations/mcp/servers/virtual/) · [MCPBroker 后端分发](../../src/relay/src/dispatch.rs)
 
-MCPBroker 的 `kind: proxy` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
+MCPBroker 的 `kind: proxy` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
 
 - DevSecOps 与软件交付
 

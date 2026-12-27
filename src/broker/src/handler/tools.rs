@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{ensure, Result};
 use mcpbroker_common::{
+    apm::metrics::Metrics,
     auth::oidc::Identity,
     config::{BrokerConfig, HttpRoleConfig},
     model::{
@@ -12,6 +13,7 @@ use mcpbroker_common::{
 };
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
+use tracing::Instrument as _;
 
 use crate::{
     artifact::Artifacts,
@@ -40,6 +42,7 @@ impl ToolService {
         separator: NamespaceSeparator,
         artifacts: Option<Arc<Artifacts>>,
         tfs: Option<Arc<Tfs>>,
+        metrics: Arc<Metrics>,
     ) -> Result<Self> {
         let mut spec = manifest.spec;
         for tool in &mut spec.virtual_tools {
@@ -51,7 +54,7 @@ impl ToolService {
                 tool.tool.input_schema["additionalProperties"] = json!(false);
             }
         }
-        let http_client = HttpClient::new(&spec, http, config, separator)?;
+        let http_client = HttpClient::new(&spec, http, config, separator, metrics)?;
         let command = CommandClient::new(&spec, http, config, separator, artifacts)?;
         let separator = separator.as_str();
         for tool in &mut spec.virtual_tools {
@@ -112,6 +115,7 @@ impl ToolService {
                     &identity,
                     session_id.as_ref(),
                 )
+                .instrument(tracing::info_span!("mcp.native_tool", mcp.tool = name))
                 .await
         } else if let Some(tool) = self
             .virtual_tools
@@ -132,6 +136,7 @@ impl ToolService {
             };
             Executor::new(&self.native, &self.http, &self.command, &self.jq_workers)
                 .run(&tool.pipeline, &input, &caller)
+                .instrument(tracing::info_span!("mcp.virtual_tool", mcp.tool = name))
                 .await
         } else {
             return Err(RpcError::new(-32602, format!("unknown tool {name}")));

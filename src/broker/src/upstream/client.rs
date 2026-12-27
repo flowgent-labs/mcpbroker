@@ -1,7 +1,8 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use mcpbroker_common::{
+    apm::{metrics::Metrics, trace},
     auth::oidc::Identity,
     config::{BrokerConfig, HttpRoleConfig},
     model::{
@@ -33,6 +34,7 @@ pub struct HttpClient {
     forward: Vec<String>,
     rpc_relays: BTreeMap<String, RpcRelay>,
     separator: NamespaceSeparator,
+    metrics: Arc<Metrics>,
 }
 
 struct RpcRelay {
@@ -79,6 +81,7 @@ impl HttpClient {
         http: &HttpRoleConfig,
         config: &BrokerConfig,
         separator: NamespaceSeparator,
+        metrics: Arc<Metrics>,
     ) -> Result<Self> {
         let builder = || {
             reqwest::Client::builder()
@@ -177,9 +180,11 @@ impl HttpClient {
             forward,
             rpc_relays,
             separator,
+            metrics,
         })
     }
 
+    #[tracing::instrument(skip_all,name="backend.http",fields(mcp.backend=upstream,otel.kind="client"))]
     pub async fn call(
         &self,
         upstream: &str,
@@ -240,6 +245,7 @@ impl HttpClient {
         anyhow::bail!("HTTP retry budget exhausted")
     }
 
+    #[tracing::instrument(skip_all,name="backend.mcp",fields(mcp.backend=%spec.backend,otel.kind="client"))]
     pub(crate) async fn call_mcp(
         &self,
         spec: &StepSpec,
@@ -314,10 +320,25 @@ impl HttpClient {
         if let Some(session) = &session {
             wire(headers).close(session).await;
         }
+        self.metrics
+            .backend_call(outcome.as_ref().is_ok_and(|result| result.is_ok()));
         outcome.context("MCP upstream tool timed out")?
     }
 
     async fn attempt(
+        &self,
+        backend: &Backend,
+        pool: &Pool,
+        request: &HttpRequest,
+        identity: &Identity,
+    ) -> Result<Reply> {
+        let reply = self.send(backend, pool, request, identity).await;
+        self.metrics
+            .backend_call(reply.as_ref().is_ok_and(|reply| reply.status < 400));
+        reply
+    }
+
+    async fn send(
         &self,
         backend: &Backend,
         pool: &Pool,
@@ -382,7 +403,7 @@ impl HttpClient {
             .or(backend.client.as_ref())
             .unwrap_or(&self.client);
         builder = builder.headers(backend.credentials.headers(credential_client).await?);
-        let send = attach_body(builder, request)?.send();
+        let send = attach_body(builder.headers(trace::headers()), request)?.send();
         let response = if pool.response_header_timeout.is_zero() {
             send.await?
         } else {

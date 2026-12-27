@@ -271,12 +271,13 @@ pub fn relay_tool_name(
 pub fn validate_namespace(name: &str, separator: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
+            && name.len() <= 128
             && !name.contains(separator)
             && !name.ends_with('_')
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
-        "invalid backend namespace {name}"
+        "invalid backend namespace {name} (expected at most 128 ASCII characters)"
     );
     Ok(())
 }

@@ -117,6 +117,7 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
         artifacts.clone(),
         tfs.clone(),
         metrics.clone(),
+        config.logging.mcp_debug_max_bytes,
     )?;
     let router = router::routes(state, auth, metrics, resource, artifacts, tfs);
     if let Some(path) = std::env::var_os("MCP_BROKER_READY_FILE") {

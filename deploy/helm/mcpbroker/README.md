@@ -68,3 +68,41 @@ helm template mcpbroker deploy/helm/mcpbroker --namespace mcpbroker --include-cr
 ```
 
 Helm installs the [checked-in CRD](crds/virtualmcpservers.mcpbroker.io.yaml) on first installation. Keep shared manifest fields aligned with the [application JSON Schema](../../../etc/manifests/schema/virtualmcpserver.v1.schema.json) when either schema changes. Apply reviewed CRD updates explicitly because Helm upgrades do not update resources in `crds/`.
+
+## AuthGuard integration
+
+| Mode | `authguard.server.enabled` | `authguard.integration.enabled` |
+| --- | --- | --- |
+| Standalone console | `false` | `false` |
+| Reuse an existing AuthGuard installation | `false` | `true` |
+| Deploy and integrate a dedicated AuthGuard installation | `true` | `true` |
+
+The base values use standalone mode. Apply [values-bundled-iam.yaml](values-bundled-iam.yaml) or [values-shared-iam.yaml](values-shared-iam.yaml) with your environment values. The deployment and integration switches are independent. `authguard.server.enabled` installs the pinned official AuthGuard Helm dependency. `authguard.integration.enabled` activates Hosted Login, the three remote profile items, and IAM authorization for the MCPBroker management routes. Standalone mode retains MCPBroker's own Theme and Language controls and may use its existing OIDC settings.
+
+### Gateway and application registration
+
+- Set `authguard.integration.applicationId` and `authguard.integration.issuer` to the registered Application and expected HTTPS issuer. The default Application ID is `mcpbroker`. Register the console hostname and HTTPS return URIs under that Application in `backend-apps`. The bundled settings live under `authguard.server.authguard.backend-apps`.
+- Enable `gateway.enabled`, `gateway.tls.enabled`, `gateway.backendTLS.enabled`, and `web.route.enabled`. Configure the certificates, backend CA and listener. The console and Hosted Login use the same Gateway origin. Only the shell and `GET /api/config` are public. The management APIs use an HTTPRoute labelled `authguard.io/protected: "true"`.
+- For an existing AuthGuard installation, supply the AuthN/Web Service names, namespaces and ports under `authguard.integration.services`. The owner of those namespaces grants cross-namespace Service references and configures the AuthGuard SecurityPolicy selector and trusted BackendTLSPolicies. Ensure that the existing AuthGuard routes do not independently claim the same MCPBroker hostname and paths.
+- The default Hosted Login uses a same-origin AuthGuard browser session. For a separate issuer origin, set `authguard.integration.browserSession=false` and configure `authguard.integration.clientId` if the browser client differs from the Application ID. The console derives OIDC discovery from the expected HTTPS issuer. Register the exact MCPBroker `/oidc/callback` as an Authorization Code + S256 PKCE redirect URI. The existing AuthGuard installation chooses its own authentication methods.
+- The bundled profile enables local password with TOTP and disables public registration, wallet and passkey login. Its native OIDC authorization server establishes the browser session after password and TOTP. The server issuer defaults to HTTPS on the registered hostname and must match the integration issuer. To change the bundled Application ID, set `authguard.server.oidc.applicationId` and `authguard.integration.applicationId` to that ID. Provide AuthGuard's role credential bundles, canonical JWKS, PostgreSQL and Redis credentials, and cert-manager issuer according to the AuthGuard chart. Supply a RoleBinding or invite a user through AuthGuard before attempting login.
+- The bundled login uses files in `files/authguard-theme/` through AuthGuard's theme ConfigMap. For an existing installation, publish those assets in that installation and register the logo and stylesheet in its Application. AuthGuard owns the login form and authentication controls.
+
+### Authorization and workload identity
+
+Import the [MCPBroker policy manifest](files/policy/mcpbroker.v1.policy.json) through the AuthGuard policy API in your approved partition. Bind the console scopes to authorized USER principals, the controller scopes to its WORKLOAD principal, and `mcpbroker.iam.manage` only to IAM administrators. Configure the AuthGuard SecurityPolicy and re-signer for the MCPBroker Application. MCPBroker's AuthGuard SDK verifies the signed authorization context and re-signed token against that Application. A canonical token by itself does not grant access to an integrated API.
+
+Supply the API role's re-signing public key and context verification material using [the API credential bundle](bootstrap/mcpbroker-api.env.example). Access Management continues to call the same-origin `/auth/management/api/*` endpoint. The API checks the `mcpbroker.iam.manage` permission and proxies those requests to the private AuthGuard management endpoint over verified HTTPS, using the management credential from the API bundle.
+
+Configure `authguard.integration.management.endpoint` with the private HTTPS management API base for an existing installation. The bundled installation derives its internal Service endpoint. Set the credential and CA references under `authguard.integration.management`. Shared management credentials are never sent to the browser.
+
+For the GitOps controller, register a separate `private_key_jwt` client with its public JWK and assign its workload RoleBinding. For a bundled installation, declare the client under `authguard.server.oidc.workloadClients`. Set `authguard.integration.controllerKeySecretName` to a Secret containing the controller's PKCS#8 `key.pem`. The controller sends requests to the authenticated Gateway with a cached short-lived token. The [controller credential bundle](bootstrap/mcpbroker-controller.env.example) names the SDK's token endpoint, client and key IDs. Do not configure the legacy controller static token or OIDC scope when IAM is enabled.
+
+The dependency is packaged through the template-free wrapper in [../authguard-server](../authguard-server). It pins AuthGuard 6.0.1 from GHCR with OCI digest `sha256:45ea0cfcd0c543eefbeabb597e12c49e722f5bb5b4dffdc1b3a64f64245b2445`. Build the wrapper before refreshing the business Chart dependencies.
+
+```sh
+helm dependency update deploy/helm/authguard-server
+helm dependency update deploy/helm/mcpbroker
+```
+
+When upgrading older values, move the previous server section into `authguard.server` and the previous `authguard-integration` section into `authguard.integration`. Preserve the Helm release name and namespace. Turning off the server gate on a release removes the AuthGuard resources managed by that release.

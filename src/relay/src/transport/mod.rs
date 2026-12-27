@@ -24,6 +24,9 @@ pub trait RelayTransport: Send + Sync {
     async fn poll(&self) -> Result<Vec<Delivery>>;
     async fn complete(&self, delivery: &Delivery, response: Option<&JsonRpcResponse>)
         -> Result<()>;
+    async fn sample(&self) -> Result<Option<mcpbroker_common::apm::metrics::QueueSample>> {
+        Ok(None)
+    }
 }
 
 pub type Transport = Arc<dyn RelayTransport>;

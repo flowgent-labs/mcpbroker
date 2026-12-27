@@ -162,7 +162,7 @@ fn http_steps_select_a_named_backend() {
 #[test]
 fn backend_transport_selects_an_explicit_route() {
     let source = include_str!(
-        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
     );
     let mut manifest = Manifest::parse(source).unwrap();
     let spec = &manifest.spec;
@@ -333,7 +333,7 @@ async fn bundled_examples_import_into_the_local_catalog() {
     import_manifests(&store, &cases, config.broker.protocol.namespace_separator)
         .await
         .unwrap();
-    let entry = store.get("clickhouse-proxy").await.unwrap().unwrap();
+    let entry = store.get("clickhouse-query").await.unwrap().unwrap();
     assert_eq!(entry.status, "imported");
 }
 

@@ -48,7 +48,7 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
 
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
-- MCP proxy with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml)
+- MCP proxy with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
 - Command-backed diagnostics and artifacts [Cloud Logging](resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml), [Cloud Storage](resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml), [BigQuery](resources/manifests/virtualmcpserver/gcp-bq-query.v1.virtualmcpserver.yaml), [Cloud SQL PostgreSQL](resources/manifests/virtualmcpserver/gcp-pg-query.v1.virtualmcpserver.yaml)
 - Scoped resource diagnostics and manifest input [Kubernetes](resources/manifests/virtualmcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml), [Flink](resources/manifests/virtualmcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml)
 - Native binary and multipart transfers [File transfer](resources/manifests/virtualmcpserver/native-file-transfer.v1.virtualmcpserver.yaml)

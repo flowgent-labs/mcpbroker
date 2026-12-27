@@ -1,48 +1,44 @@
-import { Activity, Boxes, ExternalLink, Network, Plus, RefreshCw, Search, Server as ServerIcon, Trash2 } from 'lucide-react'
+import { ExternalLink, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { modes } from '../../core/api'
-import type { Locale, Page } from '../../shared/contract'
+import type { Locale } from '../../shared/contract'
 import { t } from '../../shared/i18n'
 import type { useServers } from './useServers'
 
-export default function ServersPage({ page, model, locale, onCreate }: {
-  page: Page
+export default function ServersPage({ model, locale, onCreate, onOpen }: {
   model: ReturnType<typeof useServers>
   locale: Locale
   onCreate: () => void
+  onOpen: (name: string) => void
 }) {
   const { servers, busy, search, setSearch, selection, setSelection, refresh, remove } = model
   const label = (message: string) => t(locale, message)
+  const [page, setPage] = useState(0)
   const filtered = servers.filter(server => server.name.toLowerCase().includes(search.toLowerCase()))
+  const pageSize = 25
+  const last = Math.max(0, Math.ceil(filtered.length / pageSize) - 1)
+  const active = Math.min(page, last)
 
   return <>
     <div className="heading">
-      <h1>{label(page === 'dashboard' ? 'Dashboard' : 'MCP Servers')}</h1>
+      <h1>{label('Virtual MCP Servers')}</h1>
       <button className="button primary" onClick={onCreate}><Plus size={18} />{label('Create')}</button>
     </div>
-    {page === 'dashboard' && <div className="stats">
-      {[
-        { icon: ServerIcon, title: 'Virtual MCP servers', value: servers.length },
-        { icon: Activity, title: 'Running', value: servers.filter(server => server.status === 'ready').length },
-        { icon: Boxes, title: 'Native tools', value: servers.reduce((sum, server) => sum + server.native_tools, 0) },
-        { icon: Network, title: 'Virtual tools', value: servers.reduce((sum, server) => sum + server.virtual_tools, 0) },
-      ].map(({ icon: Icon, title, value }) => <article className="panel stat" key={title}>
-        <Icon size={18} /><span>{label(title)}</span><strong>{value}</strong>
-      </article>)}
-    </div>}
     <section className="panel server-list" aria-label={label('MCP Servers')}>
       <div className="list-toolbar">
         <label className="search">
           <Search size={17} />
           <input type="search" aria-label={label('Search by name')} placeholder={label('Search by name')}
-            value={search} onChange={event => setSearch(event.target.value)} />
+            value={search} onChange={event => { setSearch(event.target.value); setPage(0) }} />
         </label>
         <button className="button" onClick={refresh} disabled={busy}><RefreshCw size={16} />{label('Refresh')}</button>
       </div>
       <div className="table-scroll"><table>
         <thead><tr>{['Name', 'Deployment', 'Status', 'Endpoint', 'Actions'].map(column => <th key={column}>{label(column)}</th>)}</tr></thead>
         <tbody>
-          {filtered.map(server => <tr key={server.name}>
-            <td><strong>{server.name}</strong>{server.description && <small>{server.description}</small>}</td>
+          {filtered.slice(active * pageSize, (active + 1) * pageSize).map(server => <tr key={server.name}>
+            <td><button className="link-button" onClick={() => onOpen(server.name)}><strong>{server.name}</strong></button>
+              {server.description && <small>{server.description}</small>}</td>
             <td>{modes[server.deployment].label}</td>
             <td><span className={'status ' + server.status}>{label(server.status)}</span></td>
             <td>{server.endpoint ? <a href={server.endpoint} target="_blank" rel="noreferrer">
@@ -59,6 +55,11 @@ export default function ServersPage({ page, model, locale, onCreate }: {
           </tr>}
         </tbody>
       </table></div>
+      {last > 0 && <div className="list-toolbar" aria-label="Pagination">
+        <button className="button" disabled={active === 0} onClick={() => setPage(active - 1)}>Previous</button>
+        <span>{active + 1} / {last + 1}</span>
+        <button className="button" disabled={active === last} onClick={() => setPage(active + 1)}>Next</button>
+      </div>}
     </section>
     {selection && <div className="dialog-backdrop" onKeyDown={event => { if (event.key === 'Escape' && !busy) setSelection(null) }}>
       <section className="panel dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title">

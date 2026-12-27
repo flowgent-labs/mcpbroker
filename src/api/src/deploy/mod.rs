@@ -20,6 +20,9 @@ use mcpbroker_common::{
 pub trait BrokerDeployer: Send + Sync {
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String>;
     async fn stop(&self, name: &str, config: &Config) -> Result<()>;
+    async fn running(&self, _name: &str, _config: &Config) -> Result<bool> {
+        anyhow::bail!("workload inspection is unavailable for this deployer")
+    }
 }
 
 #[derive(Default)]
@@ -47,6 +50,14 @@ pub fn workload_name(name: &str) -> String {
     format!("mcpbroker-{name}")
 }
 
+pub fn named_workload(name: &str, mode: DeploymentMode, config: &Config) -> Result<String> {
+    if mode == DeploymentMode::K8sEnvoy {
+        kubernetes::workload_name(name, &config.broker.deploy)
+    } else {
+        Ok(workload_name(name))
+    }
+}
+
 fn render(
     manifest: &Manifest,
     defaults: &Config,
@@ -63,13 +74,17 @@ fn render(
     // Managed workloads receive HTTP from the runtime or gateway that terminates TLS.
     server.tls = Default::default();
     let mut broker = defaults.broker.clone();
+    broker.authguard_integration = Default::default();
     if let Some(public_url) = public_url {
         broker.public_mcp_url = Some(public_url.into());
     }
     let config = Config {
         server,
         mgmt: if manifest.spec.deployment == DeploymentMode::K8sEnvoy {
-            defaults.mgmt.clone()
+            MgmtConfig {
+                observability: Default::default(),
+                ..defaults.mgmt.clone()
+            }
         } else {
             MgmtConfig {
                 otel: defaults.mgmt.otel.clone(),
@@ -84,6 +99,9 @@ fn render(
     let mut runtime_manifest = manifest.clone();
     runtime_manifest.spec.native_tool_groups = None;
     runtime_manifest.spec.expose = None;
+    for tool in &mut runtime_manifest.spec.native_tools {
+        tool.original_operation_id = None;
+    }
     for backend in runtime_manifest.spec.backends.values_mut() {
         backend.openapi = None;
         backend.openapi_path = None;

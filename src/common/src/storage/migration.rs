@@ -33,27 +33,36 @@ pub(super) async fn apply(pool: &AnyPool, kind: StorageProvider) -> Result<()> {
             (transaction, POSTGRES)
         }
     };
-    let uuid_check = match kind {
-        StorageProvider::Postgres => {
-            "id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'"
-        }
-        StorageProvider::Sqlite => {
-            "length(id) = 36 AND length(replace(id, '-', '')) = 32
-            AND substr(id, 9, 1) = '-' AND substr(id, 14, 1) = '-'
-            AND substr(id, 19, 1) = '-' AND substr(id, 24, 1) = '-'
-            AND substr(id, 15, 1) = '7' AND substr(id, 20, 1) IN ('8', '9', 'a', 'b')
-            AND id NOT GLOB '*[^0-9a-f-]*'"
-        }
+    let (id, version_key, timestamp) = match kind {
+        StorageProvider::Postgres => (
+            "UUID NOT NULL PRIMARY KEY DEFAULT uuidv7()
+             CHECK (uuid_extract_version(id) IS NOT DISTINCT FROM 7)",
+            "BYTEA GENERATED ALWAYS AS (decode(version,'escape')) STORED UNIQUE",
+            "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        ),
+        StorageProvider::Sqlite => (
+            "BLOB NOT NULL PRIMARY KEY DEFAULT (unhex(
+                printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER))
+                || '7' || substr(hex(randomblob(2)), 2)
+                || substr('89ab', abs(random() % 4) + 1, 1) || substr(hex(randomblob(8)), 2)
+             )) CHECK (
+                typeof(id) = 'blob' AND length(id) = 16 AND substr(hex(id), 13, 1) = '7'
+                AND substr(hex(id), 17, 1) IN ('8', '9', 'A', 'B')
+             )",
+            "BLOB GENERATED ALWAYS AS (CAST(version AS BLOB)) STORED UNIQUE",
+            "INTEGER NOT NULL DEFAULT (unixepoch())",
+        ),
     };
     sqlx::query(&format!(
         "CREATE TABLE IF NOT EXISTS mcp_broker_migrations (
-            id TEXT NOT NULL PRIMARY KEY CHECK ({uuid_check}),
-            version TEXT NOT NULL UNIQUE,
-            checksum TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'applied' CHECK (status = 'applied'),
-            tags TEXT NOT NULL DEFAULT '{{}}',
-            updated_at TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            id {id},
+            version VARCHAR(20) NOT NULL CHECK (octet_length(version) = 20),
+            version_key {version_key},
+            checksum VARCHAR(64) NOT NULL CHECK (octet_length(checksum) = 64),
+            status VARCHAR(7) NOT NULL DEFAULT 'applied' CHECK (status = 'applied'),
+            tags VARCHAR(4096) NOT NULL DEFAULT '{{}}' CHECK (octet_length(tags) <= 4096),
+            updated_at {timestamp},
+            created_at {timestamp}
         )",
     ))
     .execute(&mut *transaction)
@@ -98,16 +107,11 @@ pub(super) async fn apply(pool: &AnyPool, kind: StorageProvider) -> Result<()> {
                 .await
                 .with_context(|| format!("apply DML migration {}", migration.version))?;
         }
-        sqlx::query(
-            "INSERT INTO mcp_broker_migrations (id, version, checksum, updated_at, created_at)
-             VALUES ($1, $2, $3, $4, $4)",
-        )
-        .bind(uuid::Uuid::now_v7().to_string())
-        .bind(migration.version)
-        .bind(checksum)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .execute(&mut *transaction)
-        .await?;
+        sqlx::query("INSERT INTO mcp_broker_migrations (version, checksum) VALUES ($1, $2)")
+            .bind(migration.version)
+            .bind(checksum)
+            .execute(&mut *transaction)
+            .await?;
     }
     ensure!(
         applied.is_empty(),
@@ -115,4 +119,92 @@ pub(super) async fn apply(pool: &AnyPool, kind: StorageProvider) -> Result<()> {
     );
     transaction.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::any::AnyPoolOptions;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_uses_binary_uuidv7_and_no_text_index_keys() -> Result<()> {
+        sqlx::any::install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        apply(&pool, StorageProvider::Sqlite).await?;
+        apply(&pool, StorageProvider::Sqlite).await?;
+
+        let invalid_primary_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT t.name FROM sqlite_schema t WHERE t.type='table'
+             AND NOT EXISTS (
+                SELECT 1 FROM pragma_table_xinfo(t.name) c
+                WHERE c.name='id' AND c.type='BLOB' AND c.pk=1
+             )",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(invalid_primary_keys.is_empty(), "{invalid_primary_keys:?}");
+
+        let invalid_indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT i.name FROM sqlite_schema t
+             JOIN pragma_index_list(t.name) i
+             JOIN pragma_index_xinfo(i.name) k
+             LEFT JOIN pragma_table_xinfo(t.name) c ON c.cid=k.cid
+             WHERE t.type='table' AND k.key=1
+               AND (c.type IS NULL OR c.type NOT IN ('BLOB','INTEGER','BIGINT'))",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(invalid_indexes.is_empty(), "{invalid_indexes:?}");
+
+        let unbounded_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT t.name || '.' || c.name FROM sqlite_schema t
+             JOIN pragma_table_xinfo(t.name) c
+             WHERE t.type='table' AND c.type NOT IN ('BLOB','INTEGER','BIGINT')
+               AND (c.type NOT LIKE 'VARCHAR(%)'
+                 OR CAST(substr(c.type, 9, length(c.type)-9) AS INTEGER) <= 0)",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(unbounded_columns.is_empty(), "{unbounded_columns:?}");
+
+        sqlx::query("INSERT INTO vms_servers (name) VALUES ($1)")
+            .bind("x".repeat(63))
+            .execute(&pool)
+            .await?;
+        for statement in [
+            "INSERT INTO vms_servers (name) VALUES (printf('%64s','x'))",
+            "INSERT INTO vms_servers (name,applied_manifest) VALUES ('over-limit',printf('%10485761s','x'))",
+        ] {
+            let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("275")
+            );
+        }
+
+        let ledger_id: Vec<u8> = sqlx::query_scalar("SELECT id FROM mcp_broker_migrations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(uuid::Uuid::from_slice(&ledger_id)?.get_version_num(), 7);
+        for invalid in [
+            "019b0000000040008000000000000001",
+            "019b0000000070000000000000000001",
+        ] {
+            let error =
+                sqlx::query("INSERT INTO vms_servers (id,name) VALUES (unhex($1),'invalid')")
+                    .bind(invalid)
+                    .execute(&pool)
+                    .await
+                    .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("275")
+            );
+        }
+        Ok(())
+    }
 }

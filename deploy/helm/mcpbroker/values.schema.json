@@ -63,6 +63,24 @@
         }
       }
     },
+    "authguard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "global": {"type": "object"},
+        "server": {"$ref": "#/definitions/toggle"},
+        "integration": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "applicationId": {"type": "string"},
+            "issuer": {"type": "string"},
+            "clientId": {"type": "string"},
+            "browserSession": {"type": "boolean"}
+          }
+        }
+      }
+    },
     "certs": {"$ref": "#/definitions/toggle"},
     "jaeger": {"$ref": "#/definitions/toggle"}
   },

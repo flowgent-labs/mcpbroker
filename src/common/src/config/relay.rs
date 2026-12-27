@@ -11,6 +11,42 @@ pub struct RelayConfig {
     pub transport: TransportConfig,
     pub backends: BTreeMap<String, RelayBackend>,
     pub bridge: BridgeConfig,
+    #[serde(skip_serializing_if = "HeartbeatConfig::is_default")]
+    pub heartbeat: HeartbeatConfig,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HeartbeatConfig {
+    pub api_url: String,
+    pub secret_ref: String,
+    pub transport: String,
+    pub node_id: String,
+    pub advertised_endpoint: Option<String>,
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+    #[serde(with = "humantime_serde")]
+    pub offline_after: Duration,
+}
+
+impl HeartbeatConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl Default for HeartbeatConfig {
+    fn default() -> Self {
+        Self {
+            api_url: String::new(),
+            secret_ref: String::new(),
+            transport: "default".into(),
+            node_id: String::new(),
+            advertised_endpoint: None,
+            interval: Duration::from_secs(10),
+            offline_after: Duration::from_secs(30),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -32,6 +68,19 @@ pub struct TransportConfig {
 
 impl RelayConfig {
     pub(super) fn validate(&self, separator: NamespaceSeparator) -> Result<()> {
+        let heartbeat = &self.heartbeat;
+        crate::model::validate_name(&heartbeat.transport)?;
+        ensure!(
+            !heartbeat.interval.is_zero() && heartbeat.offline_after > heartbeat.interval,
+            "relay heartbeat requires an interval shorter than offline_after"
+        );
+        if !heartbeat.api_url.is_empty() {
+            url(&heartbeat.api_url)?;
+            crate::model::validate_name(&heartbeat.node_id)?;
+            if let Some(endpoint) = &heartbeat.advertised_endpoint {
+                url(endpoint)?;
+            }
+        }
         ensure!(
             !self.bridge.timeout.is_zero()
                 && self

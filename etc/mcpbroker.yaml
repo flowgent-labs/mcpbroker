@@ -45,10 +45,16 @@ mgmt:
     protocol: grpc
     timeout: 5s
     sample_rate: 1.0
+  observability:
+    prometheus: {endpoint: "", secret_ref: ""}
+    jaeger: {endpoint: "", secret_ref: ""}
+    alertmanager: {endpoint: "", secret_ref: ""}
+    relay_lag_alert_bytes: null  # Optional internal alert for unread queue bytes.
 
 logging:
   mode: HUMAN
   level: info
+  mcp_debug_max_bytes: 0  # DEBUG-only, bounded argument shape without submitted values.
 
 cache:
   provider: Memory
@@ -173,3 +179,11 @@ relayer:
     listen: '127.0.0.1:8080'
     timeout: 60s
     poll_interval: 500ms  # Omit to inherit transport.file.poll_interval.
+  heartbeat:
+    api_url: ""  # Base URL of the management API. An empty URL disables registration.
+    secret_ref: ""
+    transport: default
+    node_id: ""
+    advertised_endpoint: null
+    interval: 10s
+    offline_after: 30s

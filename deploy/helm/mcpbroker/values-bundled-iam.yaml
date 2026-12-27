@@ -1,0 +1,17 @@
+# Supply the Gateway hostname, backend trust, AuthGuard Application, issuer, JWKS and Secrets in an environment overlay.
+authguard:
+  server:
+    enabled: true
+  integration:
+    enabled: true
+gateway:
+  enabled: true
+  port: 443
+  listener: https
+  tls:
+    enabled: true
+  backendTLS:
+    enabled: true
+web:
+  route:
+    enabled: true

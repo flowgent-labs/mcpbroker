@@ -12,6 +12,8 @@ pub struct MgmtConfig {
     pub health: HealthConfig,
     pub metrics: MetricsConfig,
     pub otel: OtelConfig,
+    #[serde(skip_serializing_if = "ObservabilityConfig::is_default")]
+    pub observability: ObservabilityConfig,
 }
 
 impl Default for MgmtConfig {
@@ -24,8 +26,31 @@ impl Default for MgmtConfig {
             health: HealthConfig::default(),
             metrics: MetricsConfig::default(),
             otel: OtelConfig::default(),
+            observability: ObservabilityConfig::default(),
         }
     }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ObservabilityConfig {
+    pub prometheus: QueryEndpoint,
+    pub jaeger: QueryEndpoint,
+    pub alertmanager: QueryEndpoint,
+    pub relay_lag_alert_bytes: Option<u64>,
+}
+
+impl ObservabilityConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct QueryEndpoint {
+    pub endpoint: String,
+    pub secret_ref: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -94,6 +119,12 @@ pub enum OtelProtocol {
 pub struct LoggingConfig {
     pub mode: LoggingMode,
     pub level: String,
+    #[serde(skip_serializing_if = "zero")]
+    pub mcp_debug_max_bytes: usize,
+}
+
+fn zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl Default for LoggingConfig {
@@ -101,6 +132,7 @@ impl Default for LoggingConfig {
         Self {
             mode: LoggingMode::Human,
             level: "info".into(),
+            mcp_debug_max_bytes: 0,
         }
     }
 }

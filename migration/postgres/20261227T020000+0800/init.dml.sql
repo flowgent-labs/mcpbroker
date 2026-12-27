@@ -1,0 +1,1 @@
+-- No initial rows. Deployment-specific manifests can be added in a subsequent DML migration.

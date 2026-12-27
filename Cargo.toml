@@ -13,6 +13,7 @@ aes = "0.8"
 aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
+authguard-sdk-rust = { git = "https://github.com/wl4g/authguard.git", rev = "430267d72ff02797711db6e5547eff69d1b81ece" }
 axum = "0.8"
 base64 = "0.22"
 bollard = "0.18"

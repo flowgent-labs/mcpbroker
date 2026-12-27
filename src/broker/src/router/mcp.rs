@@ -8,7 +8,7 @@ use axum::{
     Json,
 };
 use mcpbroker_common::{
-    apm::metrics::Metrics,
+    apm::{metrics::Metrics, trace},
     auth::oidc::Identity,
     config::{BrokerConfig, HttpRoleConfig},
     model::{
@@ -19,6 +19,7 @@ use mcpbroker_common::{
 };
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
+use tracing::Instrument as _;
 
 use crate::{artifact::Artifacts, handler::tools::ToolService, tfs::Tfs};
 
@@ -30,6 +31,7 @@ pub(crate) struct McpState {
     http: HttpRoleConfig,
     allowed_origins: Vec<String>,
     metrics: Arc<Metrics>,
+    debug_limit: usize,
 }
 
 impl McpState {
@@ -45,6 +47,7 @@ impl McpState {
         artifacts: Option<Arc<Artifacts>>,
         tfs: Option<Arc<Tfs>>,
         metrics: Arc<Metrics>,
+        debug_limit: usize,
     ) -> Result<Arc<Self>> {
         ensure!(
             http.max_in_flight_requests > 0
@@ -52,11 +55,20 @@ impl McpState {
             "invalid server.broker.max_in_flight_requests"
         );
         Ok(Arc::new(Self {
-            tools: ToolService::new(manifest, &http, config, separator, artifacts, tfs)?,
+            tools: ToolService::new(
+                manifest,
+                &http,
+                config,
+                separator,
+                artifacts,
+                tfs,
+                metrics.clone(),
+            )?,
             permits: Semaphore::new(http.max_in_flight_requests),
             http,
             allowed_origins: config.allowed_origins.clone(),
             metrics,
+            debug_limit,
         }))
     }
 }
@@ -123,12 +135,36 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
         return StatusCode::ACCEPTED.into_response();
     };
     let started = (request.method == "tools/call").then(Instant::now);
-    let call = dispatch(&service.tools, &request, identity, session_id);
+    let name = request.params["name"]
+        .as_str()
+        .filter(|name| service.tools.exposed().any(|tool| tool.name == *name));
+    if let Some(name) = name.filter(|_| started.is_some()) {
+        service.metrics.named_tool(name);
+    }
+    let span = tracing::info_span!("mcp.request", mcp.server=service.tools.name(),
+        mcp.tool=name.unwrap_or_default(), rpc.method=%request.method,
+        mcp.outcome=tracing::field::Empty,otel.status_code=tracing::field::Empty,
+        trace_id=tracing::field::Empty,span_id=tracing::field::Empty);
+    trace::record_ids(&span);
+    if service.debug_limit > 0 && tracing::enabled!(tracing::Level::DEBUG) {
+        let outline = wire_outline(&request.params, 0);
+        let body: String = outline
+            .to_string()
+            .chars()
+            .scan(0usize, |size, ch| {
+                *size += ch.len_utf8();
+                (*size <= service.debug_limit).then_some(ch)
+            })
+            .collect();
+        tracing::debug!(parent:&span,params=%body,"redacted MCP request outline");
+    }
+    let call = dispatch(&service.tools, &request, identity, session_id).instrument(span.clone());
     let timeout = service.http.write_timeout;
     let outcome = if !timeout.is_zero() {
         match tokio::time::timeout(timeout, call).await {
             Ok(outcome) => outcome,
             Err(_) => {
+                trace::outcome(&span, false);
                 if let Some(started) = started {
                     service.metrics.record_tool_call(started.elapsed(), false);
                 }
@@ -142,10 +178,11 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
     } else {
         call.await
     };
+    let succeeded = outcome
+        .as_ref()
+        .is_ok_and(|result| result.get("isError").and_then(Value::as_bool) != Some(true));
+    trace::outcome(&span, succeeded);
     if let Some(started) = started {
-        let succeeded = outcome
-            .as_ref()
-            .is_ok_and(|result| result.get("isError").and_then(Value::as_bool) != Some(true));
         service
             .metrics
             .record_tool_call(started.elapsed(), succeeded);
@@ -160,6 +197,24 @@ pub(super) async fn post(State(service): State<Arc<McpState>>, request: Request)
         );
     }
     response
+}
+
+// Debugging shows the shape of submitted parameters. User values and keys are omitted.
+fn wire_outline(value: &Value, depth: usize) -> Value {
+    if depth == 4 {
+        return json!("[nested]");
+    }
+    match value {
+        Value::Object(fields) => {
+            json!({"object_fields": fields.len(), "types": fields.values().take(16)
+            .map(|value| wire_outline(value, depth + 1)).collect::<Vec<_>>()})
+        }
+        Value::Array(items) => json!({"array_length":items.len()}),
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("boolean"),
+        Value::Null => Value::Null,
+    }
 }
 
 pub(super) async fn get(State(service): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {

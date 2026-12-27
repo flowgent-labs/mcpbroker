@@ -57,6 +57,40 @@ impl RpcError {
 }
 
 impl JsonRpcRequest {
+    // This carrier only exists between the two readers of a file mailbox.
+    pub fn set_relay_trace(&mut self, headers: &axum::http::HeaderMap) {
+        let carrier: Map<String, Value> = ["traceparent", "tracestate"]
+            .into_iter()
+            .filter_map(|key| {
+                Some((
+                    key.into(),
+                    Value::String(headers.get(key)?.to_str().ok()?.into()),
+                ))
+            })
+            .collect();
+        self.extensions.remove("_mcpbrokerTrace");
+        if !carrier.is_empty() {
+            self.extensions
+                .insert("_mcpbrokerTrace".into(), Value::Object(carrier));
+        }
+    }
+
+    pub fn take_relay_trace(&mut self) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(Value::Object(values)) = self.extensions.remove("_mcpbrokerTrace") {
+            for key in ["traceparent", "tracestate"] {
+                if let Some(value) = values
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.parse().ok())
+                {
+                    headers.insert(key, value);
+                }
+            }
+        }
+        headers
+    }
+
     pub fn new(id: Option<Value>, method: impl Into<String>, params: Value) -> Self {
         Self {
             jsonrpc: "2.0",

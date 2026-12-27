@@ -1,10 +1,11 @@
 use anyhow::Result;
 use axum::{
-    extract::{Path as RoutePath, Request, State},
+    extract::{Extension, Path as RoutePath, Request, State},
     http::StatusCode,
     Json,
 };
 use mcpbroker_common::{
+    auth::oidc::Identity,
     model::{validate_name, DeploymentMode, Manifest},
     route::request::read_body,
     storage::VirtualServerRecord,
@@ -46,7 +47,11 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
                 "kubernetes"
             }
         }),
-        status: entry.status,
+        status: if entry.suspended != 0 && entry.status == "pending" {
+            "stopped".into()
+        } else {
+            entry.status
+        },
         endpoint: entry.endpoint,
         created_at: entry.created_at,
         updated_at: entry.updated_at,
@@ -68,10 +73,18 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
 pub(crate) async fn console_settings(State(app): State<ControlPlane>) -> Json<Value> {
     let server = &app.config.server;
     let broker = &app.config.broker;
+    let integration = &broker.authguard_integration;
+    let remote = if !integration.enabled {
+        ""
+    } else if broker.authguard_remote.is_empty() {
+        "/auth/assets/authguard-remoteEntry.js"
+    } else {
+        &broker.authguard_remote
+    };
     Json(json!({
         "mode":if broker.allow_local_commands { "local" } else { "online" },
         "oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
-        "authguardRemote":broker.authguard_remote,"performance":{
+        "authguardRemote":remote,"authguardIntegration":integration.enabled,"authguardBrowserSession":integration.browser_session,"performance":{
             "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":server.broker.write_timeout.as_secs(),
             "idle_timeout_seconds":server.broker.idle_timeout.as_secs(),"max_concurrency":server.broker.max_in_flight_requests
         }
@@ -116,6 +129,7 @@ pub(crate) async fn create(
     State(app): State<ControlPlane>,
     request: Request,
 ) -> ApiResult<(StatusCode, Json<ServerSummary>)> {
+    let actor = super::operations::actor(&request);
     let content = request
         .headers()
         .get("content-type")
@@ -129,9 +143,22 @@ pub(crate) async fn create(
         .map_err(ApiError::internal)?
         .map_err(ApiError::bad)?;
     manifest::validate(&app.config, &manifest).map_err(ApiError::bad)?;
-    let entry = tokio::spawn(async move { app.create(manifest).await })
-        .await
-        .map_err(ApiError::internal)??;
+    let entry = tokio::spawn(async move {
+        let name = manifest.metadata.name.clone();
+        let result = app.create(manifest).await;
+        app.store
+            .audit(
+                actor.as_deref(),
+                "create",
+                &name,
+                if result.is_ok() { "ok" } else { "failed" },
+            )
+            .await
+            .map_err(ApiError::internal)?;
+        result
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok((
         StatusCode::CREATED,
         Json(summary(entry).map_err(ApiError::internal)?),
@@ -141,11 +168,28 @@ pub(crate) async fn create(
 pub(crate) async fn delete(
     State(app): State<ControlPlane>,
     RoutePath(name): RoutePath<String>,
+    identity: Option<Extension<Identity>>,
 ) -> ApiResult<StatusCode> {
     validate_name(&name).map_err(ApiError::bad)?;
-    tokio::spawn(async move { app.delete(&name).await })
-        .await
-        .map_err(ApiError::internal)??;
+    tokio::spawn(async move {
+        let result = app.delete(&name).await;
+        let actor = identity
+            .as_ref()
+            .and_then(|identity| identity.0 .0.get("sub"))
+            .and_then(Value::as_str);
+        app.store
+            .audit(
+                actor,
+                "delete",
+                &name,
+                if result.is_ok() { "ok" } else { "failed" },
+            )
+            .await
+            .map_err(ApiError::internal)?;
+        result
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(StatusCode::NO_CONTENT)
 }
 

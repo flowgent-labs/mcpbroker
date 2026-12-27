@@ -1,17 +1,15 @@
 use anyhow::{ensure, Result};
-use chrono::Utc;
 use sqlx::{AnyPool, FromRow};
-use uuid::Uuid;
 
 use crate::{
-    config::{Secrets, StorageConfig},
+    config::{Secrets, StorageConfig, StorageProvider},
     model::Manifest,
 };
 
-use super::connection;
+use super::{catalog, connection};
 
 #[derive(Clone)]
-pub struct VirtualServerStore(pub(super) AnyPool);
+pub struct VirtualServerStore(pub(super) AnyPool, StorageProvider);
 
 #[derive(FromRow)]
 pub struct VirtualServerRecord {
@@ -25,6 +23,10 @@ pub struct VirtualServerRecord {
     pub tags: String,
     pub updated_at: String,
     pub created_at: String,
+    pub desired_generation: Option<i64>,
+    pub applied_generation: i64,
+    pub attempted_generation: i64,
+    pub suspended: i32,
 }
 
 impl VirtualServerRecord {
@@ -37,7 +39,35 @@ impl VirtualServerRecord {
 
 impl VirtualServerStore {
     pub async fn connect(config: &StorageConfig, secrets: &Secrets) -> Result<Self> {
-        Ok(Self(connection::connect(config, secrets).await?))
+        Ok(Self(
+            connection::connect(config, secrets).await?,
+            config.provider,
+        ))
+    }
+
+    // Keep binary IDs in SQL joins and indexes; SQLx Any exposes UUIDs as text at the boundary.
+    pub(super) fn uuid_text(&self, column: &str) -> String {
+        match self.1 {
+            StorageProvider::Postgres => format!("CAST({column} AS TEXT)"),
+            StorageProvider::Sqlite => format!(
+                "lower(substr(hex({column}),1,8)||'-'||substr(hex({column}),9,4)||'-'||
+                 substr(hex({column}),13,4)||'-'||substr(hex({column}),17,4)||'-'||substr(hex({column}),21,12))",
+            ),
+        }
+    }
+
+    pub(super) fn uuid_parameter(&self, parameter: &str) -> String {
+        match self.1 {
+            StorageProvider::Postgres => format!("CAST({parameter} AS UUID)"),
+            StorageProvider::Sqlite => format!("unhex(replace({parameter},'-',''))"),
+        }
+    }
+
+    pub(super) fn time_key(&self, column: &str) -> String {
+        match self.1 {
+            StorageProvider::Postgres => column.to_owned(),
+            StorageProvider::Sqlite => format!("{column}_unix"),
+        }
     }
 
     pub async fn ping(&self) -> Result<()> {
@@ -50,18 +80,16 @@ impl VirtualServerStore {
         for manifest in manifests {
             manifest.validate_resolved()?;
             let changed = sqlx::query(
-                "INSERT INTO virtual_mcp_servers (id, name, applied_manifest, source, status, tags, updated_at, created_at)
-                 VALUES ($1, $2, $3, 'local', 'imported', $4, $5, $5)
-                 ON CONFLICT (name) DO UPDATE SET applied_manifest = excluded.applied_manifest,
+                "INSERT INTO vms_servers (name, applied_manifest, source, status, tags, updated_at, created_at)
+                 VALUES ($1, $2, 'local', 'imported', $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                 ON CONFLICT (name_key) DO UPDATE SET applied_manifest = excluded.applied_manifest,
                      source = 'local', status = 'imported', tags = excluded.tags, updated_at = excluded.updated_at
-                 WHERE virtual_mcp_servers.desired_manifest IS NULL
-                   AND (virtual_mcp_servers.source = 'local' OR virtual_mcp_servers.applied_manifest IS NULL)",
+                 WHERE vms_servers.desired_manifest IS NULL
+                   AND (vms_servers.source = 'local' OR vms_servers.applied_manifest IS NULL)",
             )
-            .bind(Uuid::now_v7().to_string())
             .bind(&manifest.metadata.name)
             .bind(serde_json::to_string(manifest)?)
             .bind(serde_json::to_string(&manifest.metadata.labels)?)
-            .bind(Utc::now().to_rfc3339())
             .execute(&mut *transaction)
             .await?;
             ensure!(
@@ -69,6 +97,7 @@ impl VirtualServerStore {
                 "local manifest {} conflicts with a server managed by another source",
                 manifest.metadata.name
             );
+            catalog::sync(&mut transaction, &manifest.metadata.name, Some(manifest)).await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -78,56 +107,65 @@ impl VirtualServerStore {
         manifest.validate_resolved()?;
         let document = serde_json::to_string(manifest)?;
         let tags = serde_json::to_string(&manifest.metadata.labels)?;
-        let now = Utc::now().to_rfc3339();
+        let mut transaction = self.0.begin().await?;
         let result = if let Some((owner, generation)) = desired {
             sqlx::query(
-                "UPDATE virtual_mcp_servers
+                "UPDATE vms_servers
                  SET applied_manifest = $2, source = 'online', management_owner = $3,
-                     status = 'provisioning', tags = $4, updated_at = $5
-                 WHERE name = $1 AND applied_manifest IS NULL AND desired_owner = $3
-                   AND desired_manifest IS NOT NULL AND desired_generation = $6",
+                     status = 'provisioning', tags = $4, updated_at = CURRENT_TIMESTAMP
+                 WHERE name_key = $1 AND applied_manifest IS NULL AND desired_owner = $3
+                   AND desired_manifest IS NOT NULL AND desired_generation = $5",
             )
-            .bind(&manifest.metadata.name)
+            .bind(manifest.metadata.name.as_bytes())
             .bind(document)
             .bind(owner)
             .bind(tags)
-            .bind(now)
             .bind(generation)
-            .execute(&self.0)
+            .execute(&mut *transaction)
             .await?
         } else {
             sqlx::query(
-                "INSERT INTO virtual_mcp_servers (id, name, applied_manifest, source, status, tags, updated_at, created_at)
-                 VALUES ($1, $2, $3, 'online', 'provisioning', $4, $5, $5)
-                 ON CONFLICT (name) DO UPDATE SET applied_manifest = excluded.applied_manifest,
-                     source = 'online', status = 'provisioning', tags = excluded.tags, updated_at = excluded.updated_at
-                 WHERE virtual_mcp_servers.applied_manifest IS NULL
-                   AND virtual_mcp_servers.desired_manifest IS NULL",
+                "INSERT INTO vms_servers (name, applied_manifest, source, status, tags, updated_at, created_at)
+                 VALUES ($1, $2, 'online', 'provisioning', $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                 ON CONFLICT (name_key) DO UPDATE SET applied_manifest = excluded.applied_manifest,
+                     source = 'online', status = 'provisioning', tags = excluded.tags, updated_at = excluded.updated_at,
+                     applied_generation = 0, attempted_generation = 0, suspended = 0
+                 WHERE vms_servers.applied_manifest IS NULL
+                   AND vms_servers.desired_manifest IS NULL",
             )
-            .bind(Uuid::now_v7().to_string())
             .bind(&manifest.metadata.name)
             .bind(document)
             .bind(tags)
-            .bind(now)
-            .execute(&self.0)
+            .execute(&mut *transaction)
             .await?
         };
-        Ok(result.rows_affected() == 1)
+        let changed = result.rows_affected() == 1;
+        if changed {
+            catalog::sync(&mut transaction, &manifest.metadata.name, Some(manifest)).await?;
+        }
+        transaction.commit().await?;
+        Ok(changed)
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<VirtualServerRecord>> {
-        Ok(sqlx::query_as(
-            "SELECT * FROM virtual_mcp_servers WHERE name = $1 AND applied_manifest IS NOT NULL",
-        )
-        .bind(name)
+        let id = self.uuid_text("id");
+        Ok(sqlx::query_as(&format!(
+            "SELECT {id} AS id,name,applied_manifest,source,management_owner,status,endpoint,tags,
+             CAST(updated_at AS TEXT) AS updated_at,CAST(created_at AS TEXT) AS created_at,
+             desired_generation,applied_generation,attempted_generation,suspended FROM vms_servers WHERE name_key = $1 AND applied_manifest IS NOT NULL",
+        ))
+        .bind(name.as_bytes())
         .fetch_optional(&self.0)
         .await?)
     }
 
     pub async fn list(&self) -> Result<Vec<VirtualServerRecord>> {
-        Ok(sqlx::query_as(
-            "SELECT * FROM virtual_mcp_servers WHERE applied_manifest IS NOT NULL ORDER BY name",
-        )
+        let id = self.uuid_text("id");
+        Ok(sqlx::query_as(&format!(
+            "SELECT {id} AS id,name,applied_manifest,source,management_owner,status,endpoint,tags,
+             CAST(updated_at AS TEXT) AS updated_at,CAST(created_at AS TEXT) AS created_at,
+             desired_generation,applied_generation,attempted_generation,suspended FROM vms_servers WHERE applied_manifest IS NOT NULL ORDER BY name",
+        ))
         .fetch_all(&self.0)
         .await?)
     }
@@ -140,31 +178,39 @@ impl VirtualServerStore {
         endpoint: Option<&str>,
     ) -> Result<bool> {
         let result = sqlx::query(
-            "UPDATE virtual_mcp_servers SET status = $1, endpoint = $2, updated_at = $3
-             WHERE name = $4 AND status = $5 AND source = 'online' AND applied_manifest IS NOT NULL",
+            "UPDATE vms_servers SET status = $1, endpoint = $2, updated_at = CURRENT_TIMESTAMP,
+             applied_generation = CASE WHEN $1 = 'ready' THEN COALESCE(desired_generation,applied_generation) ELSE applied_generation END
+             WHERE name_key = $3 AND status = $4 AND source = 'online' AND applied_manifest IS NOT NULL",
         )
-        .bind(to).bind(endpoint).bind(Utc::now().to_rfc3339()).bind(name).bind(from)
+        .bind(to).bind(endpoint).bind(name.as_bytes()).bind(from)
         .execute(&self.0).await?;
         Ok(result.rows_affected() == 1)
     }
 
     pub async fn remove(&self, name: &str) -> Result<()> {
         let mut transaction = self.0.begin().await?;
+        catalog::sync(&mut transaction, name, None).await?;
         sqlx::query(
-            "DELETE FROM virtual_mcp_servers
-             WHERE name = $1 AND status = 'deleting' AND source = 'online' AND desired_owner IS NULL",
+            "DELETE FROM vms_servers
+             WHERE name_key = $1 AND status = 'deleting' AND source = 'online' AND desired_owner IS NULL
+               AND NOT EXISTS (SELECT 1 FROM dep_instances WHERE server_id = vms_servers.id)
+               AND NOT EXISTS (SELECT 1 FROM vms_backends WHERE server_id = vms_servers.id)
+               AND NOT EXISTS (SELECT 1 FROM vms_native_tools WHERE server_id = vms_servers.id)
+               AND NOT EXISTS (SELECT 1 FROM vms_virtual_tools WHERE server_id = vms_servers.id)",
         )
-        .bind(name)
+        .bind(name.as_bytes())
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
-            "UPDATE virtual_mcp_servers
-             SET applied_manifest = NULL, management_owner = NULL, endpoint = NULL, updated_at = $2,
-                 status = CASE WHEN desired_manifest IS NULL THEN 'deleted' ELSE 'pending' END
-             WHERE name = $1 AND status = 'deleting' AND source = 'online'",
+            "UPDATE vms_servers
+             SET applied_manifest = NULL, management_owner = NULL, endpoint = NULL, updated_at = CURRENT_TIMESTAMP, suspended = 0,
+                 desired_manifest = CASE WHEN desired_owner = 'console' THEN NULL ELSE desired_manifest END,
+                 desired_generation = CASE WHEN desired_owner = 'console' THEN NULL ELSE desired_generation END,
+                 desired_owner = CASE WHEN desired_owner = 'console' THEN NULL ELSE desired_owner END,
+                 status = CASE WHEN desired_manifest IS NULL OR desired_owner = 'console' THEN 'deleted' ELSE 'pending' END
+             WHERE name_key = $1 AND status = 'deleting' AND source = 'online'",
         )
-        .bind(name)
-        .bind(Utc::now().to_rfc3339())
+        .bind(name.as_bytes())
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;

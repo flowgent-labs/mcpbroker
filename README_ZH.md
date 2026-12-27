@@ -11,7 +11,8 @@
 
 - **运行时导入 OpenAPI** 将 API 操作转换成 Kubernetes 风格的 [manifest](etc/manifests/schema/virtualmcpserver.v1.schema.json)，由同一个 Rust 二进制加载。
 - **虚拟工具** 组合 native call、命名 HTTP 上游、jq、并发受限的 foreach、emit 和 relay 命令。
-- **控制面** 提供 Axum 管理 API、React 创建向导和交互式命令行。
+- **控制面** 提供 Axum 管理 API、支持期望和已应用清单的 React 控制台、工作负载管理和交互式命令行。
+- **可观测性** 在控制台中查看 Prometheus 指标、Jaeger 调用链瀑布图、Relay 健康状态和内部告警。[部署配置](deploy/README.md#console-operations-and-telemetry-queries)
 - **工作负载** 可运行于宿主机进程、Docker 容器或可选独立 Envoy HTTPRoute 的 Kubernetes Deployment。
 - **Relay** 经持久化文件队列或直连 HTTP 转发命名 MCP 请求与宿主机命令。Manifest 的 `transport` 显式选择 `relay-bridge` 等中继通道，或用 `local` 在 Broker 内直连和执行。CONNECT 支持访问获准的 HTTPS 目标。
 

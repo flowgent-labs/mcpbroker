@@ -1,3 +1,6 @@
+{{- if or (hasKey .Values "authguard-integration") (hasKey .Values.authguard "enabled") -}}
+{{- fail "use authguard.server.enabled and authguard.integration.enabled instead of the previous AuthGuard values" -}}
+{{- end -}}
 {{- if and .Values.mcpbroker.controller.enabled (not .Values.mcpbroker.api.enabled) -}}
 {{- fail "the bundled controller requires mcpbroker.api.enabled" -}}
 {{- end -}}
@@ -20,4 +23,51 @@
 {{- end -}}
 {{- if and .Values.certs.selfSigned.enabled .Values.certs.acme.enabled -}}
 {{- fail "choose one chart-managed certificate issuer" -}}
+{{- end -}}
+{{- if and .Values.authguard.server.enabled .Values.authguard.server.envoy_gateway.ext_authz.enabled -}}
+{{- $jwks := .Values.authguard.server.authguard.authn.canonical_jwt -}}
+{{- $inline := fromJson (default "{}" $jwks.local_jwks.inline) -}}
+{{- if not (or $jwks.remote_jwks.uri $jwks.local_jwks.existing_config_map (get $inline "keys")) -}}
+{{- fail "provide the bundled AuthGuard canonical JWKS using authguard.server.authguard.authn.canonical_jwt" -}}
+{{- end -}}
+{{- end -}}
+{{- $iam := .Values.authguard.integration -}}
+{{- if $iam.enabled -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $iam.applicationId) -}}
+{{- fail "authguard.integration.applicationId must be a lowercase DNS label" -}}
+{{- end -}}
+{{- $issuer := trimSuffix "/" $iam.issuer -}}
+{{- if not (regexMatch "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$" $issuer) -}}
+{{- fail "authguard.integration.issuer must be the expected HTTPS issuer origin" -}}
+{{- end -}}
+{{- if not (and .Values.mcpbroker.api.enabled .Values.gateway.enabled .Values.gateway.tls.enabled .Values.gateway.backendTLS.enabled .Values.web.route.enabled) -}}
+{{- fail "authguard.integration.enabled requires an enabled API, HTTPS Gateway, verified backend TLS and Web route" -}}
+{{- end -}}
+{{- if not (include "mcpbroker.roleSecretName" (dict "root" . "role" "api")) -}}
+{{- fail "authguard.integration.enabled requires the API role credential bundle" -}}
+{{- end -}}
+{{- if .Values.mcpbroker.controller.enabled -}}
+{{- if not (include "mcpbroker.roleSecretName" (dict "root" . "role" "controller")) -}}
+{{- fail "AuthGuard controller integration requires its own workload identity credential bundle" -}}
+{{- end -}}
+{{- $controller := get .Values.mcpbroker.config.broker "controller" | default dict -}}
+{{- if or (get $controller "secret_ref") (get $controller "api_required_scope") -}}
+{{- fail "AuthGuard controller integration uses Workload Identity and RoleBindings instead of a static token or OIDC scope" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $iam.browserSession (ne $issuer (include "mcpbroker.authguardOrigin" .)) -}}
+{{- fail "AuthGuard browserSession requires the issuer to match the console origin; use the OIDC RP for separate origins" -}}
+{{- end -}}
+{{- if .Values.authguard.server.enabled -}}
+{{- $server := .Values.authguard.server -}}
+{{- $app := index (index $server.authguard "backend-apps") $iam.applicationId | default dict -}}
+{{- $hosts := get $app "hosts" | default list -}}
+{{- if or (ne $server.oidc.applicationId $iam.applicationId) (not (has (include "mcpbroker.authguardHost" .) $hosts)) -}}
+{{- fail "register the integration Application and Gateway hostname in authguard.server.authguard.backend-apps" -}}
+{{- end -}}
+{{- $serverIssuer := default (printf "https://%s" (first $hosts)) $server.oidc.issuer -}}
+{{- if or (not $iam.browserSession) (ne $issuer (trimSuffix "/" $serverIssuer)) -}}
+{{- fail "bundled Hosted Login requires browserSession and matching server and integration issuers" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

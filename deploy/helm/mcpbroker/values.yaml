@@ -1,6 +1,133 @@
 nameOverride: mcpbroker
 fullnameOverride: ""
 
+# AuthGuard installation and MCPBroker integration have independent lifecycles.
+global:
+  authguard:
+    themeConfigMap: "{{ .Release.Name }}-mcpbroker-login-v{{ .Values.global.authguard.themeRevision }}"
+    themeRevision: "1"
+
+authguard:
+  server:
+    enabled: false
+    nameOverride: authguard
+    envoy_gateway:
+      enabled: false
+      ext_authz:
+        enabled: true
+        gateway:
+          create: false
+        authnRoute:
+          enabled: false  # The MCPBroker integration owns the routes for its public origin.
+    certmanager:
+      enabled: false
+    jaeger:
+      enabled: false
+    oidc:
+      applicationId: mcpbroker
+      issuer: ""  # Empty uses HTTPS and the first host registered for the MCPBroker application.
+      workloadClients: {}  # Register separate private_key_jwt clients using public JWKs.
+    authguard:
+      backend-apps:
+        mcpbroker:
+          hosts: []
+          display_name: MCPBroker
+          return_uris: []
+          logo: /auth/assets/themes/custom/mcpbroker.svg
+          theme:
+            id: mcpbroker
+            stylesheet: /auth/assets/themes/custom/mcpbroker.css
+      web:
+        route:
+          enabled: false
+      authguard-config: |
+        {{- $appId := .Values.oidc.applicationId -}}
+        {{- $app := index .Values.authguard "backend-apps" $appId -}}
+        {{- $host := first (required "authguard.server.authguard.backend-apps must register the configured Application and its hosts" $app.hosts) -}}
+        {{- $issuer := default (printf "https://%s" $host) .Values.oidc.issuer }}
+        server:
+          authn:
+            api_http_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authn.service.port | quote }}
+          authz:
+            api_http_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authz.service.apiPort | quote }}
+            ext_auth_grpc_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authz.service.grpcPort | quote }}
+            scope_grpc_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authz.service.scopeGrpcPort | quote }}
+            api_key: "${AG_AUTHZ_API_KEY}"
+          tls:
+            certificate_base64: "${AG_RUNTIME_TLS_CERTIFICATE_BASE64}"
+            private_key_base64: "${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}"
+        mgmt:
+          enabled: {{ .Values.authguard.mgmt.enabled }}
+          host: 0.0.0.0
+          port: {{ .Values.authguard.mgmt.port }}
+          otel: {enabled: false}
+        storage:
+          provider: Postgres
+          postgres:
+            url: {{ printf "postgresql://%s:5432/%s?sslmode=verify-full&sslrootcert=/tmp/authguard-ca.crt" (include "authguard.postgresqlFullname" .) .Values.postgresql.auth.database | quote }}
+            username: {{ .Values.postgresql.auth.username | quote }}
+        cache:
+          provider: Redis
+          redis:
+            nodes: [{{ printf "rediss://%s:6379" (include "authguard.redisFullname" .) | quote }}]
+            read_from_replica: false
+        authn:
+          canonical:
+            token:
+              issuer: {{ $issuer | quote }}
+              audience: authguard
+              private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}"
+          resign:
+            enabled: true
+            private_key_base64: "${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}"
+          standalone:
+            password:
+              enabled: true
+              registration:
+                public: {enabled: false}
+                invitation: {enabled: true}
+              totp:
+                enabled: true
+                credential_encryption_key_base64: "${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}"
+            wallet: {enabled: false}
+            webauthn: {enabled: false}
+            oidc_server:
+              enabled: true
+              clients:
+                {{ $appId | quote }}:
+                  grant_types: [authorization_code]
+                  token_endpoint_auth_method: none
+                  redirect_uris: [{{ printf "%s/auth/oidc/callback" $issuer | quote }}]
+                  audience: {{ $appId | quote }}
+                  scopes: [openid, profile, api]
+                  browser_session: true
+                {{- with .Values.oidc.workloadClients }}
+                {{- if hasKey . $appId }}{{ fail "authguard.server.oidc.workloadClients must not replace the Hosted Login client" }}{{ end }}
+                {{- toYaml . | nindent 8 }}
+                {{- end }}
+        authz:
+          policy:
+            enabled: true
+            environment: {{ .Values.authguard.environment | quote }}
+            public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
+          scope_delivery:
+            direct_context_hmac_key: "${AG_AUTHZ_SCOPE_HMAC_KEY}"
+  integration:
+    enabled: false
+    applicationId: mcpbroker
+    issuer: ""  # Expected HTTPS AuthGuard issuer for this environment.
+    clientId: ""  # Browser OIDC client for a separate origin. Defaults to applicationId.
+    browserSession: true
+    controllerKeySecretName: ""  # Kubernetes Secret containing the controller's PKCS#8 key.pem.
+    # Existing AuthGuard backend Services when authguard.server.enabled is false.
+    services:
+      authn: {name: "", namespace: "", port: 8082}
+      web: {name: "", namespace: "", port: 8080}
+    management:
+      endpoint: ""  # Required for an existing AuthGuard management API.
+      secretRef: MCPBROKER_AUTHGUARD_MANAGEMENT_TOKEN
+      caSecretRef: MCPBROKER_AUTHGUARD_MANAGEMENT_CA_PEM
+
 mcpbroker:
   image:
     repository: mcpbroker
@@ -66,9 +193,15 @@ mcpbroker:
       otel:
         enabled: false
         endpoint: ""
+      observability:
+        prometheus: {endpoint: "", secret_ref: ""}
+        jaeger: {endpoint: "", secret_ref: ""}
+        alertmanager: {endpoint: "", secret_ref: ""}
+        relay_lag_alert_bytes: null
     logging:
       mode: JSON
       level: info
+      mcp_debug_max_bytes: 0
     storage:
       provider: SQLite
       sqlite:

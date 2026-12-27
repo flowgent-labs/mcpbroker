@@ -38,3 +38,45 @@ export function useSession(oidc?: Oidc) {
     signOut: manager ? () => { manager.removeUser().then(() => setUser(null)).catch(error => setError(String(error))) } : undefined,
   }
 }
+
+export function openHostedLogin() {
+  const path = window.location.pathname + window.location.search
+  window.location.assign('/auth/login?' + new URLSearchParams({ return_to: path }))
+}
+
+export function useHostedSession(enabled: boolean) {
+  const [signedIn, setSignedIn] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!enabled) return
+    const abort = new AbortController()
+    fetch('/auth/session', { credentials: 'same-origin', cache: 'no-store', signal: abort.signal })
+      .then(async response => {
+        if (response.status === 401 || response.status === 403) return false
+        if (!response.ok) throw new Error('AuthGuard session is unavailable')
+        return Boolean((await response.json()).principal)
+      })
+      .then(authenticated => {
+        if (abort.signal.aborted) return
+        setSignedIn(authenticated)
+        if (!authenticated) openHostedLogin()
+      })
+      .catch(error => { if (!abort.signal.aborted) setError(String(error)) })
+      .finally(() => { if (!abort.signal.aborted) setReady(true) })
+    return () => abort.abort()
+  }, [enabled])
+
+  async function signOut() {
+    setError('')
+    try {
+      const response = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      if (!response.ok) throw new Error('AuthGuard sign-out failed')
+      setSignedIn(false)
+      window.location.assign('/auth/login?return_to=%2F')
+    } catch (error) { setError(String(error)) }
+  }
+
+  return { ready, signedIn, error, signIn: openHostedLogin, signOut }
+}

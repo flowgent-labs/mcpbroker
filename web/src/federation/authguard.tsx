@@ -9,8 +9,10 @@ type UiProps = {
   authguard_theme: Theme
 }
 
-type MenuProps = UiProps & { authguard_on_access_management: () => void }
-type AccessProps = UiProps & { authguard_on_return: () => void }
+type MenuProps = UiProps & { authguard_on_access_management: () => void; authguard_disabled?: boolean }
+type ThemeProps = UiProps & { authguard_on_theme_change: (theme: Theme) => void }
+type LanguageProps = UiProps & { authguard_on_locale_change: (locale: Locale) => void }
+type AccessProps = UiProps & { authguard_on_return: () => void; authguard_access_token?: string }
 
 const modules = new Map<string, ReturnType<typeof makeModules>>()
 
@@ -29,7 +31,12 @@ function makeModules(entry: string) {
     if (!module?.default) throw new Error('AuthGuard remote export is unavailable')
     return module
   })
-  return { Menu: load<MenuProps>('AccessManagementMenuItem'), Access: load<AccessProps>('AccessManagement') }
+  return {
+    Theme: load<ThemeProps>('ThemeMenuItem'),
+    Language: load<LanguageProps>('LanguageMenuItem'),
+    Menu: load<MenuProps>('AccessManagementMenuItem'),
+    Access: load<AccessProps>('AccessManagement'),
+  }
 }
 
 export function authguard(entry: string) {

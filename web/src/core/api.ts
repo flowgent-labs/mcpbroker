@@ -20,6 +20,8 @@ export interface Settings {
   oidc: Oidc
   deploymentModes: Deployment[]
   authguardRemote: string
+  authguardIntegration: boolean
+  authguardBrowserSession: boolean
   performance: Performance
 }
 
@@ -37,13 +39,18 @@ export interface Server {
 
 export type RequestApi = <T>(path: string, init?: RequestInit) => Promise<T>
 
-export function api(token?: string): RequestApi {
+export function api(token?: string, onUnauthorized?: () => void): RequestApi {
+  let challenged = false
   return async <T,>(path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers)
     if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json')
     if (token) headers.set('authorization', `Bearer ${token}`)
     const response = await fetch(`/api${path}`, { ...init, headers })
     if (!response.ok) {
+      if (response.status === 401 && onUnauthorized && !challenged) {
+        challenged = true
+        onUnauthorized()
+      }
       const text = await response.text()
       let message = text
       try { message = JSON.parse(text).error || text } catch { /* The API can return plain HTTP errors. */ }

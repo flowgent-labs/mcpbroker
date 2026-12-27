@@ -1,0 +1,25 @@
+.authguard-root[data-application-theme='mcpbroker'] {
+  --authguard-bg: #f3f6f8;
+  --authguard-panel: #ffffff;
+  --authguard-panel-2: #edf3f5;
+  --authguard-text: #1c2b38;
+  --authguard-muted: #526475;
+  --authguard-line: #dbe3e8;
+  --authguard-accent: #11695d;
+  --authguard-accent-2: #178474;
+}
+
+.authguard-root[data-authguard-theme='dark'][data-application-theme='mcpbroker'] {
+  --authguard-bg: #101922;
+  --authguard-panel: #192734;
+  --authguard-panel-2: #263747;
+  --authguard-text: #e7eef2;
+  --authguard-muted: #aab9c5;
+  --authguard-line: #304250;
+  --authguard-accent: #91d7ca;
+  --authguard-accent-2: #b4e7dd;
+}
+
+.authguard-root[data-application-theme='mcpbroker'] .authguard-login-visual {
+  background: radial-gradient(circle at 62% 26%, #265750 0, transparent 34%), linear-gradient(150deg, #172938, #101c27);
+}

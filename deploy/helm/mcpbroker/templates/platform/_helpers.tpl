@@ -5,6 +5,7 @@
 {{- $_ := set $api "bind" (printf "0.0.0.0:%v" .Values.mcpbroker.api.port) -}}
 {{- $_ := set $server "api" $api -}}
 {{- $broker := get $cfg "broker" | default dict -}}
+{{- $iam := .Values.authguard.integration -}}
 {{- $deploy := get $broker "deploy" | default dict -}}
 {{- $_ := set $deploy "namespace" .Release.Namespace -}}
 {{- $_ := set $deploy "image" (include "mcpbroker.image" .) -}}
@@ -23,6 +24,28 @@
 {{- $_ := set $controller "namespace" .Release.Namespace -}}
 {{- $tls := get $server "tls" | default dict -}}
 {{- $apiScheme := ternary "https" "http" (not (empty (coalesce (get $tls "certificate_base64") (get $tls "secret_ref")))) -}}
+{{- if $iam.enabled -}}
+{{- $_ := set $broker "authguard_integration" (dict "enabled" true "application_id" $iam.applicationId "browser_session" $iam.browserSession
+    "management_url" (include "mcpbroker.authguardManagementURL" .) "management_secret_ref" $iam.management.secretRef
+    "management_ca_secret_ref" $iam.management.caSecretRef) -}}
+{{- $_ := set $controller "authguard_workload_identity" true -}}
+{{- $origin := include "mcpbroker.authguardOrigin" . -}}
+{{- $_ := set $controller "api_url" $origin -}}
+{{- $_ := set $broker "allowed_origins" (uniq (append (get $broker "allowed_origins" | default list) $origin)) -}}
+{{- if not $iam.browserSession -}}
+{{- $auth := get $broker "auth" | default dict -}}
+{{- $oidc := get $auth "oidc" | default dict -}}
+{{- $_ := set $oidc "enabled" true -}}
+{{- $_ := set $oidc "discovery_url" (printf "%s/.well-known/openid-configuration" (trimSuffix "/" $iam.issuer)) -}}
+{{- $_ := set $oidc "client_id" (default $iam.applicationId $iam.clientId) -}}
+{{- $_ := set $oidc "audience" $iam.applicationId -}}
+{{- $_ := set $oidc "scopes" (default "openid profile api" (get $oidc "scopes")) -}}
+{{- $_ := set $auth "oidc" $oidc -}}
+{{- $_ := set $broker "auth" $auth -}}
+{{- end -}}
+{{- else -}}
+{{- $_ := unset $broker "authguard_integration" -}}
+{{- $_ := unset $controller "authguard_workload_identity" -}}
 {{- if not (get $controller "api_url") -}}
 {{- $_ := set $controller "api_url" (printf "%s://%s-api:%v" $apiScheme (include "mcpbroker.fullname" .) .Values.mcpbroker.api.port) -}}
 {{- end -}}
@@ -31,6 +54,7 @@
 {{- $oidc := get $auth "oidc" | default dict -}}
 {{- if get $oidc "enabled" -}}
 {{- $_ := set $controller "secret_ref" "MCP_BROKER_CONTROLLER_TOKEN" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $_ := set $broker "controller" $controller -}}

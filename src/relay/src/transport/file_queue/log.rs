@@ -204,6 +204,34 @@ impl Files {
 }
 
 impl Log {
+    pub(super) async fn sample(
+        &self,
+        offset: u64,
+    ) -> Result<mcpbroker_common::apm::metrics::QueueSample> {
+        use tokio::io::AsyncReadExt;
+        check_regular(&self.path)?;
+        let mut file = match tokio::fs::File::open(&self.path).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound && offset == 0 => {
+                return Ok(Default::default())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let lag = file.metadata().await?.len().saturating_sub(offset);
+        file.seek(SeekFrom::Start(offset)).await?;
+        let mut file = file.take(lag.min(1024 * 1024));
+        let mut buffer = [0; 8192];
+        let mut depth = 0;
+        loop {
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            depth += buffer[..read].iter().filter(|byte| **byte == b'\n').count() as u64;
+        }
+        Ok(mcpbroker_common::apm::metrics::QueueSample { offset, lag, depth })
+    }
+
     pub(super) async fn lines(&self, mut offset: u64, count: usize) -> Result<Vec<(u64, Vec<u8>)>> {
         check_regular(&self.path)?;
         let mut file = match tokio::fs::File::open(&self.path).await {

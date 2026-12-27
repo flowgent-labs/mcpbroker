@@ -1,0 +1,17 @@
+# Supply the console hostname, issuer, existing AuthGuard Services and private management API in an environment overlay.
+authguard:
+  server:
+    enabled: false
+  integration:
+    enabled: true
+gateway:
+  enabled: true
+  port: 443
+  listener: https
+  tls:
+    enabled: true
+  backendTLS:
+    enabled: true
+web:
+  route:
+    enabled: true

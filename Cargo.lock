@@ -184,6 +184,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "authguard-sdk-rust"
+version = "0.1.0"
+source = "git+https://github.com/wl4g/authguard.git?rev=430267d72ff02797711db6e5547eff69d1b81ece#430267d72ff02797711db6e5547eff69d1b81ece"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "hmac",
+ "http",
+ "prost",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1927,9 +1951,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "authguard-sdk-rust",
  "axum",
  "base64 0.22.1",
  "bollard",
+ "chrono",
  "k8s-openapi",
  "kube",
  "mcpbroker-common",
@@ -1940,6 +1966,7 @@ dependencies = [
  "sha2",
  "tar",
  "tokio",
+ "tokio-util",
  "tower-http 0.6.11",
  "tracing",
 ]
@@ -2011,6 +2038,7 @@ name = "mcpbroker-controller"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "authguard-sdk-rust",
  "chrono",
  "futures",
  "kube",
@@ -3003,6 +3031,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.6.4",
+ "sha2",
  "signature",
  "spki",
  "subtle",
@@ -3901,6 +3930,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
