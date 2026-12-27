@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Check, RefreshCw } from 'lucide-react'
 import type { RequestApi } from '../../core/api'
 import { useQuery } from '../../core/useQuery'
+import DataState from '../../shared/DataState'
 
 interface ManifestState {
   status: string
@@ -19,6 +21,7 @@ export default function ManifestPage({ name, request, onBack }: { name: string; 
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const editor = useRef<HTMLTextAreaElement>(null)
   const data = query.data
   useEffect(() => {
     if (!data || data.desired_generation === data.applied_generation || data.status === 'stopped' || data.status === 'failed') return
@@ -30,35 +33,40 @@ export default function ManifestPage({ name, request, onBack }: { name: string; 
     setSaving(true); setError(''); setMessage('')
     try {
       await request(path, { method: 'PUT', body: JSON.stringify(draft) })
-      setDraft(undefined); setMessage('Desired manifest saved'); query.refresh()
+      setDraft(undefined); setMessage('Desired manifest saved'); editor.current?.scrollTo(0, 0); query.refresh()
     } catch (error) { setError(String(error)) }
     finally { setSaving(false) }
   }
   return <>
-    <button className="link-button back" onClick={onBack}>← Virtual MCP Servers</button>
-    <div className="heading"><h1>{name}</h1><button className="button" onClick={query.refresh}>Refresh</button></div>
+    <button className="link-button back" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />Virtual MCP Servers</button>
+    <div className="heading"><h1>{name}</h1><button className="button" onClick={query.refresh} disabled={query.loading}>
+      <RefreshCw size={15} aria-hidden="true" />Refresh</button></div>
     {(query.error || error) && <p className="notice" role="alert">{query.error || error}</p>}
-    {message && <p role="status">{message}</p>}
-    {query.loading && <p role="status">Loading…</p>}
+    {message && <p role="status" className="confirmation"><Check size={15} aria-hidden="true" />{message}</p>}
+    <section aria-busy={query.loading || saving}>
+    {query.loading && !data && <div className="panel"><DataState state="loading">Loading manifest…</DataState></div>}
     {data && <>
       <div className="manifest-state"><span className={'status ' + data.status}>{data.status}</span>
         <span>Applied revision {data.applied_generation}</span><span>Desired revision {data.desired_generation}</span>
       </div>
       <div className="manifest-columns">
-        <section className="panel detail-panel"><h2>Applied manifest</h2>
+        <section className="panel detail-panel manifest-card"><h2>Applied manifest</h2>
           <pre className="data-block">{data.applied_manifest}</pre>
         </section>
-        <section className="panel detail-panel"><h2>Desired manifest</h2>
+        <section className="panel detail-panel manifest-card"><h2>Desired manifest</h2>
           {data.editable ? <>
             <label htmlFor="manifest-yaml" className="sr-only">Desired manifest YAML</label>
-            <textarea id="manifest-yaml" className="code manifest-editor" spellCheck={false}
+            <textarea ref={editor} id="manifest-yaml" className="code manifest-editor" spellCheck={false} wrap="soft"
               value={draft?.yaml ?? data.editable_manifest} onChange={event => setDraft({
                 generation: draft?.generation ?? data.desired_generation, yaml: event.target.value,
               })} />
-            <button className="button primary" disabled={!draft || saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save desired manifest'}</button>
           </> : <pre className="data-block">{data.desired_manifest ?? 'Managed by the resource owner'}</pre>}
         </section>
       </div>
+      {data.editable && <div className="wizard-actions">
+        <button className="button primary" disabled={!draft || saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save desired manifest'}</button>
+      </div>}
     </>}
+    </section>
   </>
 }

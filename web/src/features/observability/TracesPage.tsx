@@ -1,7 +1,9 @@
 import { useMemo, useState, type FormEvent } from 'react'
+import { Search } from 'lucide-react'
 import type { RequestApi } from '../../core/api'
 import { useQuery } from '../../core/useQuery'
 import { JsonDetails } from '../operations/Collections'
+import DataState from '../../shared/DataState'
 
 interface Span {
   traceId: string
@@ -60,7 +62,7 @@ function Waterfall({ trace }: { trace: Trace }) {
     <p className="code trace-id">{trace.trace_id}</p>
     <div className="waterfall-scroll"><div className="waterfall" style={{ width: (100 * zoom) + '%' }}>
       <div className="waterfall-axis"><span>Span / service</span><div>{[0, 1, 2, 3, 4].map(mark =>
-        <span key={mark}>{(total * mark / 4).toFixed(1)} ms</span>)}</div></div>
+        <span key={mark}>{(total * mark / 4).toFixed(total < 1 ? 2 : 1)} ms</span>)}</div></div>
       {roots.map(({ span, depth, children }) => <div key={span.spanId} className={'waterfall-row' + (selected === span.spanId ? ' selected' : '')}>
         <div style={{ paddingInlineStart: Math.min(depth, 12) * 13 }}>
           {children > 0 && <button className="link-button" aria-expanded={!folded.has(span.spanId)} aria-label="Toggle child spans"
@@ -101,26 +103,31 @@ export default function TracesPage({ request }: { request: RequestApi }) {
       else params.set(name, String(entry))
     }
     setTraceId(undefined)
-    setSearch('/observability/traces?' + params)
+    const path = '/observability/traces?' + params
+    if (path === search) results.refresh()
+    else setSearch(path)
   }
-  return <>
+  return <section aria-busy={results.loading || trace.loading}>
     <h1>Traces</h1>
     <form className="panel trace-filters" onSubmit={apply}>
       {[['trace_id', 'Trace ID'], ['server', 'Virtual MCP server'], ['tool', 'Tool'], ['service', 'Service'], ['operation', 'Operation']].map(([name, label]) =>
-        <label key={name}>{label}<input name={name} placeholder={label} /></label>)}
+        <label key={name}>{label}<input name={name} /></label>)}
       <label>Status<select name="status"><option value="">Any</option><option value="success">Success</option><option value="error">Error</option></select></label>
       <label>Minimum duration (ms)<input type="number" name="min_ms" min="0" /></label>
       <label>Start<input type="datetime-local" name="start" /></label><label>End<input type="datetime-local" name="end" /></label>
-      <button className="button primary" type="submit">Search traces</button>
+      <button className="button primary" type="submit" disabled={results.loading}><Search size={15} aria-hidden="true" />Search traces</button>
     </form>
     {(results.error || trace.error) && <p role="alert" className="notice">{results.error || trace.error}</p>}
-    {(results.loading || trace.loading) && <p role="status">Loading traces…</p>}
+    {(results.loading || trace.loading) && <DataState state="loading">Loading traces…</DataState>}
     {results.data && <div className="panel trace-results"><table><thead><tr><th>Trace ID</th><th>Operation</th><th>Spans</th><th>Status</th></tr></thead>
-      <tbody>{results.data.map(result => <tr key={result.trace_id}>
-        <td><button className="link-button code" onClick={() => setTraceId(result.trace_id)}>{result.trace_id}</button></td>
-        <td>{result.spans[0]?.name}</td><td>{result.spans.length}</td><td>{result.spans.some(failed) ? 'Error' : 'OK'}</td>
-      </tr>)}{results.data.length === 0 && <tr><td colSpan={4} className="empty">No traces match this search</td></tr>}</tbody></table></div>}
+      <tbody>{results.data.map(result => <tr key={result.trace_id} data-selected={traceId === result.trace_id}>
+        <td><button className="link-button code" aria-pressed={traceId === result.trace_id} onClick={() => setTraceId(result.trace_id)}>{result.trace_id}</button></td>
+        <td>{result.spans[0]?.name}</td><td>{result.spans.length}</td><td>
+          <span className={'status ' + (result.spans.some(failed) ? 'error' : 'ready')}>{result.spans.some(failed) ? 'Error' : 'OK'}</span>
+        </td>
+      </tr>)}{results.data.length === 0 && <tr><td colSpan={4}><DataState state="empty">No traces match this search</DataState></td></tr>}</tbody></table></div>}
+    {!search && <div className="panel"><DataState state="empty">Search to see matching traces</DataState></div>}
     {(trace.data?.[0] ?? (results.data?.length === 1 ? results.data[0] : undefined)) && <Waterfall key={traceId ?? results.data?.[0]?.trace_id}
       trace={(trace.data?.[0] ?? results.data?.[0])!} />}
-  </>
+  </section>
 }
