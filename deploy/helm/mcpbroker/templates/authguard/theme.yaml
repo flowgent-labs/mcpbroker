@@ -1,0 +1,12 @@
+{{- if .Values.authguard.server.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ tpl .Values.global.authguard.themeConfigMap . | quote }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authguard-login-theme
+immutable: true
+data:
+  {{- (.Files.Glob "files/authguard-theme/*").AsConfig | nindent 2 }}
+{{- end }}

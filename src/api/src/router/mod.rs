@@ -1,3 +1,5 @@
+mod authguard;
+
 use std::sync::Arc;
 
 use axum::{
@@ -5,30 +7,62 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{any, get, post, put},
     Json, Router,
 };
 use mcpbroker_common::{
     apm::metrics::{self, Metrics},
-    auth::oidc::{self, Authenticator},
+    auth::oidc::Authenticator,
     route::{request::origin_allowed, response::limit_http},
 };
 use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::handler::{
-    console_settings, create, delete, details, list, preview, resources, ControlPlane,
+    console_settings, create, delete, details, list, operations, preview, resources, telemetry,
+    ControlPlane,
 };
 
 pub(super) fn routes(
     state: ControlPlane,
     auth: Arc<Authenticator>,
     metrics: Arc<Metrics>,
-) -> Router {
+) -> anyhow::Result<Router> {
     let index = state.config.broker.web_root.join("index.html");
+    let settings = &state.config.broker.authguard_integration;
+    let auth = authguard::ManagementAuth::new(auth, settings)?;
+    let proxy = authguard::ManagementProxy::new(
+        settings,
+        state.config.server.api.clone(),
+        &state.config.secrets,
+    )?;
     let router = Router::new()
         .route("/servers", get(list).post(create))
         .route("/servers/{name}", get(details).delete(delete))
+        .route(
+            "/servers/{name}/manifest",
+            get(operations::server_manifest).put(operations::update_manifest),
+        )
+        .route("/catalog/{kind}", get(operations::inventory))
+        .route("/deployments/workloads", get(operations::workloads))
+        .route(
+            "/deployments/workloads/{id}/{action}",
+            post(operations::workload_action),
+        )
+        .route("/deployments/history", get(operations::history))
+        .route("/relay/transports", get(operations::relay_transports))
+        .route("/relay/nodes", get(operations::relay_nodes))
+        .route("/relay/nodes/heartbeat", post(operations::heartbeat))
+        .route("/observability/alerts", get(operations::alerts))
+        .route(
+            "/observability/alerts/external",
+            get(telemetry::external_alerts),
+        )
+        .route("/observability/metrics/{metric}", get(telemetry::metrics))
+        .route("/observability/traces", get(telemetry::traces))
+        .route("/observability/traces/{id}", get(telemetry::trace))
+        .route("/dashboard", get(telemetry::dashboard))
+        .route("/audit/events", get(operations::audit_events))
         .route("/openapi/preview", post(preview))
         .route(
             "/resources/{name}",
@@ -39,29 +73,51 @@ pub(super) fn routes(
             state.clone(),
             management_limits,
         ))
-        .layer(middleware::from_fn_with_state(auth, oidc::authenticate))
+        .layer(middleware::from_fn_with_state(
+            auth.clone(),
+            authguard::authenticate,
+        ))
         .with_state(state.clone());
-    let public = Router::new()
+    let mut public = Router::new()
         .route("/api/config", get(console_settings))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(state.clone())
-        .nest("/api", router)
-        .layer(middleware::from_fn_with_state(metrics, metrics::record));
+        .nest("/api", router);
+    if let Some(proxy) = proxy {
+        public = public.merge(
+            Router::new()
+                .route("/auth/management/api/{*path}", any(authguard::management))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    management_limits,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    auth,
+                    authguard::authenticate,
+                ))
+                .with_state(proxy),
+        );
+    }
+    let mut public = public.layer(middleware::from_fn_with_state(metrics, metrics::record));
     if index.is_file() {
-        [
+        if settings.enabled {
+            public = public.route_service("/access-management", ServeFile::new(index.clone()));
+        }
+        Ok([
             "/",
             "/servers",
             "/servers/create",
-            "/access-management",
+            "/servers/{*page}",
+            "/console/{*page}",
             "/oidc/callback",
         ]
         .into_iter()
         .fold(public, |router, path| {
             router.route_service(path, ServeFile::new(index.clone()))
         })
-        .fallback_service(ServeDir::new(&state.config.broker.web_root))
+        .fallback_service(ServeDir::new(&state.config.broker.web_root)))
     } else {
-        public
+        Ok(public)
     }
 }
 

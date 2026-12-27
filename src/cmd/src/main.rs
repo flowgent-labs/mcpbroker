@@ -81,9 +81,10 @@ fn main() -> Result<()> {
                 Command::Console { .. } => "mcpbroker-console",
             };
             let _telemetry = logging::init(&config.logging, &config.mgmt.otel, service_name)?;
+            let relay_metrics = Arc::new(metrics::Metrics::default());
             let _management = if matches!(&cli.command, Command::Controller | Command::Relay { .. })
             {
-                metrics::start(&config.mgmt, Arc::new(metrics::Metrics::default()), None).await?
+                metrics::start(&config.mgmt, relay_metrics.clone(), None).await?
             } else {
                 None
             };
@@ -101,13 +102,29 @@ fn main() -> Result<()> {
                     mcpbroker_runtime::run(config, source).await
                 }
                 Command::Relay { bridge: true, .. } => {
-                    mcpbroker_relay::run_bridge(&config.relayer, &config.secrets).await
+                    let _heartbeat = mcpbroker_relay::monitor::heartbeat(
+                        &config.relayer,
+                        &config.secrets,
+                        "bridge",
+                    )?;
+                    mcpbroker_relay::run_bridge_with_metrics(
+                        &config.relayer,
+                        &config.secrets,
+                        relay_metrics,
+                    )
+                    .await
                 }
                 Command::Relay { .. } => {
-                    mcpbroker_relay::run_server(
+                    let _heartbeat = mcpbroker_relay::monitor::heartbeat(
+                        &config.relayer,
+                        &config.secrets,
+                        "server",
+                    )?;
+                    mcpbroker_relay::run_server_with_metrics(
                         &config.relayer,
                         &config.secrets,
                         config.broker.protocol.namespace_separator,
+                        relay_metrics,
                     )
                     .await
                 }

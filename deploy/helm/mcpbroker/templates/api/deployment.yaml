@@ -22,6 +22,10 @@ spec:
     metadata:
       labels:
         {{- include "mcpbroker.selector" $role | nindent 8 }}
+        {{- if (.Values.authguard.integration).enabled }}
+        authguard.io/api-client: "true"
+        authguard.io/scope-client: "true"
+        {{- end }}
         {{- if and $bundle (eq $provider "azure") }}
         azure.workload.identity/use: "true"
         {{- end }}

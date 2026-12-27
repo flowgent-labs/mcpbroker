@@ -157,7 +157,7 @@ impl Runner {
             let mut artifact = self.artifacts.create(&filename).await?;
             tracing::info!(
                 request_id = ?request_id, shell = params.shell, command = params.command,
-                executable = %program.display(), argv = ?params.args, "start host command"
+                executable = %program.display(), "start host command"
             );
             let (exit_code, timed_out, capture) = self.process
                 .execute(program, &params.args, environment, &data, &mut artifact.file, (limit, stdout_only))

@@ -4,7 +4,7 @@ from util.context import BaseVerifier, Mcp
 
 class E2ES28SettlementTroubleshootingVerifier(BaseVerifier):
     def execute(self, context):
-        job = Mcp.call(context.mcp("clickhouse-proxy-mcp"), "clickhouse_select_top_platdev", {"limit": 2})
+        job = Mcp.call(context.mcp("clickhouse-query-mcp"), "clickhouse_select_top_platdev", {"limit": 2})
         assert [(row["job_name"], row["status"]) for row in job["rows"]] == [("settlement", "failed")], job
 
         logs = Mcp.call(context.mcp("gcp-logging-mcp"), "gcp_log_query", {"namespace": "xxx-backend", "limit": 100})

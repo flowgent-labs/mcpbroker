@@ -17,3 +17,21 @@
 .mb-profile-items button { width: 100%; border: 0; background: transparent; border-radius: 6px; cursor: pointer; }
 .mb-profile-items button:hover { background: var(--hover, #edf2f5); }
 .mb-profile-items select { margin-left: auto; font: inherit; color: inherit; background: var(--panel, #fff); border: 1px solid var(--border, #dce3e7); border-radius: 4px; padding: 3px; }
+.mb-menu-group { display: grid; }
+.mb-menu-group > button { font-weight: 610; }
+.mb-menu-children { display: grid; margin: 0 0 6px 20px; border-left: 1px solid #344657; }
+.mb-menu-children > button { padding: 6px 10px; font-size: 13px; }
+@media (max-width: 780px) {
+  .mb-sidebar-menu { flex-wrap: wrap; justify-content: flex-end; }
+  .mb-menu-group { position: relative; }
+  .mb-menu-children { display: none; position: absolute; z-index: 8; top: 100%; right: 0; margin: 0; padding: 4px; background: #121e2a; }
+  .mb-menu-group:focus-within .mb-menu-children, .mb-menu-group:hover .mb-menu-children { display: grid; }
+}
+.mb-sidebar-menu, .mb-menu-children { list-style: none; padding: 0; margin-block-start: 0; }
+.mb-menu-children > li > button { padding: 6px 10px; font-size: 13px; }
+.mb-sidebar-menu li > button { width: 100%; }
+.mb-preference { padding: 7px 8px; }
+.mb-preference > span { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.mb-preference > div { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.mb-profile-items .mb-preference button { width: auto; padding: 5px 7px; }
+.mb-profile-items .mb-preference button[aria-pressed="true"] { background: var(--accent-light, #e0f1ed); color: var(--accent, #11695d); }

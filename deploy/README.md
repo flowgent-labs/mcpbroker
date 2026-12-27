@@ -97,7 +97,7 @@ The [troubleshooting catalog](../use-cases/autonomy-operations/#mcp-server-catal
 
 ### Remote MCP tool wrappers
 
-Use a `proxy` pipeline step to call a tool on a named upstream backend. Set `transport: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `strip_meta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml)
+Use a `proxy` pipeline step to call a tool on a named upstream backend. Set `transport: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `strip_meta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
 
 ### Native tool file transfer
 
@@ -114,29 +114,26 @@ The Broker returns `Mcp-Session-Id` on initialization. It forwards a subsequent 
 Add a new `migration/{postgres,sqlite}/<yyyyMMddTHHmmss+zone>/` directory for the database dialect used by the control plane. Use an empty or comment-only `init.ddl.sql` for a data-only change. Put the manifest JSON in `init.dml.sql` and rebuild the binary. The API reconciles desired rows after the migration is applied.
 
 ```sql
-INSERT INTO virtual_mcp_servers (
-    id, name, desired_owner, desired_generation, desired_manifest, updated_at, created_at
+INSERT INTO vms_servers (
+    name, desired_owner, desired_generation, desired_manifest
 )
 VALUES (
-    '019b0000-0000-7000-8000-000000000001',
     'httpbin-sql',
     'migration',
     1,
-    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"httpbin":{"kind":"upstream","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}},"nativeTools":[{"backend":"httpbin"}]}}',
-    CAST(CURRENT_TIMESTAMP AS TEXT),
-    CAST(CURRENT_TIMESTAMP AS TEXT)
+    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"httpbin":{"kind":"upstream","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}},"nativeTools":[{"backend":"httpbin"}]}}'
 )
-ON CONFLICT (name) DO UPDATE SET
+ON CONFLICT (name_key) DO UPDATE SET
     desired_generation = excluded.desired_generation,
     desired_manifest = excluded.desired_manifest,
-    status = CASE WHEN virtual_mcp_servers.applied_manifest IS NULL
-        THEN 'pending' ELSE virtual_mcp_servers.status END,
+    status = CASE WHEN vms_servers.applied_manifest IS NULL
+        THEN 'pending' ELSE vms_servers.status END,
     updated_at = excluded.updated_at
-WHERE virtual_mcp_servers.desired_owner = 'migration'
-  AND virtual_mcp_servers.desired_generation < excluded.desired_generation;
+WHERE vms_servers.desired_owner = 'migration'
+  AND vms_servers.desired_generation < excluded.desired_generation;
 ```
 
-Generate a distinct UUIDv7 per new resource. The SQLite and PostgreSQL schemas both store canonical lowercase UUIDv7 text and reject other versions, invalid variants, and malformed IDs. The broker generates UUIDv7 IDs for new resources and migration ledger entries. Use a higher generation for a new desired manifest. To request cleanup, set `desired_manifest = NULL` and increment `desired_generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
+Omit `id` so the database generates a UUIDv7 for the resource. Use a higher generation for a new desired manifest. To request cleanup, set `desired_manifest = NULL` and increment `desired_generation` on the migration-owned row in a new DML version. The managing API must allow the selected deployment and outbound hosts.
 
 ### Startup manifest directory
 
@@ -164,3 +161,36 @@ For changes to the application schema or installed CRD, follow the chart's [CRD 
 The [Pull Request workflow](../.github/workflows/ci.yml) runs the Rust, web and model fixture checks. It publishes SHA-scoped development images and a Helm chart for same-repository PRs, then runs every Docker Compose and Kubernetes verifier against those artifacts. The runtime image includes the Web console and is published for `linux/amd64` and `linux/arm64`. The separate fixture image supports the Compose test jobs.
 
 On merge, the [Release workflow](../.github/workflows/release.yml) verifies that the merged tree matches the successful PR build. It promotes the tested runtime manifests to the versioned and `latest` tags, repackages the tested chart as `mcpbroker-charts`, and attaches its archive to the GitHub release. Release cleanup is scoped to the merged PR's development tags. The workflow bumps the major version for `refactor:` PR titles, the minor version for `feat:`, and the patch version for other titles.
+
+## Console operations and telemetry queries
+
+The management API serves the console's dashboard, catalog, deployments, Relay inventory and observability views. The existing OIDC management scope also governs these endpoints. Exported telemetry is optional and query failures do not affect MCP tool traffic.
+
+```yaml
+mgmt:
+  observability:
+    prometheus: {endpoint: "http://prometheus.monitoring:9090", secret_ref: ""}
+    jaeger: {endpoint: "http://jaeger-query.monitoring:16686", secret_ref: ""}
+    alertmanager: {endpoint: "", secret_ref: ""}
+    relay_lag_alert_bytes: 10485760
+relayer:
+  heartbeat:
+    api_url: "https://mcpbroker.management"
+    transport: default
+    node_id: relay-host-a
+    secret_ref: MCPBROKER_RELAY_HEARTBEAT_TOKEN
+    interval: 10s
+    offline_after: 30s
+```
+
+Configure `advertised_endpoint` if a Relay node has a remotely reachable address. Separate Relay installations should use distinct node IDs and transport names. Heartbeat expiry uses the API's `offline_after` setting. `secret_ref` selects the bearer credential for heartbeat requests when management OIDC is enabled. Each query backend can reference a separate bearer credential.
+
+Prometheus uses the stable query and range APIs and fixed expressions. For per-server MCP request graphs, provide the same `virtual_server` scrape label as the Grafana E2E chart. Relay traffic has its own counter. File queue offsets and lag are bytes, and depth counts records in the first unread MiB per active mailbox. The queue threshold compares the exact unread byte count when samples are available. Use Jaeger's v3 HTTP Query API and point `jaeger.endpoint` at its query service. Trace searches use span attributes and the console renders OTLP spans on a common timeline. File relay preserves trace context in the mailbox envelope, and a CONNECT tunnel forwards the encrypted HTTP stream. Sampled traces cannot substitute for request counters or audit events.
+
+The management endpoints include `GET /api/dashboard`, `GET /api/servers/{name}/manifest`, `PUT /api/servers/{name}/manifest`, `GET /api/catalog/{kind}`, `GET /api/deployments/{workloads,history}`, the Relay and observability endpoints under `/api/relay/` and `/api/observability/`, and `GET /api/audit/events`. Manifest updates require the last observed `generation` and a `yaml` string. The API rejects stale generations and forbids changing a local or externally owned manifest. The workload restore action redeploys the last successfully applied configuration. Delete operations retain deployment and audit history.
+
+Migration `20261227T020000+0800` initializes each database dialect in a single version. PostgreSQL 18 or later stores UUIDv7 keys as native `UUID` and timestamps as `TIMESTAMPTZ`. SQLite stores UUIDv7 keys as 16-byte `BLOB` values and projects indexed timestamps to integer Unix seconds. Natural keys use generated binary columns for uniqueness and lookups. The API continues to return canonical UUID strings. Use a fresh database for this consolidated baseline. The migration ledger rejects databases initialized by the earlier development migrations.
+
+Character columns use bounded `VARCHAR(n)`. SQLite enforces the bounds with checks. Server and relay node names are limited to 63 bytes, backend names and tool namespaces to 128 bytes, and each serialized manifest or catalog document to 10 MiB. The document limit applies to the materialized snapshot, including resolved OpenAPI operations. Runtime telemetry stays in its observability backend.
+
+Logging levels still control console and broker output. Set `logging.mcp_debug_max_bytes` to a value from 1 to 4096 with DEBUG logging to emit a bounded MCP parameter outline. The outline records types and counts, without submitted keys or values.

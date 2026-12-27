@@ -97,6 +97,7 @@ impl StreamableHttp<'_> {
             .client
             .request(method, self.endpoint.clone())
             .headers(self.headers.clone())
+            .headers(crate::apm::trace::headers())
             .header(header::ACCEPT, "application/json, text/event-stream");
         if let Some(timeout) = self.timeout {
             builder = builder.timeout(timeout);

@@ -2,7 +2,7 @@
 
 [简体中文](VS-AgentGateway_ZH.md)
 
-**Turn multiple business APIs into one MCP tool.** Bind response fields to downstream calls, fan out over lists, and aggregate the results in a single response. [MCPBroker architecture](../architecture/MCPBroker-Whitepaper.md)
+**Turn multiple business APIs into one MCP tool.** Bind response fields to downstream calls, fan out over lists, and aggregate the results in a single response. [MCPBroker architecture whitepaper](../architecture/MCPBroker-Whitepaper.md)
 
 ## 1.1 Capability comparison
 
@@ -30,7 +30,7 @@ AgentGateway supports CEL rewrites of MCP requests and responses, external ExtMC
 
 > Both products can put deployed MCP services behind a single endpoint. AgentGateway uses **Virtual MCP**, and MCPBroker uses named backends. With each upstream's transport and authentication configured, agents can discover and call the tools from one endpoint. [AgentGateway Virtual MCP](https://agentgateway.dev/docs/standalone/latest/integrations/mcp/servers/virtual/) · [MCPBroker backend dispatch](../../src/relay/src/dispatch.rs)
 
-> MCPBroker's `kind: proxy` pipeline step maps arguments, issues a standard MCP `tools/call` to a fixed upstream tool, and exposes the result to later steps. The ClickHouse example builds a bounded SQL query, calls the real ClickHouse MCP server, and projects the response. [ClickHouse proxy manifest](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml) · [Upstream MCP implementation](../../src/broker/src/upstream/client.rs)
+> MCPBroker's `kind: proxy` pipeline step maps arguments, issues a standard MCP `tools/call` to a fixed upstream tool, and exposes the result to later steps. The ClickHouse example builds a bounded SQL query, calls the real ClickHouse MCP server, and projects the response. [ClickHouse proxy manifest](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [Upstream MCP implementation](../../src/broker/src/upstream/client.rs)
 
 - DevSecOps and software delivery
 

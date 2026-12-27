@@ -51,7 +51,7 @@ async fn verify_clickhouse_proxy() {
     let token = files.path().join("upstream-token");
     std::fs::write(&token, "fixture-gateway-token").unwrap();
     let mut manifest = Manifest::parse(include_str!(
-        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-proxy.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
     let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();

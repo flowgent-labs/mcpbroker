@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "v1",
+  "kind": "Policy",
+  "policyVersion": "v1",
+  "metadata": {
+    "name": "mcpbroker-policy-v1",
+    "description": "MCPBroker console operators, GitOps workload, and IAM administrators."
+  },
+  "data": {
+    "policies": [
+      {
+        "scope": "mcpbroker.console.read",
+        "urn": "urn:iam:default:mcpbroker:console:api/**",
+        "method": "GET"
+      },
+      {
+        "scope": "mcpbroker.console.create",
+        "urn": "urn:iam:default:mcpbroker:console:api/servers",
+        "method": "POST"
+      },
+      {
+        "scope": "mcpbroker.console.update",
+        "urn": "urn:iam:default:mcpbroker:console:api/servers/{name}/manifest",
+        "method": "PUT"
+      },
+      {
+        "scope": "mcpbroker.console.delete",
+        "urn": "urn:iam:default:mcpbroker:console:api/servers/{name}",
+        "method": "DELETE"
+      },
+      {
+        "scope": "mcpbroker.console.preview",
+        "urn": "urn:iam:default:mcpbroker:console:api/openapi/preview",
+        "method": "POST"
+      },
+      {
+        "scope": "mcpbroker.workload.operate",
+        "urn": "urn:iam:default:mcpbroker:workload:api/deployments/workloads/{id}/{action}",
+        "method": "POST"
+      },
+      {
+        "scope": "mcpbroker.controller.apply",
+        "urn": "urn:iam:default:mcpbroker:resource:api/resources/{name}",
+        "method": "PUT"
+      },
+      {
+        "scope": "mcpbroker.controller.delete",
+        "urn": "urn:iam:default:mcpbroker:resource:api/resources/{name}",
+        "method": "DELETE"
+      },
+      {
+        "scope": "mcpbroker.relay.heartbeat",
+        "urn": "urn:iam:default:mcpbroker:relay:api/relay/nodes/heartbeat",
+        "method": "POST"
+      },
+      {
+        "scope": "mcpbroker.iam.manage",
+        "urn": "urn:iam:default:mcpbroker:iam:auth/management/api/**"
+      }
+    ]
+  }
+}

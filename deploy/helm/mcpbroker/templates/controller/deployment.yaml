@@ -2,6 +2,7 @@
 {{- $role := dict "root" . "role" "controller" "container" "controller" }}
 {{- $bundle := include "mcpbroker.roleSecretName" $role }}
 {{- $provider := include "mcpbroker.secretsProvider" . }}
+{{- $iam := .Values.authguard.integration }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -55,6 +56,11 @@ spec:
               containerPort: {{ .Values.mcpbroker.config.mgmt.port }}
           {{- end }}
           volumeMounts:
+            {{- if $iam.enabled }}
+            - name: workload-key
+              mountPath: /var/secret/mcpbroker/workload-key
+              readOnly: true
+            {{- end }}
             {{- if $bundle }}
             {{- include "mcpbroker.roleBundleMount" $role | trim | nindent 12 }}
             {{- end }}
@@ -62,6 +68,12 @@ spec:
               mountPath: /etc/mcpbroker
               readOnly: true
       volumes:
+        {{- if $iam.enabled }}
+        - name: workload-key
+          secret:
+            secretName: {{ required "authguard.integration.controllerKeySecretName is required" $iam.controllerKeySecretName | quote }}
+            defaultMode: 0440
+        {{- end }}
         {{- if $bundle }}
         {{- include "mcpbroker.roleBundleVolume" $role | trim | nindent 8 }}
         {{- end }}

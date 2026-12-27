@@ -138,7 +138,7 @@
   },
   {
     "id": "clickhouse-settlement-job",
-    "server": "clickhouse-proxy-mcp",
+    "server": "clickhouse-query-mcp",
     "number": "24",
     "verifier": "verifier.virtualmcpserver.s24_clickhouse_proxy.E2ES24ClickhouseSettlementJobVerifier"
   },
@@ -156,7 +156,7 @@
   },
   {
     "id": "settlement-troubleshooting",
-    "server": "clickhouse-proxy-mcp",
+    "server": "clickhouse-query-mcp",
     "number": "28",
     "verifier": "verifier.virtualmcpserver.s28_settlement_troubleshooting.E2ES28SettlementTroubleshootingVerifier",
     "requires": [

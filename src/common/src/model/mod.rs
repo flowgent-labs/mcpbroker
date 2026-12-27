@@ -4,8 +4,10 @@ mod egress;
 mod manifest;
 pub mod permissions;
 mod pipeline;
+pub mod redaction;
 pub mod resource;
 pub mod rpc;
+
 mod tool;
 mod upstream;
 

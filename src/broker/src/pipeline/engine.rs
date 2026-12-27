@@ -8,6 +8,7 @@ use mcpbroker_common::{
 };
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{
@@ -78,9 +79,13 @@ fn execute<'a>(
 ) -> BoxFuture<'a, Result<Value>> {
     Box::pin(async move {
         for step in steps {
+            let span = tracing::info_span!("pipeline.step",pipeline.step=%step.id,pipeline.kind=?step.kind,
+                mcp.outcome=tracing::field::Empty,otel.status_code=tracing::field::Empty);
             let value = run_step(service, step, &scope, caller)
-                .await
-                .with_context(|| format!("Step {:?}", step.id))?;
+                .instrument(span.clone())
+                .await;
+            mcpbroker_common::apm::trace::outcome(&span, value.is_ok());
+            let value = value.with_context(|| format!("Step {:?}", step.id))?;
             if !nested {
                 if let Some(require) = &step.require {
                     let empty = match &value {

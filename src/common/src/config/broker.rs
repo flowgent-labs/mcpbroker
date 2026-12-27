@@ -16,6 +16,8 @@ pub struct BrokerConfig {
     pub web_root: PathBuf,
     pub public_mcp_url: Option<String>,
     pub authguard_remote: String,
+    #[serde(skip_serializing_if = "AuthGuardIntegration::is_default")]
+    pub authguard_integration: AuthGuardIntegration,
     pub auth: AuthConfig,
     pub artifacts: Option<ArtifactConfig>,
     pub tfs: Option<ArtifactConfig>,
@@ -36,6 +38,7 @@ impl Default for BrokerConfig {
             web_root: "web/dist".into(),
             public_mcp_url: None,
             authguard_remote: String::new(),
+            authguard_integration: AuthGuardIntegration::default(),
             auth: AuthConfig::default(),
             artifacts: None,
             tfs: None,
@@ -45,6 +48,36 @@ impl Default for BrokerConfig {
             deployment: DeploymentConfig::default(),
             controller: ControllerConfig::default(),
         }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthGuardIntegration {
+    pub enabled: bool,
+    pub application_id: String,
+    pub browser_session: bool,
+    pub management_url: String,
+    pub management_secret_ref: String,
+    pub management_ca_secret_ref: String,
+}
+
+impl Default for AuthGuardIntegration {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            application_id: "mcpbroker".into(),
+            browser_session: true,
+            management_url: String::new(),
+            management_secret_ref: String::new(),
+            management_ca_secret_ref: String::new(),
+        }
+    }
+}
+
+impl AuthGuardIntegration {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
     }
 }
 

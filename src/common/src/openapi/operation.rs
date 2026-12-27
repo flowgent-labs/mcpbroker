@@ -151,6 +151,7 @@ pub(super) fn convert(
                 json!({"readOnlyHint":matches!(method,"get"|"head"|"options"),"destructiveHint":matches!(method,"delete"|"put"|"patch")}),
             ),
         },
+        original_operation_id: op["operationId"].as_str().map(str::to_owned),
         exposed: true,
         backend: String::new(),
         method: method.to_ascii_uppercase(),

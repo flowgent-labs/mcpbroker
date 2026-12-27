@@ -1,15 +1,31 @@
-import { LayoutDashboard, Server } from 'lucide-react'
-import type { SidebarMenuProps } from './contract'
+import { Activity, Boxes, LayoutDashboard, Radio, Server } from 'lucide-react'
+import { pageTitle, type Page, type SidebarMenuProps } from './contract'
 import { t } from './i18n'
 import './menus.css'
 
+const groups = [
+  { name: 'MCP Servers', icon: Server, pages: ['servers', 'native-tools', 'virtual-tools', 'backends'] },
+  { name: 'Deployments', icon: Boxes, pages: ['workloads', 'history'] },
+  { name: 'Relay', icon: Radio, pages: ['transports', 'queue', 'nodes'] },
+  { name: 'Observability', icon: Activity, pages: ['traces', 'metrics', 'alerts'] },
+] as const
+
 export default function SidebarMenu({ page, locale, onNavigate }: SidebarMenuProps) {
-  return <nav className="mb-sidebar-menu" aria-label={t(locale, 'Dashboard')}>
-    <button type="button" aria-current={page === 'dashboard' ? 'page' : undefined} onClick={() => onNavigate('dashboard')}>
-      <LayoutDashboard size={17} />{t(locale, 'Dashboard')}
-    </button>
-    <button type="button" aria-current={page === 'servers' ? 'page' : undefined} onClick={() => onNavigate('servers')}>
-      <Server size={17} />{t(locale, 'MCP Servers')}
-    </button>
+  const label = (value: string) => t(locale, value)
+  const button = (value: Page, text: string) =>
+    <button type="button" aria-current={page === value ? 'page' : undefined}
+      onClick={() => onNavigate(value)}>{label(text)}</button>
+  return <nav aria-label={label('Management')}>
+    <ul className="mb-sidebar-menu">
+      <li><button type="button" aria-current={page === 'dashboard' ? 'page' : undefined} onClick={() => onNavigate('dashboard')}>
+        <LayoutDashboard size={17} />{label('Dashboard')}
+      </button></li>
+      {groups.map(({ name, icon: Icon, pages }) => <li key={name} className="mb-menu-group">
+        <button type="button" onClick={() => onNavigate(pages[0])}><Icon size={17} />{label(name)}</button>
+        <ul className="mb-menu-children" aria-label={label(name)}>
+          {pages.map(value => <li key={value}>{button(value, pageTitle[value])}</li>)}
+        </ul>
+      </li>)}
+    </ul>
   </nav>
 }

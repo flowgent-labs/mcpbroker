@@ -1,4 +1,7 @@
 dependencies:
+- name: authguard
+  repository: file://../authguard-server
+  version: 0.1.0
 - name: gateway-helm
   repository: oci://docker.io/envoyproxy
   version: v1.9.0
@@ -11,5 +14,5 @@ dependencies:
 - name: cert-manager
   repository: oci://quay.io/jetstack/charts
   version: v1.21.3
-digest: sha256:830d8e9c1634c1642799a3bda6590c0a522677638c79fdab715df8f95ddbb03a
-generated: "2026-12-05T15:37:28.917356+08:00"
+digest: sha256:25716b1561680457253fc3ba6e5e9522c336b7fa68847c229b9574b31a81d86c
+generated: "2026-12-27T12:55:00.867413+08:00"

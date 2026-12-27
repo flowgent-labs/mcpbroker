@@ -1,5 +1,5 @@
 services:
   mock-gcp-storage-service:
     profiles: [live-troubleshooting]
-    image: mcpbroker-mock-gcp-storage-serviceocal
+    image: mcpbroker-mock-gcp-storage-service:local
     build: .

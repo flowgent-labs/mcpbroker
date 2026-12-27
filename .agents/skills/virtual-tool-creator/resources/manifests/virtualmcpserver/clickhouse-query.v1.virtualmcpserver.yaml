@@ -1,7 +1,7 @@
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
-  name: clickhouse-proxy
+  name: clickhouse-query
   annotations:
     mcpbroker.io/description: Inspect ClickHouse table metadata and run bounded read-only queries through an approved MCP backend.
 spec:

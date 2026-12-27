@@ -114,6 +114,11 @@ impl Drop for Waiting<'_> {
 
 #[async_trait]
 impl RelayTransport for FileQueueTransport {
+    async fn sample(&self) -> Result<Option<mcpbroker_common::apm::metrics::QueueSample>> {
+        let offset = self.files.state.lock().await.offset;
+        Ok(Some(self.files.input.sample(offset).await?))
+    }
+
     async fn send(&self, request: JsonRpcRequest) -> Result<Option<JsonRpcResponse>> {
         ensure!(self.side == Side::Proxy, "only the proxy can send requests");
         let Some(id) = request.id.as_ref() else {

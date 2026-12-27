@@ -268,6 +268,7 @@ impl CommandClient {
             .post(endpoint.clone())
             .timeout(timeout)
             .headers(credentials.headers(client).await?)
+            .headers(mcpbroker_common::apm::trace::headers())
             .header(
                 reqwest::header::ACCEPT,
                 "application/json, text/event-stream",

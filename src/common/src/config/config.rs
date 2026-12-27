@@ -98,6 +98,16 @@ impl Config {
             insert_override(&mut yaml, &path, value).with_context(|| format!("override {key}"))?;
         }
         let config: Self = serde_yaml::from_value(yaml)?;
+        if config.broker.authguard_integration.enabled {
+            ensure!(
+                config.broker.controller.api_required_scope.is_none(),
+                "AuthGuard RoleBindings replace broker.controller.api_required_scope in IAM mode"
+            );
+        }
+        ensure!(
+            config.logging.mcp_debug_max_bytes <= 4096,
+            "logging.mcp_debug_max_bytes must not exceed 4096"
+        );
         for (name, role) in [
             ("api", &config.server.api),
             ("broker", &config.server.broker),

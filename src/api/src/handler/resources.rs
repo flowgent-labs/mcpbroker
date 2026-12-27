@@ -20,10 +20,12 @@ pub(crate) async fn apply(
     Path(name): Path<String>,
     request: Request,
 ) -> ApiResult<Json<AppliedResource>> {
+    let actor = super::operations::actor(&request);
     let apply = payload::<ApplyResource>(&app, request).await?;
-    let resource = tokio::spawn(async move { app.apply_resource(&name, apply).await })
-        .await
-        .map_err(ApiError::internal)??;
+    let resource =
+        tokio::spawn(async move { app.apply_resource(&name, apply, actor.as_deref()).await })
+            .await
+            .map_err(ApiError::internal)??;
     Ok(Json(resource))
 }
 
@@ -32,8 +34,9 @@ pub(crate) async fn remove(
     Path(name): Path<String>,
     request: Request,
 ) -> ApiResult<StatusCode> {
+    let actor = super::operations::actor(&request);
     let owner = payload::<KubernetesOwner>(&app, request).await?;
-    tokio::spawn(async move { app.delete_resource(&name, owner).await })
+    tokio::spawn(async move { app.delete_resource(&name, owner, actor.as_deref()).await })
         .await
         .map_err(ApiError::internal)??;
     Ok(StatusCode::NO_CONTENT)

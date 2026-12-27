@@ -21,6 +21,22 @@ pub struct DockerBrokerDeployer;
 
 #[async_trait]
 impl BrokerDeployer for DockerBrokerDeployer {
+    async fn running(&self, name: &str, _config: &Config) -> Result<bool> {
+        match connect()?
+            .inspect_container(&workload_name(name), None)
+            .await
+        {
+            Ok(workload) => {
+                check_owner(workload.config.and_then(|config| config.labels), name)?;
+                Ok(workload
+                    .state
+                    .is_some_and(|status| status.running == Some(true)))
+            }
+            Err(error) if missing(&error) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let docker = connect()?;
         let settings = &config.broker.deploy;

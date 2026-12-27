@@ -19,21 +19,81 @@ use super::{
 pub(crate) struct ControlPlane {
     pub(crate) config: Arc<Config>,
     pub(super) store: VirtualServerStore,
-    deployers: Arc<Deployers>,
+    pub(super) deployers: Arc<Deployers>,
     locks: Arc<ResourceLocks>,
     pub(crate) requests: Arc<tokio::sync::Semaphore>,
+    pub(super) telemetry: Arc<super::telemetry::Telemetry>,
 }
 
 impl ControlPlane {
     pub(crate) fn new(config: Config, store: VirtualServerStore) -> Self {
         let limit = config.server.api.max_in_flight_requests;
+        let telemetry = super::telemetry::Telemetry::new(
+            config.mgmt.observability.clone(),
+            config.secrets.clone(),
+        );
         Self {
             config: Arc::new(config),
             store,
             deployers: Deployers::shared(),
             locks: Arc::new(ResourceLocks::default()),
             requests: Arc::new(tokio::sync::Semaphore::new(limit)),
+            telemetry: Arc::new(telemetry),
         }
+    }
+
+    pub(crate) async fn reconcile_observability(&self) -> Result<()> {
+        self.store
+            .expire_relay_nodes(chrono::Utc::now().timestamp())
+            .await?;
+        self.telemetry.queue_alert(&self.store).await
+    }
+
+    pub(crate) async fn reconcile_workloads(&self) -> Result<()> {
+        for entry in self
+            .store
+            .list()
+            .await?
+            .into_iter()
+            .filter(|entry| entry.status == "ready")
+        {
+            let _guard = self.lock(&entry.name).await;
+            let Some(entry) = self.store.get(&entry.name).await? else {
+                continue;
+            };
+            if entry.status != "ready" {
+                continue;
+            }
+            let manifest = entry.manifest()?;
+            let mode = manifest.spec.deployment;
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                self.deployers
+                    .select(mode)
+                    .running(&entry.name, &self.config),
+            )
+            .await
+            {
+                Ok(Ok(true)) => {
+                    let _ = self
+                        .record_workload(&manifest, "running", entry.endpoint.as_deref(), None)
+                        .await;
+                }
+                Ok(Ok(false)) => {
+                    if self
+                        .store
+                        .transition(&entry.name, "ready", "failed", None)
+                        .await?
+                    {
+                        let _ = self
+                            .record_workload(&manifest, "failed", None, Some("fail"))
+                            .await;
+                    }
+                }
+                _ => tracing::debug!(name = entry.name, "workload inspection unavailable"),
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn lock(&self, name: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -94,7 +154,9 @@ impl ControlPlane {
                 "local servers are managed by their manifest directory".into(),
             ));
         }
-        if !matches!(entry.status.as_str(), "ready" | "failed" | "delete_failed") {
+        if !matches!(entry.status.as_str(), "ready" | "failed" | "delete_failed")
+            && entry.suspended == 0
+        {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "server is changing state".into(),
@@ -118,6 +180,8 @@ impl ControlPlane {
     pub(super) async fn provision(&self, manifest: &Manifest) -> ApiResult<()> {
         let name = &manifest.metadata.name;
         let deployer = self.deployers.select(manifest.spec.deployment);
+        self.record_workload(manifest, "provisioning", None, None)
+            .await?;
         match deployer.start(manifest, &self.config).await {
             Ok(endpoint) => {
                 let changed = self
@@ -130,13 +194,16 @@ impl ControlPlane {
                         "workload state changed during provisioning",
                     ));
                 }
-                Ok(())
+                self.record_workload(manifest, "running", Some(&endpoint), Some("deploy"))
+                    .await
             }
             Err(error) => {
                 self.store
                     .transition(name, "provisioning", "failed", None)
                     .await
                     .map_err(ApiError::internal)?;
+                self.record_workload(manifest, "failed", None, Some("fail"))
+                    .await?;
                 tracing::error!(%name, error = %format!("{error:#}"), "broker provisioning failed");
                 Err(ApiError(
                     StatusCode::BAD_GATEWAY,
@@ -154,12 +221,18 @@ impl ControlPlane {
             .stop(name, &self.config)
             .await
         {
-            Ok(()) => self.store.remove(name).await.map_err(ApiError::internal),
+            Ok(()) => {
+                self.record_workload(manifest, "deleted", None, Some("delete"))
+                    .await?;
+                self.store.remove(name).await.map_err(ApiError::internal)
+            }
             Err(error) => {
                 self.store
                     .transition(name, "deleting", "delete_failed", None)
                     .await
                     .map_err(ApiError::internal)?;
+                self.record_workload(manifest, "failed", None, Some("fail"))
+                    .await?;
                 tracing::error!(%name, error = %format!("{error:#}"), "broker deletion failed");
                 Err(ApiError(
                     StatusCode::BAD_GATEWAY,
@@ -182,6 +255,9 @@ impl ControlPlane {
                 continue;
             };
             if entry.source != "online" || entry.management_owner.is_some() {
+                continue;
+            }
+            if entry.suspended != 0 || self.store.desired(&entry.name).await?.is_some() {
                 continue;
             }
             let manifest = entry.manifest()?;

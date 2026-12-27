@@ -11,7 +11,8 @@ Enterprise-grade stateless MCP broker. Creates virtual MCP servers from OpenAPI 
 
 - **Runtime OpenAPI import** turns API operations into a Kubernetes-style [manifest](etc/manifests/schema/virtualmcpserver.v1.schema.json) consumed by a single Rust binary.
 - **Virtual tools** compose native calls, named HTTP backends, jq, bounded foreach, emitted values, and allowlisted relay commands.
-- **Control plane** provides an Axum management API, a React console with a creation wizard, and an interactive CLI.
+- **Control plane** provides an Axum API, a React console with applied and desired manifest views, workload controls, and an interactive CLI.
+- **Observability** connects the console to Prometheus metrics, Jaeger trace waterfalls, Relay health and persisted internal alerts. [Deployment configuration](deploy/README.md#console-operations-and-telemetry-queries)
 - **Workloads** run as host processes, Docker containers, or Kubernetes Deployments with optional per-instance Envoy HTTPRoutes.
 - **Relay** routes named MCP requests and host commands over durable file queues or direct HTTP. In a manifest, `transport` selects a named relay such as `relay-bridge` or execution within the Broker with `local`. CONNECT supports approved HTTPS origins.
 

@@ -12,6 +12,14 @@ spec:
       sectionName: {{ .Values.gateway.listener }}
   hostnames: [{{ default .Values.gateway.hostname .Values.web.route.hostname | quote }}]
   rules:
+    {{- if (.Values.authguard.integration).enabled }}
+    - matches:
+        - path: {type: Exact, value: /api/config}
+          method: GET
+      backendRefs:
+        - name: {{ include "mcpbroker.fullname" . }}-api
+          port: {{ .Values.mcpbroker.api.port }}
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix

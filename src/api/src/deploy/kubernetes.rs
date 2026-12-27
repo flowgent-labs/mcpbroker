@@ -83,6 +83,23 @@ impl Resource {
 
 #[async_trait]
 impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
+    async fn running(&self, name: &str, config: &Config) -> Result<bool> {
+        let client = Client::try_default().await?;
+        let settings = &config.broker.deploy;
+        let found = DEPLOYMENT
+            .api(&client, &settings.namespace)
+            .get_opt(&workload_name(name, settings)?)
+            .await?;
+        if let Some(found) = found {
+            check_owner(&found, name)?;
+            return Ok(found.data["status"]["availableReplicas"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0);
+        }
+        Ok(false)
+    }
+
     async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
         let client = Client::try_default().await?;
         let settings = &config.broker.deploy;
@@ -268,7 +285,7 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
     }
 }
 
-fn workload_name(name: &str, settings: &DeployConfig) -> Result<String> {
+pub(super) fn workload_name(name: &str, settings: &DeployConfig) -> Result<String> {
     let prefix = &settings.kubernetes_workload_prefix;
     validate_name(prefix).context("invalid broker.deploy.kubernetes_workload_prefix")?;
     ensure!(
