@@ -2,7 +2,7 @@
 
 [English](VS-AgentGateway.md)
 
-**把多个业务 API 编排成一次 MCP 工具调用。** 从前序响应提取字段驱动后续调用，按列表批量执行，再将结果聚合为统一响应。 [MCPBroker 架构](../architecture/MCPBroker-Whitepaper_ZH.md)
+**把多个业务 API 编排成一次 MCP 工具调用。** 从前序响应提取字段驱动后续调用，按列表批量执行，再将结果聚合为统一响应。 [MCPBroker 架构白皮书](../architecture/MCPBroker-Whitepaper_ZH.md)
 
 ## 1.1 能力对比
 

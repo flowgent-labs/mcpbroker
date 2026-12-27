@@ -2,7 +2,7 @@
 
 [简体中文](VS-AgentGateway_ZH.md)
 
-**Turn multiple business APIs into one MCP tool.** Bind response fields to downstream calls, fan out over lists, and aggregate the results in a single response. [MCPBroker architecture](../architecture/MCPBroker-Whitepaper.md)
+**Turn multiple business APIs into one MCP tool.** Bind response fields to downstream calls, fan out over lists, and aggregate the results in a single response. [MCPBroker architecture whitepaper](../architecture/MCPBroker-Whitepaper.md)
 
 ## 1.1 Capability comparison
 
