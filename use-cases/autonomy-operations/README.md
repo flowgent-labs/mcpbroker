@@ -56,15 +56,17 @@ reports/
         result.md
         result.json
         dashboard.png
-        servers.png
-        basic-information.png
+        dashboard-light.png
+        dashboard-mobile.png
+        virtual-mcp-servers.png
         native-tools.png
-        deployment-mode.png
-        manifest-preview.png
+        traces.png
+        wizard-native-tools.png
+        applied-revision.png
   summary.md
 ```
 
-Every selected scenario gets Markdown and JSON results with its steps, status and available evidence. With multiple rounds, each `sNN` directory contains `round-01`, `round-02` and so on. S32 captures the Grafana dashboard, and S33 captures the standalone profile, every console section, and the OpenAPI creation wizard. If a browser check fails after opening a page, it also attempts to save `failure.png`. S10 verifies the console bundle and federation entry through HTTP.
+Every selected scenario gets Markdown and JSON results with its steps, status and available evidence. With multiple rounds, each `sNN` directory contains `round-01`, `round-02` and so on. S32 captures the Grafana dashboard. S33 exercises each console section after its queries settle, then captures real broker inventory, deployment history, Relay state, Prometheus curves, Jaeger spans, and the wizard under distinct file names. The verifier also checks light theme rendering and horizontal overflow on narrow screens. It saves `failure.png` separately when a browser check fails. S10 verifies the console bundle and federation entry through HTTP.
 
 ### Runtime and cleanup
 
@@ -96,7 +98,7 @@ The Kubernetes workload listing, lifecycle, and stdin checks previously register
 | 01 | Flink troubleshooting and recovery | OpenCode examines the Maven project and retrieves the failure log through the Relay file queue. It writes the repair, requests compilation and a GCS upload, and applies the V2 `FlinkDeployment` over MCP. The verifier checks the uploaded JAR, V2 JobManager log, both 12-row visit windows, and the recovered growth rate of `0.25`. |
 | 02 | CONNECT command | The Broker sends a namespaced `tools/call` over TLS through an allowlisted CONNECT tunnel. The verifier checks the exact request and command output and confirms that untrusted TLS and non-allowlisted origins cannot reach the destination. Included in the default Kubernetes run. |
 | 32 | Grafana live metrics | The controller provisions two virtual servers. Prometheus scrapes both servers and the four daemon workloads. Playwright verifies all overview curves against the data issued by Grafana, including tool success and latency quantiles. |
-| 33 | Console deployment and revision | Python Playwright opens every console section, imports the customer OpenAPI document, creates a broker, checks its live MCP tools, and verifies an edited desired manifest becomes the applied revision. Screenshots cover the menu, wizard, and workload revision. |
+| 33 | Console deployment and revision | Python Playwright creates a broker from OpenAPI, applies an edited manifest, and checks real tool traffic, deployment history, FILE Relay nodes, metrics, alerts and traces before capturing evidence. |
 
 ```sh
 python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --list

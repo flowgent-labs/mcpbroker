@@ -62,7 +62,7 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
     <ol className="steps">{steps.map((item, index) => <li key={item} aria-current={index === step ? 'step' : undefined}>
       <span>{index < step ? <Check size={16} /> : index + 1}</span>{label(item)}
     </li>)}</ol>
-    <form className="panel wizard-form" onSubmit={submit}>
+    <form className="panel wizard-form" onSubmit={submit} aria-busy={busy}>
       <h2>{label(steps[step])}</h2>
       {step === 0 && <>
         <label>{label('Name')}<input required maxLength={63} pattern="[a-z0-9](?:[a-z0-9\x2d]*[a-z0-9])?" value={name} onChange={event => setName(event.target.value)} placeholder="my-service" /></label>

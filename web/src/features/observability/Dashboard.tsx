@@ -4,7 +4,8 @@ import type { RequestApi } from '../../core/api'
 import { useQuery } from '../../core/useQuery'
 import type { Locale } from '../../shared/contract'
 import { t } from '../../shared/i18n'
-import { MetricChart, metricRange } from './MetricsPage'
+import DataState from '../../shared/DataState'
+import { MetricChart, metricRange, MetricWindow } from './MetricsPage'
 
 interface DashboardData {
   servers: number
@@ -23,6 +24,7 @@ const fmt = (value?: number | null, suffix = '', scale = 1) => value == null ? '
 
 export default function Dashboard({ request, locale }: { request: RequestApi; locale: Locale }) {
   const query = useQuery<DashboardData>(request, '/dashboard')
+  const [minutes, setMinutes] = useState(60)
   const [range, setRange] = useState(() => metricRange(60))
   const data = query.data
   const stats = [
@@ -31,18 +33,23 @@ export default function Dashboard({ request, locale }: { request: RequestApi; lo
     [Clock3, 'Tool latency p95', fmt(data?.p95, ' ms', 1000)], [Layers, 'Relay queue depth', fmt(data?.queue_depth)],
   ] as const
   return <>
-    <div className="heading"><h1>{t(locale, 'Dashboard')}</h1><button className="button" onClick={() => { query.refresh(); setRange(metricRange(60)) }}>{t(locale, 'Refresh')}</button></div>
-    {query.error && <p className="notice" role="alert">{query.error}</p>}
-    <div className="stats overview-stats">{stats.map(([Icon, label, value]) => <article key={label} className="panel stat">
-      <Icon size={18} /><span>{t(locale, label)}</span><strong>{value}</strong>
-    </article>)}</div>
+    <div className="heading"><h1>{t(locale, 'Dashboard')}</h1>
+      <MetricWindow minutes={minutes} onChange={value => { setMinutes(value); setRange(metricRange(value)) }}
+        onRefresh={() => { query.refresh(); setRange(metricRange(minutes)) }} /></div>
+    <section aria-label="Overview" aria-busy={query.loading}>
+      {query.error && <p className="notice" role="alert">{query.error}</p>}
+      {query.loading && !data && <div className="panel"><DataState state="loading">{t(locale, 'Loading…')}</DataState></div>}
+      {data && <div className="overview-stats">{stats.map(([Icon, label, value]) => <article key={label} className="panel stat">
+        <span>{t(locale, label)}</span><div className="tile-icon"><Icon size={17} aria-hidden="true" /></div><strong>{value}</strong>
+      </article>)}</div>}
+    </section>
     <div className="metric-grid">
       <MetricChart name="requests" title="Request volume" suffix="/s" {...{request, range}} />
-      <MetricChart name="p95" title="Tool latency p95" suffix=" s" {...{request, range}} />
-      <MetricChart name="errors" title="Tool error ratio" suffix="" {...{request, range}} />
+      <MetricChart name="p95" title="Tool latency p95" suffix=" ms" scale={1000} {...{request, range}} />
+      <MetricChart name="errors" title="Tool error ratio" suffix="%" scale={100} {...{request, range}} />
       <MetricChart name="queue-lag" title="Relay queue lag" suffix=" B" {...{request, range}} showLegend />
     </div>
-    <div className="overview-lists">
+    {data && <div className="overview-lists">
       <section className="panel detail-panel"><h2>Top tools · last hour</h2>
         {data?.top_tools?.result?.length ? <ul>{data.top_tools.result.map((tool, index) => <li key={index}>
           <strong>{tool.metric.tool ?? 'Unknown tool'}</strong><span>{fmt(Number(tool.value?.[1]))}</span></li>)}</ul> : <p className="subtle">No tool samples</p>}
@@ -55,6 +62,6 @@ export default function Dashboard({ request, locale }: { request: RequestApi; lo
         {data?.alerts.length ? <ul>{data.alerts.map(alert => <li key={alert.id}><strong>{alert.rule_name}</strong>
           <span>{alert.message}</span></li>)}</ul> : <p className="subtle">No active alerts</p>}
       </section>
-    </div>
+    </div>}
   </>
 }

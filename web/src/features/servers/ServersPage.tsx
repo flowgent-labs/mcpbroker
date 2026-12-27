@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { modes } from '../../core/api'
 import type { Locale } from '../../shared/contract'
 import { t } from '../../shared/i18n'
+import DataState from '../../shared/DataState'
 import type { useServers } from './useServers'
 
 export default function ServersPage({ model, locale, onCreate, onOpen }: {
@@ -11,7 +12,7 @@ export default function ServersPage({ model, locale, onCreate, onOpen }: {
   onCreate: () => void
   onOpen: (name: string) => void
 }) {
-  const { servers, busy, search, setSearch, selection, setSelection, refresh, remove } = model
+  const { servers, busy, error, search, setSearch, selection, setSelection, refresh, remove } = model
   const label = (message: string) => t(locale, message)
   const [page, setPage] = useState(0)
   const filtered = servers.filter(server => server.name.toLowerCase().includes(search.toLowerCase()))
@@ -24,7 +25,7 @@ export default function ServersPage({ model, locale, onCreate, onOpen }: {
       <h1>{label('Virtual MCP Servers')}</h1>
       <button className="button primary" onClick={onCreate}><Plus size={18} />{label('Create')}</button>
     </div>
-    <section className="panel server-list" aria-label={label('MCP Servers')}>
+    <section className="panel server-list" aria-label={label('MCP Servers')} aria-busy={busy}>
       <div className="list-toolbar">
         <label className="search">
           <Search size={17} />
@@ -42,16 +43,17 @@ export default function ServersPage({ model, locale, onCreate, onOpen }: {
             <td>{modes[server.deployment].label}</td>
             <td><span className={'status ' + server.status}>{label(server.status)}</span></td>
             <td>{server.endpoint ? <a href={server.endpoint} target="_blank" rel="noreferrer">
-              {server.endpoint}<ExternalLink size={14} />
+              <span className="endpoint-text" title={server.endpoint}>{server.endpoint}</span><ExternalLink size={13} aria-hidden="true" />
             </a> : '—'}</td>
-            <td>{server.source === 'online' && !server.management_origin &&
+            <td className="action-cell">{server.source === 'online' && !server.management_origin &&
               <button className="link-button danger" disabled={busy} onClick={() => setSelection(server)}>
                 <Trash2 size={15} />{label('Delete')}
               </button>}
             </td>
           </tr>)}
-          {filtered.length === 0 && <tr>
-            <td className="empty" colSpan={5} role="status">{busy ? label('Loading…') : label('No MCP servers found')}</td>
+          {filtered.length === 0 && !error && <tr>
+            <td colSpan={5}><DataState state={busy ? 'loading' : 'empty'}>
+              {busy ? label('Loading…') : label('No MCP servers found')}</DataState></td>
           </tr>}
         </tbody>
       </table></div>

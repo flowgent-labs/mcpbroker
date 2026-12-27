@@ -313,7 +313,8 @@ jobs:
             ghcr.io/apache/flink-kubernetes-operator:1.13.0 ghcr.io/anomalyco/opencode:2.0.0 \
             envoyproxy/envoy:distroless-v1.36.4 \
             flink:2.2.2-java17 eclipse-temurin:22.0.2_9-jdk-jammy maven:3.9.9-eclipse-temurin-17 \
-            python:3.12.12-slim-bookworm prom/prometheus:v3.5.0 grafana/grafana:12.1.1; do
+            python:3.12.12-slim-bookworm prom/prometheus:v3.5.0 grafana/grafana:12.1.1 \
+            jaegertracing/all-in-one:1.76.0; do
             docker pull "$image"
           done
       - name: Run every Kubernetes verifier

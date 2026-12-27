@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import type { RequestApi } from '../../core/api'
+import { RefreshCw, Search } from 'lucide-react'
+import { modes, type Deployment, type RequestApi } from '../../core/api'
 import { useQuery } from '../../core/useQuery'
 import { pageTitle, type Page } from '../../shared/contract'
+import DataState from '../../shared/DataState'
 
 type Item = Record<string, unknown>
 const size = 25
@@ -9,7 +11,7 @@ const definitions: Partial<Record<Page, { path: string; columns: string[]; filte
   'native-tools': { path: '/catalog/native-tools', columns: ['server', 'name', 'backend', 'operation_id', 'enabled'], filter: 'filter' },
   'virtual-tools': { path: '/catalog/virtual-tools', columns: ['server', 'namespace', 'name', 'description', 'enabled'], filter: 'filter' },
   backends: { path: '/catalog/backends', columns: ['server', 'name', 'kind', 'endpoint', 'transport', 'status'], filter: 'filter' },
-  workloads: { path: '/deployments/workloads', columns: ['server', 'workload_name', 'deployer', 'namespace', 'status', 'endpoint', 'started_at', 'ended_at'], filter: 'server' },
+  workloads: { path: '/deployments/workloads', columns: ['server', 'workload_name', 'deployer', 'namespace', 'status', 'endpoint', 'started_at'], filter: 'server' },
   history: { path: '/deployments/history', columns: ['server', 'workload_name', 'event_type', 'created_at'], filter: 'server' },
   transports: { path: '/relay/transports', columns: ['name', 'kind', 'status'] },
   nodes: { path: '/relay/nodes', columns: ['node_id', 'role', 'transport', 'endpoint', 'status', 'last_heartbeat_at'], filter: 'filter' },
@@ -98,7 +100,17 @@ function Pipeline({ steps }: { steps: Item[] }) {
 function Display({ value, field }: { value: unknown; field: string }) {
   if (field === 'status') return <span className={'status ' + String(value)}>{String(value)}</span>
   if (typeof value === 'boolean') return <span className={'status ' + (value ? 'ready' : '')}>{value ? 'Enabled' : 'Disabled'}</span>
-  return <>{value == null || value === '' ? '—' : String(value)}</>
+  if (value == null || value === '') return <>—</>
+  const text = String(value)
+  if (field === 'deployer') return <span className="cell-token">{modes[text as Deployment]?.label ?? text}</span>
+  if (['kind', 'role', 'event_type'].includes(field)) return <span className="cell-token">{text}</span>
+  if (field === 'endpoint') return <span className="endpoint-text" title={text}>{text}</span>
+  if (['server', 'workload_name', 'namespace'].includes(field)) return <span className="identifier-text" title={text}>{text}</span>
+  if (field.endsWith('_at')) {
+    const timestamp = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/.exec(text)
+    if (timestamp) return <time className="table-time" title={text}>{timestamp[1]}<small>{timestamp[2]}</small></time>
+  }
+  return <>{text}</>
 }
 
 export default function Collections({ page, request, openServer }: { page: Page; request: RequestApi; openServer: (name: string) => void }) {
@@ -120,51 +132,53 @@ export default function Collections({ page, request, openServer }: { page: Page;
     finally { setPending('') }
   }
   return <section>
-    <div className="heading"><h1>{pageTitle[page]}</h1><button className="button" onClick={query.refresh}>Refresh</button></div>
+    <div className="heading"><h1>{pageTitle[page]}</h1><button className="button" onClick={query.refresh} disabled={query.loading}>
+      <RefreshCw size={15} aria-hidden="true" />Refresh</button></div>
     {error && <p className="notice" role="alert">{error}</p>}
-    <div className="panel">
-      {config.filter && <div className="list-toolbar"><label className="search"><input type="search"
+    <div className="panel" aria-busy={query.loading}>
+      {config.filter && <div className="list-toolbar"><label className="search"><Search size={15} aria-hidden="true" /><input type="search"
         aria-label={config.filter === 'server' ? 'Filter by server' : 'Filter results'}
         placeholder={config.filter === 'server' ? 'Filter by exact server name' : page === 'alerts' ? 'firing or resolved' : 'Filter results'}
         value={filter} onChange={event => { setFilter(event.target.value); setOffset(0); setExpanded('') }} /></label></div>}
-      {query.error && <p className="notice" role="alert">{query.error}</p>}
-      {query.loading && <p className="empty" role="status">Loading…</p>}
-      {query.data && <div className="table-scroll"><table>
-        <thead><tr>{config.columns.map(column => <th key={column}>{labels[column]}</th>)}<th>Actions</th></tr></thead>
+      {query.error && <DataState state="error">{query.error}</DataState>}
+      {query.loading && !query.data && <DataState state="loading">Loading…</DataState>}
+      {query.data && <div className="table-scroll"><table data-page={page}>
+        <thead><tr>{config.columns.map(column => <th key={column} data-column={column}>{labels[column]}</th>)}<th className="action-cell">Actions</th></tr></thead>
         <tbody>{query.data.map((item, index) => {
           const key = String(item.id ?? item.name ?? item.node_id ?? index) + String(item.server ?? '') + ':' + index
-          return <Fragment key={key}><tr>{config.columns.map(field => <td key={field}><Display value={item[field]} field={field} /></td>)}
-            <td className="row-actions">
+          const canManage = page === 'workloads' && item.status !== 'deleted' && item.source === 'online' && !item.management_owner
+          return <Fragment key={key}><tr>{config.columns.map(field => <td key={field} data-column={field}><Display value={item[field]} field={field} /></td>)}
+            <td className="action-cell"><div className="row-actions">
               <button className="link-button" aria-expanded={expanded === key} onClick={() => setExpanded(expanded === key ? '' : key)}>Details</button>
-              {page === 'workloads' && item.status !== 'deleted' && item.source === 'online' && !item.management_owner && <>
+            </div></td></tr>
+            {expanded === key && <tr className="table-details"><td colSpan={config.columns.length + 1}><div className="detail-content">
+              {canManage && <div className="row-actions" aria-label="Workload actions">
                 {(item.status === 'running' || item.status === 'failed') && <button className="button" disabled={pending !== ''}
                   onClick={() => { if (window.confirm('Stop this workload?')) void act(String(item.id), 'stop') }}>Stop</button>}
                 <button className="button" disabled={pending !== ''} onClick={() => void act(String(item.id), 'restart')}>Restart</button>
-                <button className="link-button" disabled={pending !== ''} onClick={() => {
+                <button className="button" disabled={pending !== ''} onClick={() => {
                   if (window.confirm('Restore the last successfully applied manifest?')) void act(String(item.id), 'rollback')
                 }}>Restore applied configuration</button>
-              </>}
-            </td></tr>
-            {expanded === key && <tr><td colSpan={config.columns.length + 1}>
+              </div>}
               {Array.isArray(item.pipeline) && <Pipeline steps={item.pipeline} />}
               {page === 'backends' && item.kind === 'command' && <section><h3>Command permissions</h3>
                 <JsonDetails value={(item.config as Item | undefined)?.permissions} /></section>}
               <JsonDetails value={item} />
               {typeof item.server === 'string' && ['virtual-tools', 'native-tools', 'backends'].includes(page) &&
-                <button className="button" onClick={() => openServer(String(item.server))}>
-                  {page === 'virtual-tools' ? 'Edit in server manifest' : 'Open server manifest'}</button>}
-            </td></tr>}
+                <div className="row-actions"><button className="button" onClick={() => openServer(String(item.server))}>
+                  {page === 'virtual-tools' ? 'Edit in server manifest' : 'Open server manifest'}</button></div>}
+            </div></td></tr>}
           </Fragment>
-        })}{!query.data.length && <tr><td className="empty" colSpan={config.columns.length + 1}>No records found</td></tr>}</tbody>
+        })}{!query.data.length && <tr><td colSpan={config.columns.length + 1}><DataState state="empty">No records found</DataState></td></tr>}</tbody>
       </table></div>}
-      {page !== 'transports' && <div className="list-toolbar" aria-label="Pagination">
-        <button className="button" disabled={offset === 0} onClick={() => setOffset(offset - size)}>Previous</button>
-        <button className="button" disabled={(query.data?.length || 0) < size} onClick={() => setOffset(offset + size)}>Next</button>
+      {page !== 'transports' && (offset > 0 || (query.data?.length ?? 0) === size) && <div className="list-toolbar" aria-label="Pagination">
+        <button className="button" disabled={offset === 0 || query.loading} onClick={() => setOffset(offset - size)}>Previous</button>
+        <button className="button" disabled={query.loading || (query.data?.length || 0) < size} onClick={() => setOffset(offset + size)}>Next</button>
       </div>}
     </div>
-    {page === 'alerts' && <details className="panel detail-panel" onToggle={event => setExternal(event.currentTarget.open)}>
+    {page === 'alerts' && <details className="panel detail-panel collection-external" onToggle={event => setExternal(event.currentTarget.open)}>
       <summary>Alertmanager</summary>
-      {externalAlerts.loading && <p role="status">Loading…</p>}
+      {externalAlerts.loading && <DataState state="loading">Loading alerts…</DataState>}
       {externalAlerts.error && <p className="notice" role="alert">{externalAlerts.error}</p>}
       {externalAlerts.data && (externalAlerts.data.length ? <JsonDetails value={externalAlerts.data} /> : <p>No external alerts</p>)}
     </details>}

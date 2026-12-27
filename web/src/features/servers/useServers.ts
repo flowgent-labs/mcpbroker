@@ -3,7 +3,7 @@ import type { RequestApi, Server } from '../../core/api'
 
 export function useServers(request: RequestApi, enabled: boolean) {
   const [servers, setServers] = useState<Server[]>([])
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [selection, setSelection] = useState<Server | null>(null)

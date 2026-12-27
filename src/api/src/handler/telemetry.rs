@@ -89,7 +89,10 @@ impl Telemetry {
     }
 
     async fn download(request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
-        let mut response = request.send().await?.error_for_status()?;
+        Self::read_body(request.send().await?.error_for_status()?).await
+    }
+
+    async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             ensure!(
@@ -257,19 +260,19 @@ impl TraceFilter {
         .bounds()?;
         let mut params = vec![
             (
-                "query.serviceName".into(),
+                "query.service_name".into(),
                 self.service.clone().unwrap_or_else(|| "mcpbroker".into()),
             ),
             (
-                "query.startTimeMin".into(),
+                "query.start_time_min".into(),
                 DateTime::from_timestamp(start, 0).unwrap().to_rfc3339(),
             ),
             (
-                "query.startTimeMax".into(),
+                "query.start_time_max".into(),
                 DateTime::from_timestamp(end, 0).unwrap().to_rfc3339(),
             ),
             (
-                "query.numTraces".into(),
+                "query.num_traces".into(),
                 self.limit.unwrap_or(20).clamp(1, 50).to_string(),
             ),
         ];
@@ -278,12 +281,12 @@ impl TraceFilter {
                 return Err(ApiError::bad("invalid minimum duration"));
             }
             params.push((
-                "query.durationMin".into(),
+                "query.duration_min".into(),
                 format!("{}.{:03}s", duration / 1000, duration % 1000),
             ));
         }
         if let Some(operation) = &self.operation {
-            params.push(("query.operationName".into(), operation.clone()));
+            params.push(("query.operation_name".into(), operation.clone()));
         }
         let attrs: BTreeMap<_, _> = [
             ("mcp.server", &self.server),
@@ -318,10 +321,15 @@ pub async fn traces(
         .request(&client.settings.jaeger, "api/v3/traces")
         .map_err(unavailable)?
         .query(&filter.params()?);
-    Ok(Json(json!(read_traces(
-        &Telemetry::download(request).await.map_err(unavailable)?
-    )
-    .map_err(unavailable)?)))
+    let response = request
+        .send()
+        .await
+        .map_err(|error| unavailable(error.into()))?;
+    let status = response.status();
+    let body = Telemetry::read_body(response).await.map_err(unavailable)?;
+    Ok(Json(json!(
+        read_trace_search(status, &body).map_err(unavailable)?
+    )))
 }
 
 pub async fn trace(
@@ -339,6 +347,17 @@ pub async fn trace(
         &Telemetry::download(request).await.map_err(unavailable)?
     )
     .map_err(unavailable)?)))
+}
+
+fn read_trace_search(status: StatusCode, bytes: &[u8]) -> Result<Vec<Value>> {
+    if status == StatusCode::NOT_FOUND {
+        let message: Value = serde_json::from_slice(bytes)?;
+        if message["error"]["message"] == "No traces found" {
+            return Ok(Vec::new());
+        }
+    }
+    ensure!(status.is_success(), "Jaeger search failed with {status}");
+    read_traces(bytes)
 }
 
 fn read_traces(bytes: &[u8]) -> Result<Vec<Value>> {
@@ -421,8 +440,10 @@ mod tests {
                 }))
                 .route("/monitor/api/v3/traces",get(|Query(query): Query<BTreeMap<String,String>>| async move {
                     let attributes: Value = serde_json::from_str(&query["query.attributes"]).unwrap();
-                    assert_eq!(query["query.serviceName"],"mcpbroker");
-                    assert_eq!(query["query.durationMin"],"0.200s");
+                    assert_eq!(query["query.service_name"],"mcpbroker");
+                    assert!(query.contains_key("query.start_time_min"));
+                    assert!(query.contains_key("query.start_time_max"));
+                    assert_eq!(query["query.duration_min"],"0.200s");
                     assert_eq!(attributes["mcp.tool"],"select");
                     assert_eq!(attributes["mcp.outcome"],"success");
                     Json(json!({"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name",
@@ -459,9 +480,23 @@ mod tests {
             .request(&telemetry.settings.jaeger, "api/v3/traces")
             .unwrap()
             .query(&params);
-        let result = read_traces(&Telemetry::download(query).await.unwrap()).unwrap();
+        let response = query.send().await.unwrap();
+        let status = response.status();
+        let result =
+            read_trace_search(status, &Telemetry::read_body(response).await.unwrap()).unwrap();
         assert_eq!(result[0]["spans"][0]["service"], "mcpbroker");
         assert!(!result[0].to_string().contains("fixture-token"));
         server.abort();
+    }
+
+    #[test]
+    fn jaeger_no_traces_is_an_empty_search_result() {
+        assert!(read_trace_search(
+            StatusCode::NOT_FOUND,
+            br#"{"error":{"message":"No traces found"}}"#
+        )
+        .unwrap()
+        .is_empty());
+        assert!(read_trace_search(StatusCode::NOT_FOUND, b"404 page not found").is_err());
     }
 }

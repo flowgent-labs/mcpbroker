@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Network } from 'lucide-react'
+import { ChevronRight, Menu, Network, X } from 'lucide-react'
 import { api, type Settings } from './core/api'
 import { authguard, RemoteBoundary } from './federation/authguard'
 import { locales, pageTitle, type Locale, type Page, type Theme } from './shared/contract'
@@ -7,6 +7,7 @@ import { t } from './shared/i18n'
 import { openHostedLogin, useHostedSession, useSession } from './core/oidc'
 import ProfileMenu from './shared/ProfileMenu'
 import SidebarMenu from './shared/SidebarMenu'
+import DataState from './shared/DataState'
 import Wizard from './features/servers/Wizard'
 import ServersPage from './features/servers/ServersPage'
 import { useServers } from './features/servers/useServers'
@@ -31,6 +32,7 @@ export default function App() {
   const route = currentRoute(path)
   const [settings, setSettings] = useState<Settings>()
   const [error, setError] = useState('')
+  const [navigationOpen, setNavigationOpen] = useState(false)
   const [locale, setLocale] = useState<Locale>(() => {
     const saved = localStorage.getItem('mcpbroker.locale')
     return saved && Object.hasOwn(locales, saved) ? saved as Locale : 'en_US'
@@ -57,6 +59,7 @@ export default function App() {
     if (next === 'access' && path !== routes.access) previousWorkspace.current = path
     window.history.pushState(null, '', routes[next])
     setPath(routes[next])
+    setNavigationOpen(false)
   }, [path])
   const returnToWorkspace = () => {
     window.history.pushState(null, '', previousWorkspace.current)
@@ -85,7 +88,7 @@ export default function App() {
   const page: Page = route === 'detail' || route === 'create' || route === 'access' ? 'servers' : route
   const accessMode = route === 'access' && integration && authorized
   const unavailable = <p role="status">{label('AuthGuard is unavailable')}</p>
-  const loading = <p role="status">{label('Loading…')}</p>
+  const loading = <DataState state="loading">{label('Loading…')}</DataState>
   const menuItems = integration && (remote ? <>
     <RemoteBoundary fallback={unavailable}><Suspense fallback={loading}>
       <remote.Theme {...remoteProps} authguard_on_theme_change={setTheme} />
@@ -99,20 +102,30 @@ export default function App() {
   </> : unavailable)
 
   return <div className={'shell' + (accessMode ? ' access-shell' : '')}>
-    {!accessMode && <aside className="sidebar">
-      <a href="/" className="brand"><span><Network size={22} /></span><strong>MCP Broker</strong></a>
+    {!accessMode && <aside className="sidebar" id="console-navigation" data-open={navigationOpen}
+      onKeyDown={event => { if (event.key === 'Escape') setNavigationOpen(false) }}>
+      <div className="sidebar-header">
+        <a href="/" className="brand"><span><Network size={20} aria-hidden="true" /></span><strong>MCPBroker</strong></a>
+        <button className="navigation-toggle" type="button" aria-expanded={navigationOpen} aria-controls="console-navigation"
+          aria-label={navigationOpen ? 'Close navigation' : 'Open navigation'} onClick={() => setNavigationOpen(open => !open)}>
+          {navigationOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </div>
       <SidebarMenu page={page} locale={locale} onNavigate={navigate} />
     </aside>}
     <div className="workspace">
       <header className="topbar">
-        <div>{label(accessMode ? 'Access management' : pageTitle[page])}</div>
+        <div className="topbar-location">
+          {!accessMode && <><button className="link-button" onClick={() => navigate('dashboard')}>Console</button><ChevronRight size={14} aria-hidden="true" /></>}
+          <span>{label(accessMode ? 'Access management' : pageTitle[page])}</span>
+        </div>
         <ProfileMenu key={path} locale={locale} theme={theme} onLocale={setLocale} onTheme={setTheme}
           items={menuItems || undefined}
           sessionItem={authorized && auth.signOut && <button onClick={auth.signOut}>{label('Sign out')}</button>} />
       </header>
       <main>
         {(error || auth.error || servers.error) && <p role="alert" className="notice">{error || auth.error || servers.error}</p>}
-        {!settings || !auth.ready ? loading : !authorized ? <section className="panel sign-in">
+        {!settings || !auth.ready ? (error ? null : loading) : !authorized ? <section className="panel sign-in">
           <h1>{label('Sign in')}</h1>
           {auth.signIn ? <button className="button primary" onClick={auth.signIn}>{label('Sign in')}</button> : <p className="notice">OIDC client_id is required.</p>}
         </section> : route === 'access' ? <section>
