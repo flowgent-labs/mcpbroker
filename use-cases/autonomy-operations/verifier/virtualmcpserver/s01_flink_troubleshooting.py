@@ -239,8 +239,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     "rules": {
                         "kubectl": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
                                     "argv": [
-                                        [*scoped, "--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "-o", "json"],
-                                        [*scoped, "--request-timeout=15s", "get", "deployments.apps", "-o", "wide"],
+                                        [*scoped, "--request-timeout=15s", "--context=troubleshooting",
+                                         "get", "flinkdeployments.flink.apache.org", "-o", "json"],
+                                        [*scoped, "--request-timeout=15s", "--context=troubleshooting",
+                                         "get", "deployments.apps", "-o", "wide"],
                                     ]},
                         "kubectl_flink": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
                         "argv": [
@@ -347,11 +349,14 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 for tool in spec["virtualTools"]:
                     tool["enabled"] = True
                     tool["inputSchema"]["properties"]["namespace"].update(enum=[namespace], default=namespace)
-                    tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
                     if tool["name"].endswith("_list"):
-                        command = tool["pipeline"][1]["spec"]
+                        tool["inputSchema"]["properties"]["kube_context"].update(
+                            enum=["troubleshooting"], default="troubleshooting")
+                        command = tool["pipeline"][0]["spec"]
                         command["backend_ref"] = "flink-lifecycle"
                         command["invoke"].pop("env", None)
+                    else:
+                        tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
             self.release.apply(resource)
             resource_name = resource["metadata"]["name"]
             self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{resource_name}", "--timeout=220s")

@@ -1,5 +1,5 @@
 # Adapted from MCPFather's k8s-basic-diagnosis-example-config.yaml.
-# Run with a dedicated read-only kubeconfig scoped to the target cluster.
+# Configure the Relay's dedicated read-only kubeconfig and an enum of approved contexts.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -42,21 +42,21 @@ spec:
         properties:
           namespace: &id007
             type: string
+            maxLength: 63
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
             enum: &id001
-                  - workloads
-                  - flink
-            default: workloads
+              - &default_namespace workloads
+              - flink
+            default: *default_namespace
+          kube_context: &read_context
+            type: string
+            description: Approved read-only Relay kubeconfig context. An empty choice uses the Relay's current context.
+            enum: [&default_context '', platform-dev, platform-sit]
+            default: *default_context
+            maxLength: 253
+            pattern: '^([A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9]|[A-Za-z0-9])?$'
         additionalProperties: false
       pipeline:
-        - &id003
-          id: namespace
-          kind: jq
-          spec:
-            from: $input
-            vars:
-              allowed: *id001
-            expr: .namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is
-              not configured for diagnostics") end
         - id: result
           kind: command
           spec:
@@ -64,11 +64,11 @@ spec:
             invoke:
               command: kubectl
               env: &id004
-                KUBECONFIG: $HOME/.kube/config.gke.myproject_automation
                 KUBE_LOG_LEVEL: '1'
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - deployments.apps
                 - -o
@@ -84,7 +84,6 @@ spec:
       annotations: *id002
       inputSchema: *id006
       pipeline:
-        - *id003
         - id: result
           kind: command
           spec:
@@ -93,8 +92,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - pods
                 - -o
@@ -113,6 +113,7 @@ spec:
               - deployment
         properties:
           namespace: *id007
+          kube_context: *read_context
           pod: &id008
             type: string
             maxLength: 253
@@ -149,7 +150,6 @@ spec:
             default: true
         additionalProperties: false
       pipeline:
-        - *id003
         - id: log_target
           kind: jq
           spec:
@@ -185,8 +185,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - logs
                 - '{{.log_target.target}}'
                 - --container={{.log_target.container}}
@@ -203,7 +204,6 @@ spec:
       annotations: *id002
       inputSchema: *id006
       pipeline:
-        - *id003
         - id: result
           kind: command
           spec:
@@ -212,8 +212,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - events
                 - --sort-by=.metadata.creationTimestamp
@@ -224,7 +225,6 @@ spec:
       annotations: *id002
       inputSchema: *id006
       pipeline:
-        - *id003
         - id: result
           kind: command
           spec:
@@ -233,8 +233,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - gateways.gateway.networking.k8s.io
                 - -o
@@ -246,7 +247,6 @@ spec:
       annotations: *id002
       inputSchema: *id006
       pipeline:
-        - *id003
         - id: result
           kind: command
           spec:
@@ -255,8 +255,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - httproutes.gateway.networking.k8s.io
                 - -o

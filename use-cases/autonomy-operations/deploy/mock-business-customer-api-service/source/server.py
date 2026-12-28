@@ -14,6 +14,11 @@ class UpstreamApi(BaseHTTPRequestHandler):
     RETRIES = set()
     RETRY_LOCK = Lock()
     FILE_BYTES = bytes([0, 1, 127, 128, 255, 10])
+    CLICKHOUSE_ENDPOINTS = {
+        "/clickhouse/platdev/mcp": "etl_dev",
+        "/clickhouse/platsit/mcp": "etl_sit",
+        "/clickhouse/platuat/mcp": "etl_uat",
+    }
     CLICKHOUSE_COLUMNS = [
         {"name": "job_name", "type": "String", "default_kind": "", "default_expression": ""},
         {"name": "status", "type": "LowCardinality(String)", "default_kind": "", "default_expression": ""},
@@ -25,6 +30,8 @@ class UpstreamApi(BaseHTTPRequestHandler):
         "WHERE database = 'etl_uat' AND table = 'job_runs' ORDER BY position LIMIT 100": CLICKHOUSE_COLUMNS,
         "SELECT name, type, default_kind, default_expression FROM system.columns "
         "WHERE database = 'etl_dev' AND table = 'job_runs' ORDER BY position LIMIT 100": CLICKHOUSE_COLUMNS,
+        "SELECT name, type, default_kind, default_expression FROM system.columns "
+        "WHERE database = 'etl_sit' AND table = 'job_runs' ORDER BY position LIMIT 100": CLICKHOUSE_COLUMNS,
         "SELECT `status`, `version_id`, count() AS row_count FROM `etl_uat`.`job_runs` "
         "GROUP BY `status`, `version_id` ORDER BY `version_id` ASC LIMIT 2":
             [{"status": "failed", "version_id": 7, "row_count": 1}],
@@ -37,6 +44,8 @@ class UpstreamApi(BaseHTTPRequestHandler):
             [{"status": "failed", "job_name": "settlement"}],
         "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `version_id` DESC LIMIT 2":
             [{"job_name": "settlement", "status": "failed", "started_at": "2026-12-25 10:00:00"}],
+        "SELECT `job_name`, `status`, `started_at` FROM `etl_sit`.`job_runs` ORDER BY `version_id` DESC LIMIT 2":
+            [{"job_name": "settlement-sit", "status": "running", "started_at": "2026-12-25 10:00:00"}],
     }
 
     def reply(self, status, value, headers=None):
@@ -94,9 +103,13 @@ class UpstreamApi(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 return
         if path == "/nexus/service/rest/v1/search":
+            repository = parse_qs(request.query).get("repository", [None])[0]
+            versions = {"releases": "2.4.1", "snapshots": "2.4.2-SNAPSHOT"}
+            if repository not in versions:
+                return self.reply(400, {"error": "expected an approved Maven repository"})
             return self.reply(200, {"items": [{
                 "group": "com.example.payments", "name": "clearing-client",
-                "version": "2.4.1", "repository": "releases", "assets": [],
+                "version": versions[repository], "repository": repository, "assets": [],
             }]})
         if path == "/iq/api/v2/applications/payments/reports/settlement-scan/policy":
             return self.reply(200, {"application": {"id": "settlement"}, "components": []})
@@ -133,7 +146,8 @@ class UpstreamApi(BaseHTTPRequestHandler):
                 if part.get_param("name", header="content-disposition") == "file"] != [self.FILE_BYTES]:
                 return self.reply(400, {"error": "uploaded bytes did not match the fixture"})
             return self.reply(200, {"session": self.headers.get("X-MCP-Session-ID"), "size": len(self.FILE_BYTES)})
-        if self.path != "/clickhouse/mcp":
+        database = self.CLICKHOUSE_ENDPOINTS.get(self.path)
+        if not database:
             return self.reply(404, {})
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         method = message["method"]
@@ -150,6 +164,8 @@ class UpstreamApi(BaseHTTPRequestHandler):
         elif method == "tools/call":
             params = message["params"]
             query = " ".join(params["arguments"]["query"].split())
+            if f"FROM `{database}`." not in query and f"WHERE database = '{database}'" not in query:
+                return self.reply(400, {"error": "query target does not match the ClickHouse environment"})
             rows = self.CLICKHOUSE_QUERIES.get(query)
             if params["name"] != "run_query" or rows is None:
                 return self.reply(200, {"jsonrpc": "2.0", "id": message["id"],

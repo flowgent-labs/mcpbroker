@@ -109,17 +109,17 @@ spec:
             description: Columns to return and group by. Configure the allowed columns for the target table.
             items:
               type: string
-              enum: &diagnostic_column_names [trace_id, version_id, business_date]
+              enum: &diagnostic_column_names [trace_id, &default_version version_id, business_date]
             minItems: 1
             uniqueItems: true
             default: *diagnostic_column_names
           order_columns: &order_columns
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [version_id]}
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [*default_version]}
             uniqueItems: true
             maxItems: 8
-            default: [version_id]
+            default: [*default_version]
           order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
           filter: &filter
             type: object

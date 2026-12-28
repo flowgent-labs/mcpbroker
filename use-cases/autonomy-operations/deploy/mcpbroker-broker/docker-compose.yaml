@@ -29,6 +29,7 @@ x-broker-fixture: &broker-fixture
             sonarqube)
                 sed -i \
                     -e 's|https://sonarqube.example.com|http://mock-business-customer-api-service:8080|' \
+                    -e 's|enum: \[rengine\]|enum: [demo, qa, retry-project]|' \
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
                     -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
                     -e '/^        env: SONARQUBE_TOKEN$$/d' \

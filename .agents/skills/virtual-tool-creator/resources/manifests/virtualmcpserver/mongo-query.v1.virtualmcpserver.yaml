@@ -6,16 +6,25 @@ metadata:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
   backends:
-    - name: mongo
+    - &mongo_backend
+      name: &mongo_platdev mongo_platdev
       kind: database
       dialect: mongodb
-      endpoint: mongodb://mongo.internal:27017
+      endpoint: mongodb://mongo.platdev.internal:27017
       database: operations
       tls: {enabled: true, verify: true}
-      auth:
+      auth: &mongo_auth
         mode: password
         username: mcp_reader
-        password_env: MONGO_QUERY_PASSWORD
+        password_env: MONGO_QUERY_PASSWORD_PLATDEV
+    - <<: *mongo_backend
+      name: &mongo_platsit mongo_platsit
+      endpoint: mongodb://mongo.platsit.internal:27017
+      auth: {<<: *mongo_auth, password_env: MONGO_QUERY_PASSWORD_PLATSIT}
+    - <<: *mongo_backend
+      name: &mongo_platuat mongo_platuat
+      endpoint: mongodb://mongo.platuat.internal:27017
+      auth: {<<: *mongo_auth, password_env: MONGO_QUERY_PASSWORD_PLATUAT}
   sql_acls:
     - name: collection_read
       expr: |
@@ -24,7 +33,8 @@ spec:
             || (mongo.verb == 'find'
                 && ('*' in allowed_collections || mongo.collection in allowed_collections)))
   virtualTools:
-    - name: mongo_list_collections
+    - &mongo_collections
+      name: mongo_list_collections_platdev
       description: List collections and views visible to the configured role within the approved collection scope.
       annotations: &read_only {readOnlyHint: true}
       inputSchema:
@@ -34,21 +44,24 @@ spec:
         properties:
           limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
       pipeline:
-        - id: result
+        - &mongo_collections_step
+          id: result
           kind: mongo
-          spec:
-            backend_ref: mongo
+          spec: &mongo_collections_step_spec
+            backend_ref: *mongo_platdev
             sql_acl_ref: collection_read
             # Use exact collection names here to narrow the database role's grants.
             allowed_collections: &collections ['*']
             query: {operation: list_collections, limit: $input.limit}
             timeout: 10s
             maxResponseBytes: 262144
-        - id: done
+        - &mongo_collections_return
+          id: done
           kind: return
           spec: {from: $result, expr: '.rows | map(.name)'}
 
-    - name: mongo_find_documents
+    - &mongo_find
+      name: mongo_find_documents_platdev
       description: Find matching documents with optional field selection and sorted pagination.
       annotations: *read_only
       inputSchema:
@@ -80,10 +93,10 @@ spec:
           order_columns:
             type: array
             description: Sort fields in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$', enum: [version_id]}
+            items: {type: string, pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$', enum: [&mongo_version version_id]}
             uniqueItems: true
             maxItems: 8
-            default: [version_id]
+            default: [*mongo_version]
           order_direction: {type: string, enum: [desc, asc], default: desc}
           limit: *limit
           offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
@@ -91,7 +104,8 @@ spec:
           - if: {required: [offset], properties: {offset: {minimum: 1}}}
             then: {properties: {order_columns: {minItems: 1}}}
       pipeline:
-        - id: request
+        - &mongo_find_request
+          id: request
           kind: jq
           spec:
             from: $input
@@ -100,15 +114,45 @@ spec:
               + (if .order_columns | length > 0
                  then {sort: {fields: .order_columns, direction: .order_direction}}
                  else {} end)
-        - id: result
+        - &mongo_find_step
+          id: result
           kind: mongo
-          spec:
-            backend_ref: mongo
+          spec: &mongo_find_step_spec
+            backend_ref: *mongo_platdev
             sql_acl_ref: collection_read
             allowed_collections: *collections
             query: $request
             timeout: 10s
             maxResponseBytes: 262144
-        - id: done
+        - &mongo_find_return
+          id: done
           kind: return
           spec: {from: $result, expr: '.rows'}
+
+    - <<: *mongo_collections
+      name: mongo_list_collections_platsit
+      pipeline:
+        - <<: *mongo_collections_step
+          spec: {<<: *mongo_collections_step_spec, backend_ref: *mongo_platsit}
+        - *mongo_collections_return
+    - <<: *mongo_find
+      name: mongo_find_documents_platsit
+      pipeline:
+        - *mongo_find_request
+        - <<: *mongo_find_step
+          spec: {<<: *mongo_find_step_spec, backend_ref: *mongo_platsit}
+        - *mongo_find_return
+
+    - <<: *mongo_collections
+      name: mongo_list_collections_platuat
+      pipeline:
+        - <<: *mongo_collections_step
+          spec: {<<: *mongo_collections_step_spec, backend_ref: *mongo_platuat}
+        - *mongo_collections_return
+    - <<: *mongo_find
+      name: mongo_find_documents_platuat
+      pipeline:
+        - *mongo_find_request
+        - <<: *mongo_find_step
+          spec: {<<: *mongo_find_step_spec, backend_ref: *mongo_platuat}
+        - *mongo_find_return

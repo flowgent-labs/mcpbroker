@@ -16,6 +16,9 @@ paths:
         in: query
         required: true
         schema: *id001
+      - name: repository
+        in: query
+        schema: *id001
       - name: format
         in: query
         schema: *id001

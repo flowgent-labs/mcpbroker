@@ -44,11 +44,13 @@ spec:
         properties:
           applicationPublicId:
             type: string
-            default: your_project
+            enum: [your_project, payments]
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
             description: Sonatype IQ application public id.
           scanId:
             type: string
-            default: b3a29500a885473ca6b4b5c759c39bf2
+            examples: [b3a29500a885473ca6b4b5c759c39bf2]
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
             description: Report id / scan id to inspect.
           minThreatLevel:
             type: integer
@@ -61,6 +63,7 @@ spec:
             default: false
             description: Include waived policy violations and non-Open Security vulnerabilities. When false,
               return only current Open issues.
+        additionalProperties: false
       pipeline:
         - id: policyPath
           kind: jq

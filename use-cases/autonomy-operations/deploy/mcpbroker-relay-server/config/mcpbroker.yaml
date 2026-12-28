@@ -33,9 +33,17 @@ relayer:
     sonatype-nexus-mcp:
       kind: upstream
       url: http://sonatype-nexus-mcp:8081/mcp
-    clickhouse-mcp:
+    clickhouse-mcp_platdev:
       kind: upstream
-      url: http://mock-business-customer-api-service:8080/clickhouse/mcp
+      url: http://mock-business-customer-api-service:8080/clickhouse/platdev/mcp
+      strip_meta: false
+    clickhouse-mcp_platsit:
+      kind: upstream
+      url: http://mock-business-customer-api-service:8080/clickhouse/platsit/mcp
+      strip_meta: false
+    clickhouse-mcp_platuat:
+      kind: upstream
+      url: http://mock-business-customer-api-service:8080/clickhouse/platuat/mcp
       strip_meta: false
     cloud-command:
       kind: command

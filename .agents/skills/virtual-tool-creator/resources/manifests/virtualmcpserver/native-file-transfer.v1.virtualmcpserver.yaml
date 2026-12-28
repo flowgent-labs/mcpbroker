@@ -1,3 +1,4 @@
+# Integration fixture. Replace both the OpenAPI operations and backend configuration for a real file service.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:

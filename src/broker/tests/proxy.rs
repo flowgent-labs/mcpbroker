@@ -21,7 +21,7 @@ use mcpbroker_common::{
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-const NAME: &str = "clickhouse_select_top";
+const NAME: &str = "clickhouse_select_top_platdev";
 const SESSION: &str = "clickhouse-session";
 const PROTOCOL: &str = "2025-03-26";
 const SELECT: &str =
@@ -61,7 +61,7 @@ async fn verify_clickhouse_proxy() {
         .spec
         .backends
         .iter_mut()
-        .find(|backend| backend.name == "clickhouse-mcp")
+        .find(|backend| backend.name == "clickhouse-mcp_platdev")
         .unwrap();
     backend.endpoint = format!("http://{address}/mcp");
     backend.transport = Some("local".into());
@@ -116,7 +116,7 @@ async fn verify_clickhouse_proxy() {
         .await
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3, "{listed}");
+    assert_eq!(tools.len(), 9, "{listed}");
     let top = tools.iter().find(|tool| tool["name"] == NAME).unwrap();
     assert_eq!(top["inputSchema"]["additionalProperties"], false);
     assert!(top["inputSchema"]["required"]

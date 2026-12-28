@@ -6,16 +6,25 @@ metadata:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
   backends:
-    - name: postgres
+    - &postgres_backend
+      name: &postgres_platdev postgres_platdev
       kind: database
       dialect: postgres
-      endpoint: postgresql://postgres.internal:5432
+      endpoint: postgresql://postgres.platdev.internal:5432
       database: operations
       tls: {enabled: true, verify: true}
-      auth:
+      auth: &postgres_auth
         mode: password
         username: mcp_reader
-        password_env: POSTGRES_QUERY_PASSWORD
+        password_env: POSTGRES_QUERY_PASSWORD_PLATDEV
+    - <<: *postgres_backend
+      name: &postgres_platsit postgres_platsit
+      endpoint: postgresql://postgres.platsit.internal:5432
+      auth: {<<: *postgres_auth, password_env: POSTGRES_QUERY_PASSWORD_PLATSIT}
+    - <<: *postgres_backend
+      name: &postgres_platuat postgres_platuat
+      endpoint: postgresql://postgres.platuat.internal:5432
+      auth: {<<: *postgres_auth, password_env: POSTGRES_QUERY_PASSWORD_PLATUAT}
   sql_acls:
     - name: catalog_read
       expr: |
@@ -32,7 +41,8 @@ spec:
         && sql.tables.all(table, table in allowed_tables)
         && sql.functions.all(fn, fn == 'cast')
   virtualTools:
-    - name: postgres_list_tables
+    - &postgres_tables
+      name: postgres_list_tables_platdev
       description: List tables and views visible to the configured read-only role in an approved schema.
       annotations: &read_only {readOnlyHint: true}
       inputSchema:
@@ -40,10 +50,11 @@ spec:
         required: [limit]
         additionalProperties: false
         properties:
-          schema: &schema {type: string, enum: [public], default: public}
+          schema: &schema {type: string, enum: [&default_schema public], default: *default_schema}
           limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
       pipeline:
-        - id: request
+        - &postgres_list_request
+          id: request
           kind: jq
           spec:
             from: $input
@@ -52,10 +63,11 @@ spec:
                 query: "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name LIMIT \(.limit)",
                 parameters: [.schema]
               }
-        - id: result
+        - &postgres_catalog
+          id: result
           kind: sql
-          spec: &catalog_query
-            backend_ref: postgres
+          spec: &postgres_catalog_spec
+            backend_ref: *postgres_platdev
             sql_acl_ref: catalog_read
             allowed_tables: [information_schema.tables, information_schema.columns]
             query: $request.query
@@ -66,8 +78,8 @@ spec:
           id: done
           kind: return
           spec: {from: $result, expr: '.rows'}
-
-    - name: postgres_describe_table
+    - &postgres_describe
+      name: postgres_describe_table_platdev
       description: Inspect column order, data types, nullability, and defaults for a visible table or view.
       annotations: *read_only
       inputSchema:
@@ -79,7 +91,8 @@ spec:
           table: &identifier {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
           limit: *limit
       pipeline:
-        - id: request
+        - &postgres_describe_request
+          id: request
           kind: jq
           spec:
             from: $input
@@ -88,12 +101,10 @@ spec:
                 query: "SELECT ordinal_position, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position LIMIT \(.limit)",
                 parameters: [.schema, .table]
               }
-        - id: result
-          kind: sql
-          spec: *catalog_query
+        - *postgres_catalog
         - *return_rows
-
-    - name: postgres_select_rows
+    - &postgres_rows
+      name: postgres_select_rows_platdev
       description: Read rows from an approved table or view with column selection, filters, and sorted pagination.
       annotations: *read_only
       inputSchema:
@@ -126,10 +137,10 @@ spec:
           order_columns:
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [version_id]}
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [&postgres_version version_id]}
             uniqueItems: true
             maxItems: 8
-            default: [version_id]
+            default: [*postgres_version]
           order_direction: {type: string, enum: [desc, asc], default: desc}
           limit: *limit
           offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
@@ -137,7 +148,8 @@ spec:
           - if: {required: [offset], properties: {offset: {minimum: 1}}}
             then: {properties: {order_columns: {minItems: 1}}}
       pipeline:
-        - id: request
+        - &postgres_row_request
+          id: request
           kind: jq
           spec:
             from: $input
@@ -169,10 +181,11 @@ spec:
                   query: "SELECT \($projection) FROM \($table)\($filter)\($sort) LIMIT \(.limit) OFFSET \(.offset)",
                   parameters: ($bound | map(.value | tostring))
                 }
-        - id: result
+        - &postgres_rows_step
+          id: result
           kind: sql
-          spec:
-            backend_ref: postgres
+          spec: &postgres_rows_step_spec
+            backend_ref: *postgres_platdev
             sql_acl_ref: table_read
             # The database role controls which objects and columns in the schema can be read.
             allowed_tables: [public.*]
@@ -182,4 +195,48 @@ spec:
             parameters: $request.parameters
             timeout: 10s
             maxResponseBytes: 262144
+        - *return_rows
+
+    - <<: *postgres_tables
+      name: postgres_list_tables_platsit
+      pipeline:
+        - *postgres_list_request
+        - &catalog_platsit
+          <<: *postgres_catalog
+          spec: {<<: *postgres_catalog_spec, backend_ref: *postgres_platsit}
+        - *return_rows
+    - <<: *postgres_describe
+      name: postgres_describe_table_platsit
+      pipeline:
+        - *postgres_describe_request
+        - *catalog_platsit
+        - *return_rows
+    - <<: *postgres_rows
+      name: postgres_select_rows_platsit
+      pipeline:
+        - *postgres_row_request
+        - <<: *postgres_rows_step
+          spec: {<<: *postgres_rows_step_spec, backend_ref: *postgres_platsit}
+        - *return_rows
+
+    - <<: *postgres_tables
+      name: postgres_list_tables_platuat
+      pipeline:
+        - *postgres_list_request
+        - &catalog_platuat
+          <<: *postgres_catalog
+          spec: {<<: *postgres_catalog_spec, backend_ref: *postgres_platuat}
+        - *return_rows
+    - <<: *postgres_describe
+      name: postgres_describe_table_platuat
+      pipeline:
+        - *postgres_describe_request
+        - *catalog_platuat
+        - *return_rows
+    - <<: *postgres_rows
+      name: postgres_select_rows_platuat
+      pipeline:
+        - *postgres_row_request
+        - <<: *postgres_rows_step
+          spec: {<<: *postgres_rows_step_spec, backend_ref: *postgres_platuat}
         - *return_rows
