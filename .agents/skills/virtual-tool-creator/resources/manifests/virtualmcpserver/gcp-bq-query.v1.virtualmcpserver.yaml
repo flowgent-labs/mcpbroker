@@ -44,6 +44,7 @@ spec:
           - dataset
           - location
           - table_name
+          - limit
         properties:
           project_id: &id004
             type: string
@@ -59,6 +60,7 @@ spec:
             type: string
             maxLength: 1024
             pattern: ^[a-zA-Z0-9_-]+$
+          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
         additionalProperties: false
       pipeline:
         - id: rows
@@ -78,7 +80,7 @@ spec:
                 - --no-use-legacy-sql
                 - --
                 - SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES WHERE
-                  table_name = '{{.input.table_name}}' LIMIT 1
+                  table_name = '{{.input.table_name}}' LIMIT {{.input.limit}}
             parse: json
         - &id002
           id: done
@@ -91,7 +93,7 @@ spec:
               elif (.stdout | type) != "array" then error("expected a JSON array from BigQuery")
               else .stdout end
     - name: gcp_bq_select_group
-      description: Count rows grouped by selected columns, with an optional sort column and direction.
+      description: Count matching rows grouped by selected columns with configurable ordering.
       annotations: *id001
       inputSchema:
         type: object
@@ -101,45 +103,69 @@ spec:
           dataset: *id005
           location: *bq_location
           table_name: *id006
-          limit: &id008
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 10
+          limit: *limit
           columns: &diagnostic_columns
             type: array
             description: Columns to return and group by. Configure the allowed columns for the target table.
             items:
               type: string
-              enum: &diagnostic_column_names [trace_id, &default_order_column version_id, business_date]
+              enum: &diagnostic_column_names [trace_id, version_id, business_date]
             minItems: 1
             uniqueItems: true
             default: *diagnostic_column_names
-          order_by:
-            type: string
-            description: Sort column among the selected columns. Defaults to version_id when selected, otherwise the first selected column.
-            enum: *diagnostic_column_names
-          order_direction:
-            type: string
-            enum: [asc, desc]
-            default: desc
+          order_columns: &order_columns
+            type: array
+            description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [version_id]}
+            uniqueItems: true
+            maxItems: 8
+            default: [version_id]
+          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          filter: &filter
+            type: object
+            description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
+            default: {}
+            maxProperties: 16
+            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            additionalProperties:
+              anyOf:
+                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: object
+                  minProperties: 1
+                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
+                  additionalProperties: {type: [string, number], maxLength: 256}
         additionalProperties: false
       pipeline:
         - id: projection
           kind: jq
-          spec:
+          spec: &query_parts
             from: $input
-            vars:
-              default_order_by: *default_order_column
+            vars: {grouped: true}
             expr: |
-              def quoted($delimiter): $delimiter + . + $delimiter;
-              .columns as $columns
-              | (.order_by // (if $columns | any(.[]; . == $default_order_by) then $default_order_by else $columns[0] end)) as $order
-              | if $columns | any(.[]; . == $order)
-                then {bigquery_columns: ($columns | map(quoted("`")) | join(", ")),
-                       bigquery_order: ($order | quoted("`")),
-                       direction: (.order_direction | ascii_upcase)}
-                else error("order_by must be included in columns") end
+              def ident: "`" + . + "`";
+              def conditions:
+                to_entries[] | .key as $column
+                | if (.value | type) == "object"
+                  then .value | to_entries[] | {column: $column, op: .key, value}
+                  else {column: $column, op: "eq", value} end;
+              def sql_operator: {eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="}[.];
+              def where:
+                [conditions
+                 | (.column | ident) as $column
+                 | (.op | sql_operator) as $op
+                 | if .value == null then "\($column) IS NULL"
+                   elif (.value | type) == "number" then "\($column) \($op) \(.value | @json)"
+                   else "CAST(\($column) AS STRING) \($op) \(.value | tostring | @json)" end
+                ] | if length == 0 then "" else "WHERE " + join(" AND ") end;
+              def ordering($direction):
+                map((ident) + " " + $direction) | if length == 0 then "" else "ORDER BY " + join(", ") end;
+              (.columns | map(ident) | join(", ")) as $projection
+              | (.order_direction | ascii_upcase) as $direction
+              | .columns as $columns
+              | if $grouped and (.order_columns | any(.[]; . as $key | $columns | index($key) == null))
+                then error("order_columns must be included in columns")
+                else {columns: $projection, where: (.filter | where), order: (.order_columns | ordering($direction))}
+                end
         - id: rows
           kind: command
           spec:
@@ -157,15 +183,16 @@ spec:
                 - --no-use-legacy-sql
                 - --
                 - >-
-                  SELECT {{.projection.bigquery_columns}}, count(1) AS row_count
+                  SELECT {{.projection.columns}}, count(1) AS row_count
                   FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
-                  GROUP BY {{.projection.bigquery_columns}}
-                  ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
+                  {{.projection.where}}
+                  GROUP BY {{.projection.columns}}
+                  {{.projection.order}}
                   LIMIT {{.input.limit}}
             parse: json
         - *id002
     - name: gcp_bq_select_top
-      description: Read selected columns from up to limit rows in the configured dataset, in unspecified order.
+      description: Read matching rows from a selected table with bounded results and configurable ordering.
       annotations: *id001
       inputSchema:
         type: object
@@ -175,17 +202,18 @@ spec:
           dataset: *id005
           location: *bq_location
           table_name: *id006
-          limit: *id008
+          limit: *limit
           columns: *diagnostic_columns
+          order_columns: *order_columns
+          order_direction: *order_direction
+          filter: *filter
         additionalProperties: false
       pipeline:
         - id: projection
           kind: jq
           spec:
-            from: $input.columns
-            expr: |
-              def quoted($delimiter): $delimiter + . + $delimiter;
-              {bigquery_columns: (map(quoted("`")) | join(", "))}
+            <<: *query_parts
+            vars: {grouped: false}
         - id: rows
           kind: command
           spec:
@@ -203,5 +231,7 @@ spec:
                 - --quiet
                 - --no-use-legacy-sql
                 - --
-                - SELECT {{.projection.bigquery_columns}} FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}` LIMIT {{.input.limit}}
+                - >-
+                  SELECT {{.projection.columns}} FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
+                  {{.projection.where}} {{.projection.order}} LIMIT {{.input.limit}}
         - *id002

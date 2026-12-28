@@ -37,10 +37,11 @@ spec:
       annotations: &read_only {readOnlyHint: true}
       inputSchema:
         type: object
+        required: [limit]
         additionalProperties: false
         properties:
           schema: &schema {type: string, enum: [public], default: public}
-          limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
       pipeline:
         - id: request
           kind: jq
@@ -71,11 +72,12 @@ spec:
       annotations: *read_only
       inputSchema:
         type: object
-        required: [table]
+        required: &table_and_limit [table, limit]
         additionalProperties: false
         properties:
           schema: *schema
           table: &identifier {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+          limit: *limit
       pipeline:
         - id: request
           kind: jq
@@ -83,7 +85,7 @@ spec:
             from: $input
             expr: |
               {
-                query: "SELECT ordinal_position, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+                query: "SELECT ordinal_position, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position LIMIT \(.limit)",
                 parameters: [.schema, .table]
               }
         - id: result
@@ -92,11 +94,11 @@ spec:
         - *return_rows
 
     - name: postgres_select_rows
-      description: Read rows from an approved table or view with optional column selection, a text equality filter, and sorted pagination.
+      description: Read rows from an approved table or view with column selection, filters, and sorted pagination.
       annotations: *read_only
       inputSchema:
         type: object
-        required: [table]
+        required: *table_and_limit
         additionalProperties: false
         properties:
           schema: *schema
@@ -110,24 +112,30 @@ spec:
             description: Visible columns to return. Omit for all columns.
           filter:
             type: object
-            required: [column, value]
-            additionalProperties: false
-            properties:
-              column: *identifier
-              value: {type: string, maxLength: 1024, description: Match the column's PostgreSQL text representation.}
-          sort:
-            type: object
-            required: [column, direction]
-            additionalProperties: false
-            properties:
-              column: *identifier
-              direction: {type: string, enum: [asc, desc]}
-            description: Use a unique ordering column for stable pagination.
-          limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+            description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
+            default: {}
+            maxProperties: 16
+            propertyNames: *identifier
+            additionalProperties:
+              anyOf:
+                - {type: [string, number, boolean, 'null'], maxLength: 1024}
+                - type: object
+                  minProperties: 1
+                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
+                  additionalProperties: {type: [string, number], maxLength: 1024}
+          order_columns:
+            type: array
+            description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [version_id]}
+            uniqueItems: true
+            maxItems: 8
+            default: [version_id]
+          order_direction: {type: string, enum: [desc, asc], default: desc}
+          limit: *limit
           offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
         allOf:
           - if: {required: [offset], properties: {offset: {minimum: 1}}}
-            then: {required: [sort]}
+            then: {properties: {order_columns: {minItems: 1}}}
       pipeline:
         - id: request
           kind: jq
@@ -135,13 +143,31 @@ spec:
             from: $input
             expr: |
               def ident: "\"" + . + "\"";
+              def conditions:
+                to_entries[] | .key as $column
+                | if (.value | type) == "object"
+                  then .value | to_entries[] | {column: $column, op: .key, value}
+                  else {column: $column, op: "eq", value} end;
+              def sql_operator: {eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="}[.];
               (.columns | if length == 0 then "*" else map(ident) | join(", ") end) as $projection
               | ((.schema | ident) + "." + (.table | ident)) as $table
-              | (if .filter then " WHERE (" + (.filter.column | ident) + ")::text = $1" else "" end) as $filter
-              | (if .sort then " ORDER BY " + (.sort.column | ident) + " " + (.sort.direction | ascii_upcase) else "" end) as $sort
+              | ([.filter | conditions]) as $filters
+              | ($filters | map(select(.value != null))) as $bound
+              | ([$filters[] | select(.value == null) | "\(.column | ident) IS NULL"]
+                 + ($bound | to_entries | map(
+                    (.key + 1) as $parameter | .value
+                    | (.column | ident) as $column
+                    | (.op | sql_operator) as $op
+                    | if (.value | type) == "number"
+                      then "\($column) \($op) CAST($\($parameter) AS numeric)"
+                      else "(\($column))::text \($op) $\($parameter)" end))
+                 | if length == 0 then "" else " WHERE " + join(" AND ") end) as $filter
+              | (.order_direction | ascii_upcase) as $direction
+              | (.order_columns | map((ident) + " " + $direction)
+                 | if length == 0 then "" else " ORDER BY " + join(", ") end) as $sort
               | {
                   query: "SELECT \($projection) FROM \($table)\($filter)\($sort) LIMIT \(.limit) OFFSET \(.offset)",
-                  parameters: (if .filter then [.filter.value] else [] end)
+                  parameters: ($bound | map(.value | tostring))
                 }
         - id: result
           kind: sql

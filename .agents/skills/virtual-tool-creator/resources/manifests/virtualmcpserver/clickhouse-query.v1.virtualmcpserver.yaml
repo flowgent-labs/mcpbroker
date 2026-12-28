@@ -44,13 +44,14 @@ spec:
       annotations: &read_only {readOnlyHint: true}
       inputSchema:
         type: object
-        required: [database, table_name]
+        required: &required [database, table_name, limit]
         properties: &target
           database: {type: string, enum: [etl_dev, etl_uat]}
           table_name:
             type: string
             maxLength: 128
             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          limit: {type: integer, minimum: 1, maximum: 500, default: 100}
         additionalProperties: false
       pipeline:
         - id: sql
@@ -58,7 +59,7 @@ spec:
           spec:
             from: $input
             expr: |
-              "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = '\(.database)' AND table = '\(.table_name)' ORDER BY position"
+              "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = '\(.database)' AND table = '\(.table_name)' ORDER BY position LIMIT \(.limit)"
         - &query
           id: rows
           kind: call
@@ -79,67 +80,96 @@ spec:
       annotations: *read_only
       inputSchema:
         type: object
-        required: [database, table_name]
+        required: *required
         properties:
           <<: *target
-          limit: &limit {type: integer, minimum: 1, maximum: 200, default: 10}
           columns: &columns
             type: array
             description: Approved columns to return or group by. Choose columns present in the target table.
             items:
               type: string
-              enum: &column_names [job_name, status, &default_order_column started_at, finished_at, trace_id, version_id, business_date]
+              enum: &column_names [job_name, status, started_at, finished_at, trace_id, version_id, business_date]
             minItems: 1
             uniqueItems: true
-            default: [job_name, status, started_at]
-          order_by: &order_by
-            type: string
-            description: Sort column among the selected columns. Defaults to started_at when selected, otherwise the first selected column.
-            enum: *column_names
-          order_direction: &order_direction {type: string, enum: [asc, desc], default: desc}
+            default: [job_name, status, started_at, version_id]
+          order_columns: &order_columns
+            type: array
+            description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [version_id]}
+            uniqueItems: true
+            maxItems: 8
+            default: [version_id]
+          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          filter: &filter
+            type: object
+            description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
+            default: {}
+            maxProperties: 16
+            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            additionalProperties:
+              anyOf:
+                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: object
+                  minProperties: 1
+                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
+                  additionalProperties: {type: [string, number], maxLength: 256}
         additionalProperties: false
       pipeline:
         - id: sql
           kind: jq
-          spec:
+          spec: &query_parts
             from: $input
-            vars:
-              default_order_by: *default_order_column
+            vars: {grouped: true}
             expr: |
-              def quoted: "`" + . + "`";
-              (.columns | map(quoted) | join(", ")) as $projection
-              | (.order_by // (if .columns | any(.[]; . == $default_order_by) then $default_order_by else .columns[0] end)) as $order
-              | if .columns | any(.[]; . == $order)
-                then "SELECT \($projection), count() AS row_count FROM \(.database | quoted).\(.table_name | quoted) GROUP BY \($projection) ORDER BY \($order | quoted) \(.order_direction | ascii_upcase) LIMIT \(.limit)"
-                else error("order_by must be included in columns") end
+              def ident: "`" + . + "`";
+              def conditions:
+                to_entries[] | .key as $column
+                | if (.value | type) == "object"
+                  then .value | to_entries[] | {column: $column, op: .key, value}
+                  else {column: $column, op: "eq", value} end;
+              def sql_operator: {eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="}[.];
+              def where:
+                [conditions
+                 | (.column | ident) as $column
+                 | (.op | sql_operator) as $op
+                 | if .value == null then "\($column) IS NULL"
+                   elif (.value | type) == "number" then "\($column) \($op) \(.value | @json)"
+                   else "toString(\($column)) \($op) base64Decode('\(.value | tostring | @base64)')" end
+                ] | if length == 0 then "" else " WHERE " + join(" AND ") end;
+              (.columns | map(ident) | join(", ")) as $projection
+              | (.order_direction | ascii_upcase) as $direction
+              | (.order_columns | map((ident) + " " + $direction)
+                 | if length == 0 then "" else " ORDER BY " + join(", ") end) as $order
+              | .columns as $columns
+              | if $grouped and (.order_columns | any(.[]; . as $key | $columns | index($key) == null))
+                then error("order_columns must be included in columns")
+                else
+                  (if $grouped then ", count() AS row_count" else "" end) as $aggregate
+                  | (if $grouped then " GROUP BY " + $projection else "" end) as $group_by
+                  | "SELECT \($projection)\($aggregate) FROM \(.database | ident).\(.table_name | ident)\(.filter | where)\($group_by)\($order) LIMIT \(.limit)"
+                end
         - *query
         - *result
     - name: clickhouse_select_top
-      description: Read a bounded set of selected columns from an approved ClickHouse database.
+      description: Read matching rows from any approved ClickHouse table with bounded results and configurable ordering.
       annotations: *read_only
       inputSchema:
         type: object
-        required: [database, table_name]
+        required: *required
         properties:
           <<: *target
-          limit: *limit
-          columns: *columns
-          order_by: *order_by
+          columns:
+            <<: *columns
+            default: [job_name, status, started_at]
+          order_columns: *order_columns
           order_direction: *order_direction
+          filter: *filter
         additionalProperties: false
       pipeline:
         - id: sql
           kind: jq
           spec:
-            from: $input
-            vars:
-              default_order_by: *default_order_column
-            expr: |
-              def quoted: "`" + . + "`";
-              (.columns | map(quoted) | join(", ")) as $projection
-              | (.order_by // (if .columns | any(.[]; . == $default_order_by) then $default_order_by else .columns[0] end)) as $order
-              | if .columns | any(.[]; . == $order)
-                then "SELECT \($projection) FROM \(.database | quoted).\(.table_name | quoted) ORDER BY \($order | quoted) \(.order_direction | ascii_upcase) LIMIT \(.limit)"
-                else error("order_by must be included in columns") end
+            <<: *query_parts
+            vars: {grouped: false}
         - *query
         - *result

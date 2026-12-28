@@ -18,19 +18,24 @@ class UpstreamApi(BaseHTTPRequestHandler):
         {"name": "job_name", "type": "String", "default_kind": "", "default_expression": ""},
         {"name": "status", "type": "LowCardinality(String)", "default_kind": "", "default_expression": ""},
         {"name": "started_at", "type": "DateTime", "default_kind": "", "default_expression": ""},
+        {"name": "version_id", "type": "UInt64", "default_kind": "", "default_expression": ""},
     ]
     CLICKHOUSE_QUERIES = {
         "SELECT name, type, default_kind, default_expression FROM system.columns "
-        "WHERE database = 'etl_uat' AND table = 'job_runs' ORDER BY position": CLICKHOUSE_COLUMNS,
+        "WHERE database = 'etl_uat' AND table = 'job_runs' ORDER BY position LIMIT 100": CLICKHOUSE_COLUMNS,
         "SELECT name, type, default_kind, default_expression FROM system.columns "
-        "WHERE database = 'etl_dev' AND table = 'job_runs' ORDER BY position": CLICKHOUSE_COLUMNS,
-        "SELECT `status`, count() AS row_count FROM `etl_uat`.`job_runs` GROUP BY `status` ORDER BY `status` ASC LIMIT 2":
-            [{"status": "failed", "row_count": 1}],
-        "SELECT `status`, count() AS row_count FROM `etl_dev`.`job_runs` GROUP BY `status` ORDER BY `status` DESC LIMIT 2":
-            [{"status": "failed", "row_count": 1}],
-        "SELECT `status`, `job_name` FROM `etl_uat`.`job_runs` ORDER BY `job_name` ASC LIMIT 2":
+        "WHERE database = 'etl_dev' AND table = 'job_runs' ORDER BY position LIMIT 100": CLICKHOUSE_COLUMNS,
+        "SELECT `status`, `version_id`, count() AS row_count FROM `etl_uat`.`job_runs` "
+        "GROUP BY `status`, `version_id` ORDER BY `version_id` ASC LIMIT 2":
+            [{"status": "failed", "version_id": 7, "row_count": 1}],
+        "SELECT `status`, `version_id`, count() AS row_count FROM `etl_dev`.`job_runs` "
+        "GROUP BY `status`, `version_id` ORDER BY `version_id` DESC LIMIT 2":
+            [{"status": "failed", "version_id": 7, "row_count": 1}],
+        "SELECT `status`, `job_name` FROM `etl_uat`.`job_runs` "
+        "WHERE toString(`status`) = base64Decode('ZmFpbGVk') AND `version_id` >= 1 AND `version_id` <= 7 "
+        "ORDER BY `version_id` ASC LIMIT 500":
             [{"status": "failed", "job_name": "settlement"}],
-        "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `started_at` DESC LIMIT 2":
+        "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `version_id` DESC LIMIT 2":
             [{"job_name": "settlement", "status": "failed", "started_at": "2026-12-25 10:00:00"}],
     }
 

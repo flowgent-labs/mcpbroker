@@ -25,9 +25,9 @@ const NAME: &str = "clickhouse_select_top";
 const SESSION: &str = "clickhouse-session";
 const PROTOCOL: &str = "2025-03-26";
 const SELECT: &str =
-    "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `started_at` DESC LIMIT ";
+    "SELECT `job_name`, `status`, `started_at` FROM `etl_dev`.`job_runs` ORDER BY `version_id` DESC LIMIT ";
 const CUSTOM_SELECT: &str =
-    "SELECT `status`, `job_name` FROM `etl_dev`.`job_runs` ORDER BY `job_name` ASC LIMIT 16";
+    "SELECT `status`, `job_name` FROM `etl_dev`.`job_runs` WHERE toString(`status`) = base64Decode('ZmFpbGVk') ORDER BY `version_id` ASC LIMIT 16";
 
 #[derive(Default)]
 struct Counters {
@@ -119,12 +119,20 @@ async fn verify_clickhouse_proxy() {
     assert_eq!(tools.len(), 3, "{listed}");
     let top = tools.iter().find(|tool| tool["name"] == NAME).unwrap();
     assert_eq!(top["inputSchema"]["additionalProperties"], false);
+    assert!(top["inputSchema"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("limit")));
     for extra in [
         json!({"query":"SELECT 1"}),
-        json!({"limit":201}),
+        json!({"limit":501}),
+        json!({"limit":0}),
         json!({"limit":"10"}),
         json!({"columns": ["unknown_column"]}),
         json!({"columns": ["status", "status"]}),
+        json!({"order_columns": ["status"]}),
+        json!({"filter": {"status; DROP TABLE job_runs": "failed"}}),
+        json!({"filter": {"version_id": {"> 1": 1}}}),
         json!({"database": "forbidden"}),
         json!({"table_name": "job_runs; SELECT 1"}),
     ] {
@@ -153,7 +161,7 @@ async fn verify_clickhouse_proxy() {
 
     for (limit, expected, tool_error) in [
         (0, "9223372036854775809", false),
-        (200, "empty rows", false),
+        (500, "empty rows", false),
         (11, "JSON-RPC error -32602", true),
         (12, "reported a tool error", true),
         (13, "response id", true),
@@ -167,7 +175,8 @@ async fn verify_clickhouse_proxy() {
         }
         if limit == 16 {
             args["columns"] = json!(["status", "job_name"]);
-            args["order_by"] = json!("job_name");
+            args["filter"] = json!({"status": "failed"});
+            args["order_columns"] = json!(["version_id"]);
             args["order_direction"] = json!("asc");
         }
         let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
@@ -232,13 +241,13 @@ async fn clickhouse(State(counters): State<Arc<Counters>>, request: Request) -> 
     }
     let limit = query.strip_prefix(SELECT).expect(query);
     let result = match limit {
-        "10" => serde_json::from_str(r#"{"content":[{"type":"text","text":"unprojected"}],"structuredContent":{"rows":[{"started_at_ns":9223372036854775809}]}}"#).unwrap(),
+        "100" => serde_json::from_str(r#"{"content":[{"type":"text","text":"unprojected"}],"structuredContent":{"rows":[{"started_at_ns":9223372036854775809}]}}"#).unwrap(),
         "11" => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"private detail"}})).into_response(),
         "12" => json!({"isError":true,"content":[{"type":"text","text":"private details"}]}),
         "13" => return Json(json!({"jsonrpc":"2.0","id":"mismatched","result":{"content":[]}})).into_response(),
         "14" => json!({"content":[{"type":"text","text":"x".repeat(1024 * 1024)}]}),
         "15" => return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/other")]).into_response(),
-        "200" => {
+        "500" => {
             let data = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"empty rows"}]}});
             return ([(header::CONTENT_TYPE,"text/event-stream")], format!("event: message\ndata: {data}\n\n")).into_response();
         }

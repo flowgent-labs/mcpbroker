@@ -55,6 +55,14 @@ For Cloud SQL PostgreSQL, use the full resource name in the shared `connection` 
 connection determines the instance, database and job location. `project_id` selects the project
 where the BigQuery job runs. Cloud Storage shares one `bucket` enum for previews and downloads.
 
+Database tools declare `limit` as required with a range of 1–500. The Broker supplies 100
+when callers omit it. Row queries combine scalar equality matches and named comparisons
+(`eq`, `ne`, `gt`, `gte`, `lt`, `lte`) in `filter` with AND. For example,
+`filter: {status: active, version_id: {gte: 20, lt: 50}}`. Ordering uses `order_columns` and
+`order_direction`. The defaults are `[version_id]`
+and `desc`. Edit the sort-column enum for the target schema, or pass `order_columns: []`
+for an unordered read. Grouped queries sort on columns included in the grouping.
+
 For Kubernetes and Flink, edit the namespace choices for the cluster already authorized by the
 Relay identity. Flink writes have a dedicated namespace allowlist. For native PostgreSQL and
 MongoDB, configure the backend endpoint, database and read-only credentials at deployment time.
