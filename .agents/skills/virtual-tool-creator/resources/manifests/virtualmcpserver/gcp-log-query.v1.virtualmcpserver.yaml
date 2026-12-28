@@ -34,7 +34,7 @@ spec:
           scopes: ""
   virtualTools:
   - name: gcp_log_query
-    description: Query Cloud Logging by UTC time range, optional resource and workload filters, and a
+    description: Query Cloud Logging by UTC time range, optional resource, workload and CI filters, and a
       keyword; return a TFS artifact address.
     inputSchema: &gcp_log_input
       type: object
@@ -84,6 +84,39 @@ spec:
           type: string
           description: Google Cloud project to query.
           enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+        log_name:
+          type: string
+          description: Exact project log resource name or log ID. A bare ID uses project_id. Encode slashes in the ID as %2F.
+          maxLength: 1600
+          pattern: '^(projects/[a-z0-9][a-z0-9-]*/logs/)?([A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})+$'
+          examples: [cicd-pipeline, projects/xxx-12345-platdev/logs/cicd-pipeline]
+        commit_sha:
+          type: string
+          description: Exact commit identifier recorded in labels.commit_sha.
+          maxLength: 64
+          pattern: '^[A-Za-z0-9]+$'
+        git_org:
+          type: string
+          description: Exact organization or owner recorded in labels.git_org.
+          maxLength: 128
+          pattern: '^[^\x00-\x1f]+$'
+        git_repo:
+          type: string
+          description: Exact repository name recorded in labels.git_repo.
+          maxLength: 128
+          pattern: '^[^\x00-\x1f]+$'
+        phase:
+          type: string
+          description: Exact pipeline phase recorded in labels.phase.
+          maxLength: 64
+          pattern: '^[^\x00-\x1f]+$'
+          examples: [CI, CD]
+        pull_request:
+          type: string
+          description: Pull request number stored as a string in labels.pull_request.
+          maxLength: 20
+          pattern: '^[0-9]+$'
+          examples: ["99"]
         location:
           type: string
           description: Resource location, or region for Cloud SQL.
@@ -166,16 +199,27 @@ spec:
           def clause($field; $value):
             select($value != null)
             | $field + (if $value | startswith("^") then " =~ " else " = " end) + ($value | @json);
-          ((.end_time | timestamp) // (now | floor)) as $end
-          | ((.start_time | timestamp) // ($end - .lookback_minutes * 60)) as $start
-          | if $start >= $end then error("start_time must be before end_time") else . end
+          def exact_clause($field; $value):
+            select($value != null) | $field + " = " + ($value | @json);
+          ((.end_time | timestamp) // (now | floor)) as $end_epoch
+          | ((.start_time | timestamp) // ($end_epoch - .lookback_minutes * 60)) as $start
+          | if $start >= $end_epoch then error("start_time must be before end_time") else . end
           | (.cluster_name or .namespace or .pod_name or .deployment_name or .container_name or .deployment_labels or .pod_labels) as $kubernetes
           | (.resource_type // (if $kubernetes then "k8s_container" else null end)) as $resource_type
           | if $kubernetes and $resource_type != "k8s_container"
             then error("Kubernetes filters require resource_type k8s_container") else . end
+          | .project_id as $project
           | [
               clause("resource.type"; $resource_type),
-              clause("resource.labels.project_id"; .project_id),
+              (if .log_name then
+                 (.log_name | if startswith("projects/") then . else "projects/" + $project + "/logs/" + . end)
+                 | exact_clause("logName"; .)
+               else exact_clause("resource.labels.project_id"; $project) end),
+              exact_clause("labels.commit_sha"; .commit_sha),
+              exact_clause("labels.git_org"; .git_org),
+              exact_clause("labels.git_repo"; .git_repo),
+              exact_clause("labels.phase"; .phase),
+              exact_clause("labels.pull_request"; .pull_request),
               clause((if $resource_type == "cloudsql_database" then "resource.labels.region" else "resource.labels.location" end); .location),
               clause("resource.labels.cluster_name"; .cluster_name),
               clause("resource.labels.pod_name"; .pod_name),
@@ -183,13 +227,13 @@ spec:
               clause("resource.labels.namespace_name"; .namespace),
               clause("resource.labels.container_name"; .container_name),
               ((.deployment_labels // {}), (.pod_labels // {}) | to_entries[] | clause("labels." + (("k8s-pod/" + .key) | @json); .value))
-            ] as $workload
+            ] as $filters
           | {
               limit,
               conditions: ([
                 ($start | todateiso8601 | @json),
-                "timestamp < " + ($end | todateiso8601 | @json)
-              ] + $workload + [
+                "timestamp < " + ($end_epoch | todateiso8601 | @json)
+              ] + $filters + [
                 (.keyword | select(. != null) | @json),
                 (.filter // ("severity>=" + .severity) | select(. != "") | "(" + . + ")")
               ] | join(" AND "))
