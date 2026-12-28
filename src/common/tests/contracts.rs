@@ -94,8 +94,9 @@ fn example_and_configuration_match_the_public_contract() {
                 .canonicalize()
                 .unwrap()
         );
-        let document: serde_yaml::Value =
+        let mut document: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(resource).unwrap()).unwrap();
+        document.apply_merge().unwrap();
         let name = document["metadata"]["name"].as_str().unwrap();
         assert_eq!(
             resource.file_name().unwrap(),
@@ -175,17 +176,18 @@ fn backend_transport_selects_an_explicit_route() {
     );
     let mut manifest = Manifest::parse(source).unwrap();
     let spec = &manifest.spec;
-    assert!(!spec
-        .effective_upstreams()
-        .unwrap()
-        .contains_key("clickhouse-mcp"));
-    let (name, relay) = spec
-        .transport_relay(spec.backend("clickhouse-mcp").unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(name, "relay-bridge");
-    assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
-    assert_eq!(relay.relay_protocol, Some(TransportKind::File));
+    let environments = ["platdev", "platsit", "platuat"];
+    for environment in environments {
+        let backend = format!("clickhouse-mcp_{environment}");
+        assert!(!spec.effective_upstreams().unwrap().contains_key(&backend));
+        let (name, relay) = spec
+            .transport_relay(spec.backend(&backend).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(name, "relay-bridge");
+        assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
+        assert_eq!(relay.relay_protocol, Some(TransportKind::File));
+    }
     let default =
         Manifest::parse(&source.replace("      relay_protocol: FILE # FILE | CONNECT\n", ""))
             .unwrap();
@@ -194,17 +196,19 @@ fn backend_transport_selects_an_explicit_route() {
         Manifest::parse(&source.replace("relay_protocol: FILE", "relay_protocol: connect"))
             .is_err()
     );
-    assert!(Manifest::parse(
-        &source.replace("transport: relay-bridge", "transport: clickhouse-mcp")
-    )
+    assert!(Manifest::parse(&source.replace(
+        "transport: relay-bridge",
+        "transport: clickhouse-mcp_platdev"
+    ))
     .is_err());
     assert!(
         Manifest::parse(&source.replace("transport: relay-bridge", "transport: absent")).is_err()
     );
     assert!(Manifest::parse(&source.replace("relay-bridge", "relay-proxy")).is_err());
-    assert!(Manifest::parse(
-        &source.replace("backend_ref: clickhouse-mcp", "backend_ref: relay-bridge")
-    )
+    assert!(Manifest::parse(&source.replace(
+        "backend_ref: *clickhouse_platdev",
+        "backend_ref: relay-bridge"
+    ))
     .is_err());
 
     manifest
@@ -215,10 +219,13 @@ fn backend_transport_selects_an_explicit_route() {
         .unwrap()
         .relay_protocol = Some(TransportKind::Connect);
     manifest.validate().unwrap();
-    assert_eq!(
-        manifest.spec.effective_upstreams().unwrap()["clickhouse-mcp"].endpoint,
-        "https://clickhouse-mcp.internal/mcp"
-    );
+    let upstreams = manifest.spec.effective_upstreams().unwrap();
+    for environment in environments {
+        assert_eq!(
+            upstreams[&format!("clickhouse-mcp_{environment}")].endpoint,
+            format!("https://clickhouse-mcp.{environment}.internal/mcp")
+        );
+    }
 }
 
 #[test]

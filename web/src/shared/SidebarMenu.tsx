@@ -1,4 +1,4 @@
-import { Activity, Boxes, LayoutDashboard, Radio, Server } from 'lucide-react'
+import { Activity, Boxes, LayoutDashboard, Radio, Server, ShieldCheck } from 'lucide-react'
 import { pageTitle, type Page, type SidebarMenuProps } from './contract'
 import { t } from './i18n'
 import './menus.css'
@@ -10,7 +10,7 @@ const groups = [
   { name: 'Observability', icon: Activity, pages: ['traces', 'metrics', 'alerts'] },
 ] as const
 
-export default function SidebarMenu({ page, locale, onNavigate }: SidebarMenuProps) {
+export default function SidebarMenu({ page, locale, onNavigate, onAccessManagement }: SidebarMenuProps & { onAccessManagement?: () => void }) {
   const label = (value: string) => t(locale, value)
   const button = (value: Page, text: string) =>
     <button type="button" aria-current={page === value ? 'page' : undefined}
@@ -26,6 +26,9 @@ export default function SidebarMenu({ page, locale, onNavigate }: SidebarMenuPro
           {pages.map(value => <li key={value}>{button(value, pageTitle[value])}</li>)}
         </ul>
       </li>)}
+      {onAccessManagement && <li><button type="button" onClick={onAccessManagement}>
+        <ShieldCheck size={17} />{label('Access management')}
+      </button></li>}
     </ul>
   </nav>
 }

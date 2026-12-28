@@ -14,6 +14,8 @@ from util.kubernetes import Kubernetes, ScenarioRelease
 
 
 class E2ES34DatabaseQueriesVerifier(BaseVerifier):
+    environments = ("platdev", "platsit", "platuat")
+
     def deploy(self, context):
         self.binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         self.catalog = context.root.parents[1] / ".agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver"
@@ -65,14 +67,21 @@ class E2ES34DatabaseQueriesVerifier(BaseVerifier):
         sql = r"""
 \getenv reader_password FIXTURE_READER_PASSWORD
 CREATE ROLE mcp_reader LOGIN PASSWORD :'reader_password';
-CREATE TABLE public.customers (customer_id int PRIMARY KEY, display_name text, status text);
+CREATE TABLE public.customers (customer_id int PRIMARY KEY, display_name text, status text, version_id int);
 CREATE TABLE public.orders (order_id int PRIMARY KEY, customer_id int, total numeric);
 CREATE TABLE public.internal_customers (LIKE public.customers INCLUDING ALL);
 INSERT INTO public.customers VALUES
-    (1, 'O''Reilly', 'active'), (2, 'Nguyen', 'active'), (3, 'Perez', 'inactive');
+    (1, 'O''Reilly', 'active', 1), (2, 'Nguyen', 'active', 2), (3, 'Perez', 'inactive', 2);
 INSERT INTO public.orders VALUES (101, 1, 42.50);
-INSERT INTO public.internal_customers VALUES (4, 'private-postgres', 'active');
+INSERT INTO public.internal_customers VALUES (4, 'private-postgres', 'active', 1);
 GRANT SELECT ON public.customers, public.orders, public.internal_customers TO mcp_reader;
+\connect postgres
+CREATE DATABASE operations_platsit TEMPLATE operations;
+CREATE DATABASE operations_platuat TEMPLATE operations;
+\connect operations_platsit
+UPDATE public.customers SET display_name = 'Customer in SIT' WHERE customer_id = 1;
+\connect operations_platuat
+UPDATE public.customers SET display_name = 'Customer in UAT' WHERE customer_id = 1;
 """
         self.release.cmd("exec", "-i", "deployment/postgres", "--", "sh", "-ec",
                          'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 '
@@ -82,13 +91,18 @@ GRANT SELECT ON public.customers, public.orders, public.internal_customers TO mc
         seed = """
 const operations = db.getSiblingDB("operations");
 operations.customers.insertMany([
-    {customer_id: 1, display_name: "O'Reilly", status: "active"},
-    {customer_id: 2, display_name: "Nguyen", status: "active"},
-    {customer_id: 3, display_name: "Perez", status: "inactive"}
+    {customer_id: 1, display_name: "O'Reilly", status: "active", version_id: 1},
+    {customer_id: 2, display_name: "Nguyen", status: "active", version_id: 2},
+    {customer_id: 3, display_name: "Perez", status: "inactive", version_id: 2}
 ]);
 operations.orders.insertOne({order_id: 101, customer_id: 1, total: 42.5});
-operations.internal_customers.insertOne({customer_id: 4, display_name: "private-mongo", status: "active"});
+operations.internal_customers.insertOne({customer_id: 4, display_name: "private-mongo", status: "active", version_id: 1});
 operations.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSWORD, roles: ["read"]});
+for (const stage of ["sit", "uat"]) {
+    const target = db.getSiblingDB("operations_plat" + stage);
+    target.customers.insertOne({customer_id: 1, display_name: "Customer in " + stage.toUpperCase(), version_id: 1});
+    target.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSWORD, roles: ["read"]});
+}
 """
         self.release.cmd("exec", "deployment/mongo", "--", "sh", "-ec",
                          'mongosh --quiet --host 127.0.0.1 --authenticationDatabase admin '
@@ -103,16 +117,21 @@ operations.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSW
         ))
         source = self.catalog / f"{name}-query.v1.virtualmcpserver.yaml"
         manifest = yaml.safe_load(source.read_text())
-        backend = manifest["spec"]["backends"][0]
-        backend["endpoint"] = f"{scheme}://127.0.0.1:{forward}"
-        backend["tls"]["enabled"] = False
         spec = manifest["spec"]
+        env = dict(os.environ)
+        for backend in spec["backends"]:
+            environment = backend["name"].rsplit("_", 1)[-1]
+            backend["endpoint"] = f"{scheme}://127.0.0.1:{forward}"
+            backend["tls"]["enabled"] = False
+            if environment != "platdev":
+                backend["database"] = f"operations_{environment}"
+            env[backend["auth"]["password_env"]] = self.passwords[name]
         if name == "postgres":
             spec["virtualTools"].append({
                 "name": "postgres_result_fixture",
                 "pipeline": [
                     {"id": "result", "kind": "sql", "spec": {
-                        "backend_ref": "postgres", "sql_acl_ref": "table_read",
+                        "backend_ref": "postgres_platdev", "sql_acl_ref": "table_read",
                         "allowed_tables": ["public.customers"], "allowed_columns": ["customer_id"],
                         "query": "SELECT customer_id FROM public.customers ORDER BY customer_id LIMIT 2",
                     }},
@@ -120,6 +139,9 @@ operations.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSW
                 ],
             })
         for tool in spec["virtualTools"]:
+            order_columns = tool.get("inputSchema", {}).get("properties", {}).get("order_columns")
+            if order_columns:
+                order_columns["items"]["enum"].append("customer_id")
             for step in tool["pipeline"]:
                 if step["kind"] == "mongo":
                     step["spec"]["allowed_collections"] = ["customers", "orders"]
@@ -127,13 +149,12 @@ operations.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSW
                     step["spec"]["allowed_tables"] = ["public.customers", "public.orders"]
         if name == "mongo":
             policy = spec["sql_acls"][0]
-            policy["expr"] = f"({policy['expr']}) && mongo.limit <= 2"
+            policy["expr"] = f"({policy['expr']}) && (mongo.limit <= 2 || 'version_id' in mongo.filter_fields)"
         manifest_file = self.release.work / source.name
         manifest_file.write_text(yaml.safe_dump(manifest, sort_keys=False))
         port = Host.available_port()
         config = self.release.work / f"{name}-broker.json"
         config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{port}"}}}))
-        env = {**os.environ, backend["auth"]["password_env"]: self.passwords[name]}
         log = self.release.stack.enter_context((self.release.work / f"{name}-broker.log").open("w+"))
         try:
             self.release.stack.enter_context(Host.service(
@@ -150,56 +171,77 @@ operations.createUser({user: "mcp_reader", pwd: process.env.FIXTURE_READER_PASSW
         self.step("Read PostgreSQL rows with bound filters and reject a protected table", self.verify_postgres_rows)
         self.step("Discover only approved MongoDB collections", self.verify_mongo_catalog)
         self.step("Find MongoDB documents with projection and paging, and enforce ACL limits", self.verify_mongo_find)
+        self.step("Verify PostgreSQL and MongoDB tools route to their named environment", self.verify_environment_targets)
 
     def verify_postgres_catalog(self):
         endpoint = self.endpoints["postgres"]
-        self.verify_tools(endpoint, {"postgres_list_tables", "postgres_describe_table", "postgres_select_rows", "postgres_result_fixture"})
-        tables = Mcp.call(endpoint, "postgres_list_tables", {"schema": "public"})
+        expected = {f"postgres_{tool}_{environment}" for environment in self.environments
+                    for tool in ("list_tables", "describe_table", "select_rows")}
+        self.verify_tools(endpoint, expected | {"postgres_result_fixture"})
+        tables = Mcp.call(endpoint, "postgres_list_tables_platdev", {"schema": "public"})
         assert {"customers", "orders"} <= {row["table_name"] for row in tables}, tables
-        columns = Mcp.call(endpoint, "postgres_describe_table", {"table": "customers"})
+        columns = Mcp.call(endpoint, "postgres_describe_table_platdev", {"table": "customers"})
         assert [(row["column_name"], row["data_type"]) for row in columns] == [
-            ("customer_id", "integer"), ("display_name", "text"), ("status", "text")
+            ("customer_id", "integer"), ("display_name", "text"), ("status", "text"), ("version_id", "integer")
         ], columns
 
     def verify_postgres_rows(self):
         endpoint = self.endpoints["postgres"]
-        rows = Mcp.call(endpoint, "postgres_select_rows", {
+        rows = Mcp.call(endpoint, "postgres_select_rows_platdev", {
             "table": "customers", "columns": ["customer_id", "status"],
-            "filter": {"column": "display_name", "value": "O'Reilly"},
+            "filter": {"display_name": "O'Reilly", "status": "active", "version_id": {"gte": 1, "lt": 2}},
         })
         assert rows == [{"customer_id": 1, "status": "active"}], rows
-        page = Mcp.call(endpoint, "postgres_select_rows", {
+        page = Mcp.call(endpoint, "postgres_select_rows_platdev", {
             "table": "customers", "columns": ["customer_id"],
-            "sort": {"column": "customer_id", "direction": "desc"}, "offset": 1, "limit": 1,
+            "order_columns": ["version_id", "customer_id"], "order_direction": "desc",
+            "offset": 1, "limit": 500,
         })
-        assert page == [{"customer_id": 2}], page
+        assert page == [{"customer_id": 2}, {"customer_id": 1}], page
         result = Mcp.call(endpoint, "postgres_result_fixture")
         assert result == {"rows": [{"customer_id": 1}, {"customer_id": 2}], "rowCount": 2}, result
-        self.assert_denied(endpoint, "postgres_select_rows", {"table": "internal_customers"}, "SQL ACL denied")
+        self.assert_denied(endpoint, "postgres_select_rows_platdev", {"table": "internal_customers"}, "SQL ACL denied")
 
     def verify_mongo_catalog(self):
         endpoint = self.endpoints["mongo"]
-        self.verify_tools(endpoint, {"mongo_list_collections", "mongo_find_documents"})
-        collections = Mcp.call(endpoint, "mongo_list_collections", {"limit": 2})
+        self.verify_tools(endpoint, {f"mongo_{tool}_{environment}" for environment in self.environments
+                                     for tool in ("list_collections", "find_documents")})
+        collections = Mcp.call(endpoint, "mongo_list_collections_platdev", {"limit": 2})
         assert set(collections) == {"customers", "orders"}, collections
 
     def verify_mongo_find(self):
         endpoint = self.endpoints["mongo"]
-        rows = Mcp.call(endpoint, "mongo_find_documents", {
+        rows = Mcp.call(endpoint, "mongo_find_documents_platdev", {
             "collection": "customers", "filter": {"status": "active"},
             "projection": ["customer_id", "display_name"],
-            "sort": {"field": "customer_id", "direction": "desc"},
+            "order_columns": ["version_id", "customer_id"], "order_direction": "desc",
             "offset": 1, "limit": 1,
         })
         assert rows == [{"customer_id": 1, "display_name": "O'Reilly"}], rows
-        numeric_match = Mcp.call(endpoint, "mongo_find_documents", {
+        numeric_match = Mcp.call(endpoint, "mongo_find_documents_platdev", {
             "collection": "customers", "filter": {"customer_id": 2}, "projection": ["display_name"], "limit": 1,
         })
         assert numeric_match == [{"display_name": "Nguyen"}], numeric_match
-        self.assert_denied(endpoint, "mongo_find_documents", {"collection": "internal_customers", "limit": 1},
+        order = Mcp.call(endpoint, "mongo_find_documents_platdev", {
+            "collection": "customers", "filter": {"version_id": {"gt": 1, "lt": 3}}, "projection": ["customer_id"],
+            "order_columns": ["version_id", "customer_id"], "order_direction": "desc", "limit": 500,
+        })
+        assert order == [{"customer_id": 3}, {"customer_id": 2}], order
+        self.assert_denied(endpoint, "mongo_find_documents_platdev", {"collection": "internal_customers", "limit": 1},
                            "MongoDB ACL denied")
-        self.assert_denied(endpoint, "mongo_find_documents", {"collection": "customers", "limit": 3},
+        self.assert_denied(endpoint, "mongo_find_documents_platdev", {"collection": "customers", "limit": 3},
                            "MongoDB ACL denied")
+
+    def verify_environment_targets(self):
+        for environment, stage in (("platsit", "SIT"), ("platuat", "UAT")):
+            expected = [{"display_name": f"Customer in {stage}"}]
+            filters = {"customer_id": 1}
+            assert Mcp.call(self.endpoints["postgres"], f"postgres_select_rows_{environment}", {
+                "table": "customers", "columns": ["display_name"], "filter": filters, "limit": 1,
+            }) == expected
+            assert Mcp.call(self.endpoints["mongo"], f"mongo_find_documents_{environment}", {
+                "collection": "customers", "projection": ["display_name"], "filter": filters, "limit": 1,
+            }) == expected
 
     @staticmethod
     def verify_tools(endpoint, tools):

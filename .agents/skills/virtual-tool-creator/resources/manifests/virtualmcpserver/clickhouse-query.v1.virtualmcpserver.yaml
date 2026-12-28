@@ -22,9 +22,10 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
-    - name: clickhouse-mcp
+    - &clickhouse_backend
+      name: &clickhouse_platdev clickhouse-mcp_platdev
       kind: api
-      endpoint: https://clickhouse-mcp.internal/mcp
+      endpoint: https://clickhouse-mcp.platdev.internal/mcp
       transport: relay-bridge
       tls:
         verify: true
@@ -38,32 +39,41 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
+    - <<: *clickhouse_backend
+      name: &clickhouse_platsit clickhouse-mcp_platsit
+      endpoint: https://clickhouse-mcp.platsit.internal/mcp
+    - <<: *clickhouse_backend
+      name: &clickhouse_platuat clickhouse-mcp_platuat
+      endpoint: https://clickhouse-mcp.platuat.internal/mcp
   virtualTools:
-    - name: clickhouse_select_columns
+    - &clickhouse_columns
+      name: clickhouse_select_columns_platdev
       description: List the columns, types, and defaults for a table in an approved ClickHouse database.
       annotations: &read_only {readOnlyHint: true}
-      inputSchema:
+      inputSchema: &clickhouse_columns_schema
         type: object
-        required: [database, table_name]
+        required: &required [database, table_name, limit]
         properties: &target
-          database: {type: string, enum: [etl_dev, etl_uat]}
-          table_name:
+          database: &database_platdev {type: string, enum: [&dev_database etl_dev], default: *dev_database}
+          table_name: &table_name
             type: string
             maxLength: 128
             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
         additionalProperties: false
       pipeline:
-        - id: sql
+        - &clickhouse_columns_sql
+          id: sql
           kind: jq
           spec:
             from: $input
             expr: |
-              "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = '\(.database)' AND table = '\(.table_name)' ORDER BY position"
-        - &query
+              "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = '\(.database)' AND table = '\(.table_name)' ORDER BY position LIMIT \(.limit)"
+        - &clickhouse_query
           id: rows
           kind: call
-          spec:
-            backend_ref: clickhouse-mcp
+          spec: &clickhouse_query_spec
+            backend_ref: *clickhouse_platdev
             tool: run_query
             vars: {query: $sql}
             timeout: 20s
@@ -74,72 +84,177 @@ spec:
           spec:
             from: $rows
             expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'
-    - name: clickhouse_select_group
+    - &clickhouse_group
+      name: clickhouse_select_group_platdev
       description: Count rows grouped by selected columns in an approved ClickHouse database.
       annotations: *read_only
-      inputSchema:
+      inputSchema: &clickhouse_group_schema
         type: object
-        required: [database, table_name]
-        properties:
-          <<: *target
-          limit: &limit {type: integer, minimum: 1, maximum: 200, default: 10}
-          columns: &columns
+        required: *required
+        properties: &clickhouse_group_properties
+          database: *database_platdev
+          table_name: *table_name
+          limit: *limit
+          columns:
             type: array
             description: Approved columns to return or group by. Choose columns present in the target table.
-            items:
+            items: &projection_items
               type: string
-              enum: &column_names [job_name, status, &default_order_column started_at, finished_at, trace_id, version_id, business_date]
+              enum: [&default_job job_name, &default_status status, &default_start started_at, finished_at, trace_id, &default_version version_id, business_date]
             minItems: 1
             uniqueItems: true
-            default: [job_name, status, started_at]
-          order_by: &order_by
-            type: string
-            description: Sort column among the selected columns. Defaults to started_at when selected, otherwise the first selected column.
-            enum: *column_names
-          order_direction: &order_direction {type: string, enum: [asc, desc], default: desc}
+            default: [*default_job, *default_status, *default_start, *default_version]
+          order_columns: &order_columns
+            type: array
+            description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [*default_version]}
+            uniqueItems: true
+            maxItems: 8
+            default: [*default_version]
+          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          filter: &filter
+            type: object
+            description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
+            default: {}
+            maxProperties: 16
+            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            additionalProperties:
+              anyOf:
+                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: object
+                  minProperties: 1
+                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
+                  additionalProperties: {type: [string, number], maxLength: 256}
         additionalProperties: false
       pipeline:
-        - id: sql
+        - &clickhouse_group_sql
+          id: sql
+          kind: jq
+          spec: &query_parts
+            from: $input
+            vars: {grouped: true}
+            expr: |
+              def ident: "`" + . + "`";
+              def conditions:
+                to_entries[] | .key as $column
+                | if (.value | type) == "object"
+                  then .value | to_entries[] | {column: $column, op: .key, value}
+                  else {column: $column, op: "eq", value} end;
+              def sql_operator: {eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="}[.];
+              def where:
+                [conditions
+                 | (.column | ident) as $column
+                 | (.op | sql_operator) as $op
+                 | if .value == null then "\($column) IS NULL"
+                   elif (.value | type) == "number" then "\($column) \($op) \(.value | @json)"
+                   else "toString(\($column)) \($op) base64Decode('\(.value | tostring | @base64)')" end
+                ] | if length == 0 then "" else " WHERE " + join(" AND ") end;
+              (.columns | map(ident) | join(", ")) as $projection
+              | (.order_direction | ascii_upcase) as $direction
+              | (.order_columns | map((ident) + " " + $direction)
+                 | if length == 0 then "" else " ORDER BY " + join(", ") end) as $order
+              | .columns as $columns
+              | if $grouped and (.order_columns | any(.[]; . as $key | $columns | index($key) == null))
+                then error("order_columns must be included in columns")
+                else
+                  (if $grouped then ", count() AS row_count" else "" end) as $aggregate
+                  | (if $grouped then " GROUP BY " + $projection else "" end) as $group_by
+                  | "SELECT \($projection)\($aggregate) FROM \(.database | ident).\(.table_name | ident)\(.filter | where)\($group_by)\($order) LIMIT \(.limit)"
+                end
+        - *clickhouse_query
+        - *result
+    - &clickhouse_top
+      name: clickhouse_select_top_platdev
+      description: Read matching rows from any approved ClickHouse table with bounded results and configurable ordering.
+      annotations: *read_only
+      inputSchema: &clickhouse_top_schema
+        type: object
+        required: *required
+        properties: &clickhouse_top_properties
+          database: *database_platdev
+          table_name: *table_name
+          limit: *limit
+          columns:
+            type: array
+            description: Approved columns to return. Choose columns present in the target table.
+            items: *projection_items
+            minItems: 1
+            uniqueItems: true
+            default: [*default_job, *default_status, *default_start]
+          order_columns: *order_columns
+          order_direction: *order_direction
+          filter: *filter
+        additionalProperties: false
+      pipeline:
+        - &clickhouse_top_sql
+          id: sql
           kind: jq
           spec:
-            from: $input
-            vars:
-              default_order_by: *default_order_column
-            expr: |
-              def quoted: "`" + . + "`";
-              (.columns | map(quoted) | join(", ")) as $projection
-              | (.order_by // (if .columns | any(.[]; . == $default_order_by) then $default_order_by else .columns[0] end)) as $order
-              | if .columns | any(.[]; . == $order)
-                then "SELECT \($projection), count() AS row_count FROM \(.database | quoted).\(.table_name | quoted) GROUP BY \($projection) ORDER BY \($order | quoted) \(.order_direction | ascii_upcase) LIMIT \(.limit)"
-                else error("order_by must be included in columns") end
-        - *query
+            <<: *query_parts
+            vars: {grouped: false}
+        - *clickhouse_query
         - *result
-    - name: clickhouse_select_top
-      description: Read a bounded set of selected columns from an approved ClickHouse database.
-      annotations: *read_only
+
+    - <<: *clickhouse_columns
+      name: clickhouse_select_columns_platsit
       inputSchema:
-        type: object
-        required: [database, table_name]
+        <<: *clickhouse_columns_schema
         properties:
           <<: *target
-          limit: *limit
-          columns: *columns
-          order_by: *order_by
-          order_direction: *order_direction
-        additionalProperties: false
+          database: &database_platsit {type: string, enum: [&default_platsit etl_sit], default: *default_platsit}
       pipeline:
-        - id: sql
-          kind: jq
-          spec:
-            from: $input
-            vars:
-              default_order_by: *default_order_column
-            expr: |
-              def quoted: "`" + . + "`";
-              (.columns | map(quoted) | join(", ")) as $projection
-              | (.order_by // (if .columns | any(.[]; . == $default_order_by) then $default_order_by else .columns[0] end)) as $order
-              | if .columns | any(.[]; . == $order)
-                then "SELECT \($projection) FROM \(.database | quoted).\(.table_name | quoted) ORDER BY \($order | quoted) \(.order_direction | ascii_upcase) LIMIT \(.limit)"
-                else error("order_by must be included in columns") end
-        - *query
+        - *clickhouse_columns_sql
+        - &call_platsit
+          <<: *clickhouse_query
+          spec: {<<: *clickhouse_query_spec, backend_ref: *clickhouse_platsit}
+        - *result
+    - <<: *clickhouse_group
+      name: clickhouse_select_group_platsit
+      inputSchema:
+        <<: *clickhouse_group_schema
+        properties: {<<: *clickhouse_group_properties, database: *database_platsit}
+      pipeline:
+        - *clickhouse_group_sql
+        - *call_platsit
+        - *result
+    - <<: *clickhouse_top
+      name: clickhouse_select_top_platsit
+      inputSchema:
+        <<: *clickhouse_top_schema
+        properties: {<<: *clickhouse_top_properties, database: *database_platsit}
+      pipeline:
+        - *clickhouse_top_sql
+        - *call_platsit
+        - *result
+
+    - <<: *clickhouse_columns
+      name: clickhouse_select_columns_platuat
+      inputSchema:
+        <<: *clickhouse_columns_schema
+        properties:
+          <<: *target
+          database: &database_platuat {type: string, enum: [&default_platuat etl_uat], default: *default_platuat}
+      pipeline:
+        - *clickhouse_columns_sql
+        - &call_platuat
+          <<: *clickhouse_query
+          spec: {<<: *clickhouse_query_spec, backend_ref: *clickhouse_platuat}
+        - *result
+    - <<: *clickhouse_group
+      name: clickhouse_select_group_platuat
+      inputSchema:
+        <<: *clickhouse_group_schema
+        properties: {<<: *clickhouse_group_properties, database: *database_platuat}
+      pipeline:
+        - *clickhouse_group_sql
+        - *call_platuat
+        - *result
+    - <<: *clickhouse_top
+      name: clickhouse_select_top_platuat
+      inputSchema:
+        <<: *clickhouse_top_schema
+        properties: {<<: *clickhouse_top_properties, database: *database_platuat}
+      pipeline:
+        - *clickhouse_top_sql
+        - *call_platuat
         - *result

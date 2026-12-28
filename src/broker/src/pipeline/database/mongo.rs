@@ -6,7 +6,10 @@ use futures::TryStreamExt;
 use mcpbroker_common::{
     config::Secrets,
     model::{
-        mongo::{collection_allowed, MongoFind, MongoList, MongoQuery, SortDirection},
+        mongo::{
+            collection_allowed, comparison_operator, MongoFind, MongoList, MongoQuery,
+            SortDirection,
+        },
         DatabaseAuthMode,
     },
 };
@@ -142,7 +145,19 @@ impl Mongo {
     ) -> Result<Vec<serde_json::Value>> {
         let mut filter = Document::new();
         for (field, value) in query.filter {
-            filter.insert(field, scalar(value)?);
+            let value = match value {
+                serde_json::Value::Object(comparisons) => {
+                    let mut conditions = Document::new();
+                    for (operator, value) in comparisons {
+                        let operator = comparison_operator(&operator)
+                            .context("unsupported MongoDB comparison")?;
+                        conditions.insert(operator, scalar(value)?);
+                    }
+                    Bson::Document(conditions)
+                }
+                value => scalar(value)?,
+            };
+            filter.insert(field, value);
         }
         let collection = self.database.collection::<Document>(&query.collection);
         let mut find = collection
@@ -167,8 +182,11 @@ impl Mongo {
                 SortDirection::Asc => 1,
                 SortDirection::Desc => -1,
             };
-            let mut order = Document::new();
-            order.insert(sort.field, direction);
+            let order: Document = sort
+                .fields()
+                .iter()
+                .map(|field| (field.clone(), Bson::Int32(direction)))
+                .collect();
             find = find.sort(order);
         }
         let mut cursor = find.await.map_err(mongo_error)?;

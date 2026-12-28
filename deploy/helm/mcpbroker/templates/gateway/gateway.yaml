@@ -1,4 +1,10 @@
 {{- if and .Values.gateway.enabled .Values.gateway.create }}
+{{- $parametersRef := .Values.gateway.parametersRef }}
+{{- $managedAuthguardProxy := and .Values.authguard.integration.enabled (empty $parametersRef) }}
+{{- $authguardProxyName := printf "%s-authguard" (include "mcpbroker.gatewayName" .) | trunc 63 | trimSuffix "-" }}
+{{- if $managedAuthguardProxy }}
+{{- $parametersRef = dict "group" "gateway.envoyproxy.io" "kind" "EnvoyProxy" "name" $authguardProxyName }}
+{{- end }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -7,7 +13,7 @@ metadata:
     {{- include "mcpbroker.labels" . | nindent 4 }}
 spec:
   gatewayClassName: {{ .Values.gateway.className }}
-  {{- with .Values.gateway.parametersRef }}
+  {{- with $parametersRef }}
   infrastructure:
     parametersRef:
       {{- toYaml . | nindent 6 }}
@@ -36,4 +42,17 @@ spec:
         namespaces:
           from: Same
     {{- end }}
+{{- if $managedAuthguardProxy }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: {{ $authguardProxyName }}
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+spec:
+  filterOrder:
+    - name: envoy.filters.http.jwt_authn
+      before: envoy.filters.http.ext_authz
+{{- end }}
 {{- end }}

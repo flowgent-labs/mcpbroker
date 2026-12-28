@@ -30,7 +30,7 @@ spec:
     - name: find_maven_any_version
       enabled: true
       description: |
-        Resolve the top 5 versions (latest first) for a Maven artifact given its groupId and artifactId. No firewall quarantine safe filtering.
+        Resolve up to five recent versions for a Maven artifact in the selected repository.
       annotations:
         readOnlyHint: true
         destructiveHint: false
@@ -45,9 +45,17 @@ spec:
           mavenGroupId:
             type: string
             description: Maven group ID, e.g. "com.fasterxml.jackson.core".
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$'
           mavenArtifactId:
             type: string
             description: Maven artifact ID, e.g. "jackson-databind".
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$'
+          repository:
+            type: string
+            description: Approved Maven repository name.
+            enum: [&default_repository releases, snapshots]
+            default: *default_repository
+        additionalProperties: false
       pipeline:
         - id: search
           kind: call
@@ -58,6 +66,7 @@ spec:
             args:
               maven.groupId: $input.mavenGroupId
               maven.artifactId: $input.mavenArtifactId
+              repository: $input.repository
               format: maven2
               sort: version
               direction: desc

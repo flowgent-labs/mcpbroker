@@ -101,7 +101,9 @@ pub(super) fn routes(
     let mut public = public.layer(middleware::from_fn_with_state(metrics, metrics::record));
     if index.is_file() {
         if settings.enabled {
-            public = public.route_service("/access-management", ServeFile::new(index.clone()));
+            public = public
+                .route_service("/access-management", ServeFile::new(index.clone()))
+                .route_service("/profile", ServeFile::new(index.clone()));
         }
         Ok([
             "/",

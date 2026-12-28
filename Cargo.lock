@@ -417,7 +417,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 [[package]]
 name = "authguard-sdk-rust"
 version = "0.1.0"
-source = "git+https://github.com/wl4g/authguard.git?rev=430267d72ff02797711db6e5547eff69d1b81ece#430267d72ff02797711db6e5547eff69d1b81ece"
+source = "git+https://github.com/wl4g/authguard.git?rev=5d10a4a97fd90ace4bd940ca8cca246f331a0f25#5d10a4a97fd90ace4bd940ca8cca246f331a0f25"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

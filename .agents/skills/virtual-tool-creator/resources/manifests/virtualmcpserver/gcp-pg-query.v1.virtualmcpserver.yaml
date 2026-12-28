@@ -1,5 +1,5 @@
 # Adapted from MCPFather's gcp-pg-query-example-config.yaml.
-# Configure a read-only BigQuery connection to your Cloud SQL instance.
+# Edit the shared project and connection enums. Each read-only BigQuery connection selects its own Cloud SQL database.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -41,32 +41,31 @@ spec:
         type: object
         required: &id005
           - project_id
-          - instance_name
-          - database
+          - connection
           - table_schema
           - table_name
+          - limit
         properties:
           project_id: &id006
             type: string
-            enum:
-              - xxx-12345-platdev
-              - xxx-12345-platuat
-          instance_name: &id007
+            description: Project billed for the BigQuery job.
+            enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+          connection: &pg_connection
             type: string
+            description: Full resource name of an approved BigQuery connection to Cloud SQL PostgreSQL.
+            pattern: '^projects/[a-z][a-z0-9-]+/locations/[A-Za-z0-9-]+/connections/[A-Za-z0-9_-]+$'
             enum:
-              - etl-pg-dev-01
-              - etl-pg-uat-01
-          database: &id008
-            type: string
-            description: PostgreSQL database mapped to a configured BigQuery connection.
-            enum:
-              - etl_dev
-              - etl_uat
+              - projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01
+              - projects/xxx-12345-jobdev/locations/europe-west2/connections/jobs-pg-dev-01
+              - projects/xxx-12345-platsit/locations/europe-west2/connections/etl-pg-sit-01
+              - projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01
+              - projects/xxx-12345-platuat/locations/europe-west2/connections/etl-pg-uat-01
           table_schema: &id001
             type: string
             maxLength: 63
             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
           table_name: *id001
+          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
         additionalProperties: false
       pipeline:
         - &id003
@@ -74,24 +73,7 @@ spec:
           kind: jq
           spec:
             from: $input
-            vars:
-              connections:
-                xxx-12345-platdev:etl-pg-dev-01:etl_dev:
-                  location: europe-west2
-                  id: etl-pg-dev-01
-                xxx-12345-platuat:etl-pg-uat-01:etl_uat:
-                  location: europe-west2
-                  id: etl-pg-uat-01
-            expr: |
-              ([.project_id, .instance_name, .database] | join(":")) as $target
-              | $connections[$target] as $connection
-              | if $connection == null then error("no BigQuery connection configured for this PostgreSQL database")
-                elif ($connection.location | test("^[A-Za-z0-9-]+$") | not) or
-                     ($connection.id | test("^[A-Za-z0-9_-]+$") | not)
-                then error("invalid configured BigQuery connection location or ID")
-                else {location: $connection.location,
-                      name: ("projects/" + .project_id + "/locations/" + $connection.location + "/connections/" + $connection.id)}
-                end
+            expr: '.connection | split("/") | .[3]'
         - id: rows
           kind: command
           spec:
@@ -103,16 +85,16 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
-                - --location={{.pg_connection.location}}
+                - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
                 - --
-                - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.pg_connection.name}}', ''' SELECT
+                - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.input.connection}}', ''' SELECT
                   column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable,
                   CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns
-                  WHERE table_catalog = '{{.input.database}}' AND table_schema = '{{.input.table_schema}}' AND
-                  table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position
+                  WHERE table_catalog = current_database() AND table_schema = '{{.input.table_schema}}' AND
+                  table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position LIMIT {{.input.limit}}
             parse: json
         - &id004
           id: done
@@ -125,59 +107,86 @@ spec:
               elif (.stdout | type) != "array" then error("expected a JSON array from PostgreSQL")
               else .stdout end
     - name: gcp_pg_select_group
-      description: Count rows grouped by selected columns, with an optional sort column and direction.
+      description: Count matching rows grouped by selected columns with configurable ordering.
       annotations: *id002
       inputSchema:
         type: object
         required: *id005
         properties:
           project_id: *id006
-          instance_name: *id007
-          database: *id008
+          connection: *pg_connection
           table_schema: *id001
           table_name: *id001
-          limit: &id010
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 10
+          limit: *limit
           columns: &diagnostic_columns
             type: array
             description: Columns to return and group by. Configure the allowed columns for the target table.
             items:
               type: string
-              enum: &diagnostic_column_names [trace_id, &default_order_column version_id, business_date]
+              enum: &diagnostic_column_names [trace_id, &default_version version_id, business_date]
             minItems: 1
             uniqueItems: true
             default: *diagnostic_column_names
-          order_by:
-            type: string
-            description: Sort column among the selected columns. Defaults to version_id when selected, otherwise the first selected column.
-            enum: *diagnostic_column_names
-          order_direction:
-            type: string
-            enum: [asc, desc]
-            default: desc
+          order_columns: &order_columns
+            type: array
+            description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
+            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [*default_version]}
+            uniqueItems: true
+            maxItems: 8
+            default: [*default_version]
+          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          filter: &filter
+            type: object
+            description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
+            default: {}
+            maxProperties: 16
+            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            additionalProperties:
+              anyOf:
+                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: object
+                  minProperties: 1
+                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
+                  additionalProperties: {type: [string, number], maxLength: 256}
         additionalProperties: false
       pipeline:
         - *id003
         - id: projection
           kind: jq
-          spec:
+          spec: &query_parts
             from: $input
-            vars:
-              default_order_by: *default_order_column
+            vars: {grouped: true}
             expr: |
-              def quoted($delimiter): $delimiter + . + $delimiter;
-              .columns as $columns
-              | (.order_by // (if $columns | any(.[]; . == $default_order_by) then $default_order_by else $columns[0] end)) as $order
-              | if $columns | any(.[]; . == $order)
-                then {postgres_columns: ($columns | map(quoted("\"")) | join(", ")),
-                       bigquery_columns: ($columns | map(quoted("`")) | join(", ")),
-                       postgres_order: ($order | quoted("\"")),
-                       bigquery_order: ($order | quoted("`")),
-                       direction: (.order_direction | ascii_upcase)}
-                else error("order_by must be included in columns") end
+              def postgres_ident: "\"" + . + "\"";
+              def bigquery_ident: "`" + . + "`";
+              def conditions:
+                to_entries[] | .key as $column
+                | if (.value | type) == "object"
+                  then .value | to_entries[] | {column: $column, op: .key, value}
+                  else {column: $column, op: "eq", value} end;
+              def sql_operator: {eq: "=", ne: "<>", gt: ">", gte: ">=", lt: "<", lte: "<="}[.];
+              def where:
+                [conditions
+                 | (.column | postgres_ident) as $column
+                 | (.op | sql_operator) as $op
+                 | if .value == null then "\($column) IS NULL"
+                   elif (.value | type) == "number" then "\($column) \($op) \(.value | @json)"
+                   else "\($column)::text \($op) convert_from(decode('\(.value | tostring | @base64)', 'base64'), 'UTF8')" end
+                ] | if length == 0 then "" else "WHERE " + join(" AND ") end;
+              def ordering(items; $direction):
+                map(items + " " + $direction) | if length == 0 then "" else "ORDER BY " + join(", ") end;
+              (.order_direction | ascii_upcase) as $direction
+              | .columns as $columns
+              | if $grouped and (.order_columns | any(.[]; . as $key | $columns | index($key) == null))
+                then error("order_columns must be included in columns")
+                else {
+                  postgres_columns: (($columns + [.order_columns[] | . as $key | select($columns | index($key) == null)])
+                                     | map(postgres_ident) | join(", ")),
+                  bigquery_columns: ($columns | map(bigquery_ident) | join(", ")),
+                  postgres_order: (.order_columns | ordering(postgres_ident; $direction)),
+                  bigquery_order: (.order_columns | ordering(bigquery_ident; $direction)),
+                  where: (.filter | where)
+                } end
         - id: rows
           kind: command
           spec:
@@ -189,59 +198,47 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
-                - --location={{.pg_connection.location}}
+                - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
                 - --
                 - >-
                   SELECT {{.projection.bigquery_columns}}, row_count
-                  FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                  FROM EXTERNAL_QUERY('{{.input.connection}}', '''
                   SELECT {{.projection.postgres_columns}}, count(1) AS row_count
                   FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+                  {{.projection.where}}
                   GROUP BY {{.projection.postgres_columns}}
-                  ORDER BY {{.projection.postgres_order}} {{.projection.direction}}
+                  {{.projection.postgres_order}}
                   LIMIT {{.input.limit}} ''')
-                  ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
+                  {{.projection.bigquery_order}}
             parse: json
         - *id004
     - name: gcp_pg_select_top
-      description: Read selected columns from up to limit rows in the configured instance, in unspecified order.
+      description: Read matching rows from a selected table with bounded results and configurable ordering.
       annotations: *id002
       inputSchema:
         type: object
         required: *id005
         properties:
-          project_id:
-            type: string
-            enum:
-              - xxx-12345-platdev
-            default: xxx-12345-platdev
-          instance_name:
-            type: string
-            enum:
-              - etl-pg-dev-01
-            default: etl-pg-dev-01
-          database:
-            type: string
-            enum:
-              - etl_dev
-            default: etl_dev
+          project_id: *id006
+          connection: *pg_connection
           table_schema: *id001
           table_name: *id001
-          limit: *id010
+          limit: *limit
           columns: *diagnostic_columns
+          order_columns: *order_columns
+          order_direction: *order_direction
+          filter: *filter
         additionalProperties: false
       pipeline:
         - *id003
         - id: projection
           kind: jq
           spec:
-            from: $input.columns
-            expr: |
-              def quoted($delimiter): $delimiter + . + $delimiter;
-              {postgres_columns: (map(quoted("\"")) | join(", ")),
-               bigquery_columns: (map(quoted("`")) | join(", "))}
+            <<: *query_parts
+            vars: {grouped: false}
         - id: rows
           kind: command
           spec:
@@ -254,15 +251,17 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
-                - --location={{.pg_connection.location}}
+                - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
                 - --
                 - >-
                   SELECT {{.projection.bigquery_columns}}
-                  FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                  FROM EXTERNAL_QUERY('{{.input.connection}}', '''
                   SELECT {{.projection.postgres_columns}}
                   FROM "{{.input.table_schema}}"."{{.input.table_name}}"
-                  LIMIT {{.input.limit}} ''')
+                  {{.projection.where}}
+                  {{.projection.postgres_order}} LIMIT {{.input.limit}} ''')
+                  {{.projection.bigquery_order}}
         - *id004

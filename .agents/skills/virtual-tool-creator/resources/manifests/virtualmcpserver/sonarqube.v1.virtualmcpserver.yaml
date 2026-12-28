@@ -40,22 +40,28 @@ spec:
           - branch
           - pullRequest
         properties:
-          projectKey:
+          projectKey: &sonar_project
             type: string
-            description: SonarQube project key (e.g., rengine).
+            description: Approved SonarQube project key.
+            enum: [rengine]
+            pattern: '^[A-Za-z0-9_.:-]{1,400}$'
           branch:
             type: [string, 'null']
             default: null
-            description: Git branch name (e.g., main).
+            description: Optional Git branch label included in the report. The pull request selects the query scope.
+            maxLength: 255
           pullRequest:
-            type: [string, 'null']
-            default: null
+            type: string
+            minLength: 1
+            maxLength: 128
             description: Pull request ID.
-          component:
+          component: &sonar_component
             type: string
             default: ''
+            maxLength: 1000
+            pattern: '^[^,\x00-\x1f]*$'
             description: Optional file path filter. Full SonarQube component key (e.g., "rengine:src/main/java/Foo.java")
-              or relative path under project.
+              or relative path under the selected project.
           limit:
             type: integer
             default: 500
@@ -79,14 +85,27 @@ spec:
             default: 6
             minimum: 1
             maximum: 16
+        additionalProperties: false
       pipeline:
+        - &sonar_scope
+          id: scope
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              .projectKey as $project
+              | (.component // "") as $component
+              | if $component == "" then $project
+                elif $component | startswith($project + ":") then $component
+                elif $component | contains(":") then error("component must belong to the selected project")
+                else $project + ":" + $component
+                end
         - id: opts
           kind: jq
           spec:
             from: $input
             expr: |
               {
-                scope: (if (.component // "") != "" then .component else .projectKey end),
                 limit: (.limit // 500),
                 coveragePageSize: (.coveragePageSize // 500),
                 sourceLineLimit: (.sourceLineLimit // 20000),
@@ -100,7 +119,7 @@ spec:
             path: /api/issues/search
             parse: json
             query:
-              componentKeys: $opts.scope
+              componentKeys: $scope
               pullRequest: $input.pullRequest
               types: CODE_SMELL,BUG,VULNERABILITY
               resolved: 'false'
@@ -137,7 +156,7 @@ spec:
             path: /api/issues/search
             parse: json
             query:
-              componentKeys: $opts.scope
+              componentKeys: $scope
               pullRequest: $input.pullRequest
               types: CODE_SMELL,BUG,VULNERABILITY
               resolved: 'false'
@@ -165,7 +184,7 @@ spec:
             path: /api/measures/component_tree
             parse: json
             query:
-              component: $opts.scope
+              component: $scope
               pullRequest: $input.pullRequest
               metricKeys: new_coverage,new_lines_to_cover,new_uncovered_lines,new_line_coverage,new_conditions_to_cover,new_uncovered_conditions
               strategy: leaves
@@ -201,7 +220,7 @@ spec:
             path: /api/measures/component_tree
             parse: json
             query:
-              component: $opts.scope
+              component: $scope
               pullRequest: $input.pullRequest
               metricKeys: new_coverage,new_lines_to_cover,new_uncovered_lines,new_line_coverage,new_conditions_to_cover,new_uncovered_conditions
               strategy: leaves
@@ -255,7 +274,7 @@ spec:
             path: /api/measures/component_tree
             parse: json
             query:
-              component: $opts.scope
+              component: $scope
               pullRequest: $input.pullRequest
               metricKeys: new_duplicated_lines_density,new_duplicated_lines,new_duplicated_blocks
               strategy: leaves
@@ -291,7 +310,7 @@ spec:
             path: /api/measures/component_tree
             parse: json
             query:
-              component: $opts.scope
+              component: $scope
               pullRequest: $input.pullRequest
               metricKeys: new_duplicated_lines_density,new_duplicated_lines,new_duplicated_blocks
               strategy: leaves
@@ -533,18 +552,13 @@ spec:
           - projectKey
           - branch
         properties:
-          projectKey:
-            type: string
-            description: SonarQube project key (e.g., rengine).
+          projectKey: *sonar_project
           branch:
             type: [string, 'null']
             default: null
+            maxLength: 255
             description: Git branch name (e.g., main).
-          component:
-            type: string
-            default: ''
-            description: Optional file path filter. Full SonarQube component key (e.g., "rengine:src/main/java/Foo.java")
-              or relative path under project.
+          component: *sonar_component
           limit:
             type: integer
             default: 50
@@ -558,14 +572,15 @@ spec:
             default: 6
             minimum: 1
             maximum: 16
+        additionalProperties: false
       pipeline:
+        - *sonar_scope
         - id: opts
           kind: jq
           spec:
             from: $input
             expr: |
               {
-                scope: (if (.component // "") != "" then .component else .projectKey end),
                 limit: (.limit // 50),
                 newCodeOnly: (.newCodeOnly // false),
                 snippetConcurrency: (.snippetConcurrency // 6)
@@ -577,7 +592,7 @@ spec:
             tool: get_issues_search
             parse: json
             args:
-              components: $opts.scope
+              components: $scope
               branch: $input.branch
               types: CODE_SMELL,BUG,VULNERABILITY
               resolved: 'false'

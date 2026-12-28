@@ -85,6 +85,7 @@
           "id": "download-logs",
           "tool": "gcp_log_download",
           "arguments": {
+            "project_id": "troubleshooting-fixture",
             "pod_name": "${pod_name}",
             "limit": 10
           },
@@ -246,6 +247,7 @@
           "id": "download-recovery-logs",
           "tool": "gcp_log_download",
           "arguments": {
+            "project_id": "troubleshooting-fixture",
             "namespace": "${namespace}",
             "keyword": "VISIT_GROWTH_V2_STARTED",
             "severity": "INFO",

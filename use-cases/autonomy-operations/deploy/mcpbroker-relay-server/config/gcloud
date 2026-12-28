@@ -13,20 +13,18 @@ def compose_response(args):
         print("fixture gcloud")
         print("fixture stderr", file=sys.stderr)
     elif args[:2] == ["logging", "read"]:
-        assert args[2:7] == ["--project=fixture", "--limit=100", "--format=json", "--quiet", "--"]
-        print(json.dumps([{"severity": "ERROR", "message": "fixture log", "filter": args[-1]}]))
+        assert args[2].startswith("--project=")
+        assert args[3:7] == ["--limit=100", "--format=json", "--quiet", "--"]
+        print(json.dumps([{"severity": "ERROR", "message": "fixture log", "filter": args[-1],
+                           "project_id": args[2].split("=", 1)[1]}]))
     elif args[:3] == ["alpha", "bq", "query"]:
-        assert args[3] == "--project=xxx-12345-platdev"
+        assert args[3].startswith("--project=") and args[4].startswith("--location=")
         assert args[-5:-1] == ["--format=json", "--quiet", "--no-use-legacy-sql", "--"]
         sql = args[-1]
         assert sql.startswith("SELECT ")
-        if "EXTERNAL_QUERY" in sql:
-            assert args[4] == "--location=europe-west2"
-            assert "'projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01'" in sql
-            assert "events" in sql
-        else:
-            assert "xxx-12345-platdev" in sql and "etl_dev" in sql and "events" in sql
-        print(json.dumps([{"diagnostic": "fixture", "query": " ".join(sql.split())}]))
+        assert "events" in sql
+        print(json.dumps([{"diagnostic": "fixture", "query": " ".join(sql.split()),
+                           "project_id": args[3].split("=", 1)[1], "location": args[4].split("=", 1)[1]}]))
     elif args[:3] == ["storage", "cat", "--range=0-65536"]:
         assert args[3] == "--" and args[4].startswith("gs://")
         if args[4].endswith("/large.txt"):

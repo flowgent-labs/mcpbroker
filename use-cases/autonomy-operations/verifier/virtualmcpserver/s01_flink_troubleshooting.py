@@ -239,8 +239,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     "rules": {
                         "kubectl": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
                                     "argv": [
-                                        [*scoped, "--request-timeout=15s", "get", "flinkdeployments.flink.apache.org", "-o", "json"],
-                                        [*scoped, "--request-timeout=15s", "get", "deployments.apps", "-o", "wide"],
+                                        [*scoped, "--request-timeout=15s", "--context=troubleshooting",
+                                         "get", "flinkdeployments.flink.apache.org", "-o", "json"],
+                                        [*scoped, "--request-timeout=15s", "--context=troubleshooting",
+                                         "get", "deployments.apps", "-o", "wide"],
                                     ]},
                         "kubectl_flink": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
                         "argv": [
@@ -333,11 +335,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             next(backend for backend in spec["backends"] if backend["name"] == "relay-bridge")["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] == "gcp_log_download"]
-                spec["virtualTools"][0]["inputSchema"]["properties"]["namespace"]["enum"] = [self.release.mock_namespace]
+                properties = spec["virtualTools"][0]["inputSchema"]["properties"]
+                properties["namespace"]["enum"] = [self.release.mock_namespace]
+                properties["project_id"]["enum"] = ["troubleshooting-fixture"]
                 spec["virtualTools"][0]["pipeline"][-1]["spec"].pop("expr", None)
-                for step in spec["virtualTools"][0]["pipeline"]:
-                    if step["kind"] == "command":
-                        step["spec"]["invoke"]["args"] = [arg.replace("YOUR_GCP_PROJECT", "troubleshooting-fixture") for arg in step["spec"]["invoke"]["args"]]
             else:
                 selected = {"k8s_flink_deployment_list", "k8s_flink_deployment_apply", "k8s_flink_deployment_delete"}
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] in selected]
@@ -348,11 +349,14 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 for tool in spec["virtualTools"]:
                     tool["enabled"] = True
                     tool["inputSchema"]["properties"]["namespace"].update(enum=[namespace], default=namespace)
-                    tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
                     if tool["name"].endswith("_list"):
-                        command = tool["pipeline"][1]["spec"]
+                        tool["inputSchema"]["properties"]["kube_context"].update(
+                            enum=["troubleshooting"], default="troubleshooting")
+                        command = tool["pipeline"][0]["spec"]
                         command["backend_ref"] = "flink-lifecycle"
                         command["invoke"].pop("env", None)
+                    else:
+                        tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
             self.release.apply(resource)
             resource_name = resource["metadata"]["name"]
             self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{resource_name}", "--timeout=220s")
@@ -701,7 +705,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
 
     def _verify_log_download(self, actions):
         request = next(action for action in actions if action["step"] == "download-logs")
-        assert request["arguments"] == {"pod_name": self.pod, "limit": 10}, request
+        assert request["arguments"] == {"project_id": "troubleshooting-fixture", "pod_name": self.pod, "limit": 10}, request
         download = next(action["arguments"] for action in actions if action["step"] == "read-logs")
         url = urlsplit(download["url"])
         assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)

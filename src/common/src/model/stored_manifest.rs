@@ -62,10 +62,7 @@ pub(super) fn upgrade(data: &mut Value) {
             !matches!(
                 tool["name"].as_str(),
                 Some(
-                    "clickhouse_select_columns_platdev"
-                        | "clickhouse_select_group_platdev"
-                        | "clickhouse_select_top_platdev"
-                        | "gcp_bq_select_group_platdev"
+                    "gcp_bq_select_group_platdev"
                         | "gcp_pg_select_group_platdev"
                         | "gcp_gs_cat_etl_platdev"
                         | "gcp_gs_download_etl_platdev"
@@ -261,6 +258,35 @@ fn rename(fields: &mut Map<String, Value>, old: &str, new: &str) {
 #[cfg(test)]
 mod tests {
     use crate::model::Manifest;
+
+    #[test]
+    fn stored_clickhouse_tools_keep_their_environment_bindings() {
+        let path = include_str!(
+            "../../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
+        );
+        let original = Manifest::parse(path).unwrap();
+        let persisted = Manifest::from_stored(serde_json::to_value(&original).unwrap()).unwrap();
+        for environment in ["platdev", "platsit", "platuat"] {
+            for operation in ["columns", "group", "top"] {
+                let name = format!("clickhouse_select_{operation}_{environment}");
+                let tool = persisted
+                    .spec
+                    .virtual_tools
+                    .iter()
+                    .find(|tool| tool.tool.name == name)
+                    .unwrap();
+                assert_eq!(
+                    tool.pipeline[1].spec.backend_ref,
+                    format!("clickhouse-mcp_{environment}")
+                );
+                let properties = &tool.tool.input_schema["properties"];
+                assert_eq!(properties["limit"]["default"], 100, "{name}");
+                if operation != "columns" {
+                    assert_eq!(properties["columns"]["items"]["type"], "string", "{name}");
+                }
+            }
+        }
+    }
     use serde_json::json;
 
     #[cfg(all(feature = "db-postgres", feature = "db-mongodb"))]

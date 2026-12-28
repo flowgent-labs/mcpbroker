@@ -48,6 +48,46 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
 
+Use one tool name when a backend credential covers multiple approved targets. For Cloud Logging,
+edit the shared `project_id`, `location`, `cluster_name`, `namespace`, and CI repository choices.
+The selected `project_id` sets the project that the CLI reads. For BigQuery, edit the shared
+`project_id`, `dataset` and `location` choices.
+For Cloud SQL PostgreSQL, use the full resource name in the shared `connection` enum. The
+connection determines the instance, database and job location. `project_id` selects the project
+where the BigQuery job runs. Cloud Storage shares one `bucket` enum for previews and downloads.
+
+Database tools declare `limit` as required with a range of 1–500. The Broker supplies 100
+when callers omit it. Row queries combine scalar equality matches and named comparisons
+(`eq`, `ne`, `gt`, `gte`, `lt`, `lte`) in `filter` with AND. For example,
+`filter: {status: active, version_id: {gte: 20, lt: 50}}`. Ordering uses `order_columns` and
+`order_direction`. The defaults are `[version_id]`
+and `desc`. Edit the sort-column enum for the target schema, or pass `order_columns: []`
+for an unordered read. Grouped queries sort on columns included in the grouping.
+
+For Kubernetes and Flink read operations, edit the `kube_context` and namespace enums. Configure
+the Relay with a read-only kubeconfig and command rules that allow the exact approved
+`--context=<name>` values. To use the Relay's current context, approve the literal `--context=`
+argument in the read-only rule. Flink writes
+use a dedicated host rule, kubeconfig and namespace allowlist.
+
+ClickHouse, PostgreSQL, and MongoDB use explicit `_platdev`, `_platsit` and `_platuat` tool
+and backend names. The SIT and UAT variants reference the development schemas and pipeline
+steps through YAML anchors. Set each endpoint and the corresponding read-only credentials.
+ClickHouse Relay upstream registrations must match the three API backend names. Match the
+PostgreSQL schema enum with its SQL table allowlist and use the MongoDB collection ACL and
+database grants to define the allowed data. Use bounded names for tables and collections
+discovered at runtime.
+
+Set API endpoints and credentials for SonarQube and Sonatype. Their project, application,
+and repository selectors use enums. Use bounded runtime values for source paths, scan IDs
+and Maven coordinates. The native file-transfer example demonstrates a specific fixture
+OpenAPI contract. Adapting it to a different service involves mapping that service's operations.
+
+When adding an environment, configure routing, identity and resource permissions first.
+Then update the enums for stable approved targets. For a changed schema, align the projection
+and sort choices with the available columns. Use separate controls for credentials, role,
+namespace, SQL and collection scope.
+
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
 - MCP forwarding with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
 - Direct database queries [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)

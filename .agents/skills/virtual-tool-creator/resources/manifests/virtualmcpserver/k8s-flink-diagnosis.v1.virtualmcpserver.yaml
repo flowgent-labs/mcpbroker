@@ -1,5 +1,5 @@
 # Adapted from MCPFather's k8s-flink-diagnosis-example-config.yaml.
-# Run diagnostics with a dedicated read-only kubeconfig scoped to the target namespaces.
+# Set the Relay's dedicated read-only kubeconfig and approved contexts for diagnostics.
 # Configure the optional flink-lifecycle backend in etc/mcpbroker.yaml before enabling writes.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
@@ -55,21 +55,21 @@ spec:
         properties:
           namespace: &id005
             type: string
+            maxLength: 63
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
             enum: &id001
-              - flink
-              - flink-operator
-            default: flink
+              - &default_job_namespace flink
+              - &default_operator_namespace flink-operator
+            default: *default_job_namespace
+          kube_context: &read_context
+            type: string
+            description: Approved read-only Relay kubeconfig context. An empty choice uses the Relay's current context.
+            enum: [&default_context '', platform-dev, platform-sit]
+            default: *default_context
+            maxLength: 253
+            pattern: '^([A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9]|[A-Za-z0-9])?$'
         additionalProperties: false
       pipeline:
-        - &id003
-          id: namespace
-          kind: jq
-          spec:
-            from: $input
-            vars:
-              allowed: *id001
-            expr: .namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is
-              not configured for Flink diagnostics") end
         - id: result
           kind: command
           spec:
@@ -77,11 +77,11 @@ spec:
             invoke:
               command: kubectl
               env: &id004
-                KUBECONFIG: $HOME/.kube/config.gke.myproject_automation
                 KUBE_LOG_LEVEL: '1'
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - flinkdeployments.flink.apache.org
                 - -o
@@ -103,13 +103,13 @@ spec:
           - name
         properties:
           namespace: *id005
+          kube_context: *read_context
           name:
             type: string
             maxLength: 253
             pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$
         additionalProperties: false
       pipeline:
-        - *id003
         - id: name
           kind: jq
           spec:
@@ -127,8 +127,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - get
                 - flinkdeployments.flink.apache.org
                 - --field-selector=metadata.name={{.name}}
@@ -154,8 +155,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - describe
                 - flinkdeployments.flink.apache.org/{{.application}}
             timeout: 20s
@@ -173,12 +175,16 @@ spec:
           namespace:
             type: string
             enum: *id001
-            default: flink-operator
+            maxLength: 63
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+            default: *default_operator_namespace
+          kube_context: *read_context
           deployment:
             type: string
             maxLength: 253
             pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$
-            default: flink-kubernetes-operator
+            enum: [&default_operator flink-kubernetes-operator]
+            default: *default_operator
           lookback_minutes:
             type: integer
             minimum: 1
@@ -202,7 +208,6 @@ spec:
             default: true
         additionalProperties: false
       pipeline:
-        - *id003
         - id: deployment
           kind: jq
           spec:
@@ -233,8 +238,9 @@ spec:
               command: kubectl
               env: *id004
               args:
-                - --namespace={{.namespace}}
+                - --namespace={{.input.namespace}}
                 - --request-timeout=15s
+                - --context={{.input.kube_context}}
                 - logs
                 - deployment/{{.deployment}}
                 - --since={{.log_window.since}}
@@ -246,14 +252,14 @@ spec:
         - *id010
 
     - name: k8s_flink_deployment_apply
-      description: Apply one Base64-encoded application-mode FlinkDeployment manifest in the flink namespace.
+      description: Apply one Base64-encoded application-mode FlinkDeployment manifest in an approved lifecycle namespace.
       enabled: false
       annotations: &mutating {readOnlyHint: false, destructiveHint: true}
       inputSchema:
         type: object
         required: [manifest_stdin_base64]
         properties:
-          namespace: &lifecycle_namespace {type: string, enum: &lifecycle_namespaces [flink], default: flink}
+          namespace: &lifecycle_namespace {type: string, enum: &lifecycle_namespaces [&default_lifecycle_namespace flink], default: *default_lifecycle_namespace}
           manifest_stdin_base64:
             type: string
             description: Reviewed YAML or JSON encoded as standard single-line Base64. The decoded manifest must be at most 64 KiB.
@@ -342,7 +348,7 @@ spec:
           spec: {from: $result}
 
     - name: k8s_flink_deployment_delete
-      description: Request deletion of a named application-mode FlinkDeployment in the flink namespace.
+      description: Request deletion of a named application-mode FlinkDeployment in an approved lifecycle namespace.
       enabled: false
       annotations: *mutating
       inputSchema:

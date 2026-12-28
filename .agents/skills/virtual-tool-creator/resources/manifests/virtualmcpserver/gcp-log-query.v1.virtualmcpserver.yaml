@@ -1,4 +1,4 @@
-# Set the GCP project and grant the Relay host identity read access to the selected logs.
+# Edit the shared project, location, cluster and namespace enums. Grant the Relay identity read access.
 # Configure broker.artifacts for links returned by the download variants.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
@@ -34,10 +34,11 @@ spec:
           scopes: ""
   virtualTools:
   - name: gcp_log_query
-    description: Query Cloud Logging by UTC time range, optional resource and workload filters, and a
+    description: Query Cloud Logging by UTC time range, optional resource, workload and CI filters, and a
       keyword; return a TFS artifact address.
     inputSchema: &gcp_log_input
       type: object
+      required: [project_id]
       properties:
         start_time:
           type: string
@@ -53,17 +54,25 @@ spec:
         lookback_minutes:
           type: integer
           minimum: 1
+          maximum: 43200
           default: 60
         limit:
           type: integer
           minimum: 1
+          maximum: 5000
           default: 1000
         severity:
           type: string
           enum:
           - DEFAULT
+          - DEBUG
           - INFO
+          - NOTICE
           - WARNING
+          - ERROR
+          - CRITICAL
+          - ALERT
+          - EMERGENCY
           default: WARNING
         keyword:
           type: string
@@ -81,9 +90,43 @@ spec:
           - cloudsql_database
         project_id:
           type: string
-          description: Resource project ID. Does not change the configured gcloud project.
-          enum:
-          - xxx-12345-platdev
+          description: Google Cloud project to query.
+          enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+        log_name:
+          type: string
+          description: Exact project log resource name or log ID. A bare ID uses project_id. Encode slashes in the ID as %2F.
+          maxLength: 1600
+          pattern: '^(projects/[a-z0-9][a-z0-9-]*/logs/)?([A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})+$'
+          examples: [cicd-pipeline, projects/xxx-12345-platdev/logs/cicd-pipeline]
+        commit_sha:
+          type: string
+          description: Exact commit identifier recorded in labels.commit_sha.
+          maxLength: 64
+          pattern: '^[A-Za-z0-9]+$'
+        git_org:
+          type: string
+          description: Exact organization or owner recorded in labels.git_org.
+          maxLength: 128
+          pattern: '^[^\x00-\x1f]+$'
+          enum: [biz-org]
+        git_repo:
+          type: string
+          description: Exact repository name recorded in labels.git_repo.
+          maxLength: 128
+          pattern: '^[^\x00-\x1f]+$'
+          enum: [biz-project]
+        phase:
+          type: string
+          description: Exact pipeline phase recorded in labels.phase.
+          maxLength: 64
+          pattern: '^[^\x00-\x1f]+$'
+          enum: [CI, CD]
+        pull_request:
+          type: string
+          description: Pull request number stored as a string in labels.pull_request.
+          maxLength: 20
+          pattern: '^[0-9]+$'
+          examples: ["99"]
         location:
           type: string
           description: Resource location, or region for Cloud SQL.
@@ -93,14 +136,11 @@ spec:
         cluster_name:
           type: string
           description: GKE cluster name.
-          enum:
-          - platdev
+          enum: [xxxplat, xxxjob]
         namespace:
           type: string
-          description: Kubernetes namespace. Omit in the generic tools to search all namespaces.
-          enum:
-          - xxx-backend
-          - xxx-flink-dev
+          description: Kubernetes namespace. Omit to search all namespaces visible to the Relay identity.
+          enum: [xxx-backend, xxx-flink-dev, xxx-flink-sit, xxx-flink-uat]
         pod_name:
           type: string
           description: Exact GKE Pod name or a RE2 pattern starting with ^. Omit to match any Pod.
@@ -169,16 +209,27 @@ spec:
           def clause($field; $value):
             select($value != null)
             | $field + (if $value | startswith("^") then " =~ " else " = " end) + ($value | @json);
-          ((.end_time | timestamp) // (now | floor)) as $end
-          | ((.start_time | timestamp) // ($end - .lookback_minutes * 60)) as $start
-          | if $start >= $end then error("start_time must be before end_time") else . end
+          def exact_clause($field; $value):
+            select($value != null) | $field + " = " + ($value | @json);
+          ((.end_time | timestamp) // (now | floor)) as $end_epoch
+          | ((.start_time | timestamp) // ($end_epoch - .lookback_minutes * 60)) as $start
+          | if $start >= $end_epoch then error("start_time must be before end_time") else . end
           | (.cluster_name or .namespace or .pod_name or .deployment_name or .container_name or .deployment_labels or .pod_labels) as $kubernetes
           | (.resource_type // (if $kubernetes then "k8s_container" else null end)) as $resource_type
           | if $kubernetes and $resource_type != "k8s_container"
             then error("Kubernetes filters require resource_type k8s_container") else . end
+          | .project_id as $project
           | [
               clause("resource.type"; $resource_type),
-              clause("resource.labels.project_id"; .project_id),
+              (if .log_name then
+                 (.log_name | if startswith("projects/") then . else "projects/" + $project + "/logs/" + . end)
+                 | exact_clause("logName"; .)
+               else exact_clause("resource.labels.project_id"; $project) end),
+              exact_clause("labels.commit_sha"; .commit_sha),
+              exact_clause("labels.git_org"; .git_org),
+              exact_clause("labels.git_repo"; .git_repo),
+              exact_clause("labels.phase"; .phase),
+              exact_clause("labels.pull_request"; .pull_request),
               clause((if $resource_type == "cloudsql_database" then "resource.labels.region" else "resource.labels.location" end); .location),
               clause("resource.labels.cluster_name"; .cluster_name),
               clause("resource.labels.pod_name"; .pod_name),
@@ -186,13 +237,13 @@ spec:
               clause("resource.labels.namespace_name"; .namespace),
               clause("resource.labels.container_name"; .container_name),
               ((.deployment_labels // {}), (.pod_labels // {}) | to_entries[] | clause("labels." + (("k8s-pod/" + .key) | @json); .value))
-            ] as $workload
+            ] as $filters
           | {
               limit,
               conditions: ([
                 ($start | todateiso8601 | @json),
-                "timestamp < " + ($end | todateiso8601 | @json)
-              ] + $workload + [
+                "timestamp < " + ($end_epoch | todateiso8601 | @json)
+              ] + $filters + [
                 (.keyword | select(. != null) | @json),
                 (.filter // ("severity>=" + .severity) | select(. != "") | "(" + . + ")")
               ] | join(" AND "))
@@ -210,7 +261,7 @@ spec:
           args:
           - logging
           - read
-          - --project=YOUR_GCP_PROJECT
+          - --project={{.input.project_id}}
           - --limit={{.query.limit}}
           - --format=json
           - --quiet
