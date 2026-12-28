@@ -82,7 +82,7 @@ help:
 		build-image        'Build the runtime image with the Web console bundled' \
 		image-source       'Show the selected build platform and base images' \
 		image-prepare      'Load missing base images through the mirror helper'
-	@printf '\n%s\n' 'Local Docker Compose'
+	@printf '\n%s\n' 'Docker Compose'
 	@printf '  %-18s %s\n' \
 		docker-up          'Start the local stack in Colima' \
 		docker-down        'Stop and remove the local stack containers' \
@@ -96,7 +96,7 @@ help:
 		test-web           'Type-check and build the Web console' \
 		test-python        'Run the Python fixture unit tests' \
 		test-helm          'Check chart dependencies, lint, and render Helm manifests'
-	@printf '\n%s\n' 'End-to-end tests'
+	@printf '\n%s\n' 'E2E tests'
 	@printf '  %-18s %s\n' \
 		e2e                'Run the selected deployer (E2E_DEPLOYER defaults to kubernetes)' \
 		e2e-k8s            'Run Kubernetes scenarios (select with E2E_K8S_SCENARIOS)' \
