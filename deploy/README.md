@@ -4,6 +4,26 @@ Run one API controller for a workload namespace or Host state directory. Run eac
 
 Deploy with [Docker Compose](docker/README.md) or the [Helm chart](helm/mcpbroker/README.md). Import the [Grafana dashboard](apm/grafana/mcpbroker-overview.json) when Prometheus is configured.
 
+## Build and verify
+
+Run `make help` from the repository root. The pinned Rust toolchain includes Clippy and rustfmt.
+
+| Target | Result |
+| --- | --- |
+| `make build` | Build the locked Rust workspace and the Web console. |
+| `make build-image` | Build `mcpbroker:local` with the console bundled. Use `make image-source` to inspect the base images and `IN_CN_GFW=true` to select the Aliyun tags. Missing bases are loaded through `~/mirror-pull.sh`. |
+| `make docker-up`, `make docker-down`, `make docker-logs` | Manage the local Compose stack in Colima. Set `DOCKER_COMPOSE_FLAGS='--profile envoy'` to enable the optional gateway. |
+| `make fmt`, `make lint`, `make test` | Run formatting, lint, and product checks. `make test` includes Rust with all database features, Web compilation, Python fixture tests, and Helm rendering. |
+| `make package-chart VERSION=0.5.0` | Package and verify the Helm chart under `dist/`. |
+| `make release VERSION=0.5.0` | Build and verify local image and chart artifacts. Publishing uses the GitHub release workflow. |
+
+Use `MCPBROKER_CARGO_FEATURES=db-clickhouse,db-bigquery` with the Rust or image build to opt into both drivers.
+The [E2E runner](../use-cases/autonomy-operations/README.md#run-verification) is available through
+`make e2e-k8s` and `make e2e-docker`. After preparing the Colima Gateway and fixture images, run a
+focused scenario with `make e2e-k8s E2E_K8S_SCENARIOS=34`. A full Kubernetes run also uses the local
+runtime image. `make e2e-images` builds the runtime and Docker fixture images. Use
+`E2E_DOCKER_ARGS=--skip-image-build` to reuse images in a Docker E2E run.
+
 ## Framework configuration
 
 The [shared configuration](../etc/mcpbroker.yaml) keeps HTTP settings in `server.api` and `server.broker`, with shared TLS in `server.tls`. Each role has independent message limits, timeout, trusted proxies, worker count, concurrency limit and shutdown timeout. Use `MCPBROKER__SERVER__API__BIND` or `MCPBROKER__SERVER__BROKER__BIND` to override a listener.

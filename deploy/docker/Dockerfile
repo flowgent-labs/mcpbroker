@@ -4,11 +4,18 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim
 
 FROM ${RUST_IMAGE} AS broker-build
 ARG CARGO_BUILD_JOBS=2
+ARG MCPBROKER_CARGO_FEATURES=
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migration ./migration
-RUN cargo build --locked --release --jobs "${CARGO_BUILD_JOBS}" -p mcpbroker-cmd --bin mcpbroker
+RUN set -eu; \
+    if [ -n "$MCPBROKER_CARGO_FEATURES" ]; then \
+        set -- --features "$MCPBROKER_CARGO_FEATURES"; \
+    else \
+        set --; \
+    fi; \
+    cargo build --locked --release --jobs "${CARGO_BUILD_JOBS}" -p mcpbroker-cmd --bin mcpbroker "$@"
 
 FROM ${NODE_IMAGE} AS web-build
 WORKDIR /web
