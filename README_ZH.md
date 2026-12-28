@@ -18,9 +18,9 @@
 
 ## 架构
 
-[中文架构白皮书](docs/architecture/MCPBroker-Whitepaper_ZH.md) · [Architecture whitepaper](docs/architecture/MCPBroker-Whitepaper.md)
+[中文架构白皮书](docs/architecture/MCPBroker-Whitepaper_ZH.md)
 
-[MCPBroker 与 AgentGateway 对比](docs/advantages/VS-AgentGateway_ZH.md) · [配置示例](etc/manifests/mcpserver/README.md)
+[MCPBroker vs AgentGateway](docs/advantages/VS-AgentGateway_ZH.md)
 
 ## 快速开始
 

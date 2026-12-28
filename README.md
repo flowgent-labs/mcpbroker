@@ -18,9 +18,9 @@ Enterprise-grade stateless MCP broker. Creates virtual MCP servers from OpenAPI 
 
 ## Architecture
 
-[Architecture whitepaper](docs/architecture/MCPBroker-Whitepaper.md) · [中文架构白皮书](docs/architecture/MCPBroker-Whitepaper_ZH.md)
+[Architecture whitepaper](docs/architecture/MCPBroker-Whitepaper.md)
 
-[MCPBroker vs. AgentGateway](docs/advantages/VS-AgentGateway.md) · [Configuration examples](etc/manifests/mcpserver/README.md)
+[MCPBroker vs AgentGateway](docs/advantages/VS-AgentGateway.md)
 
 ## Quick start
 

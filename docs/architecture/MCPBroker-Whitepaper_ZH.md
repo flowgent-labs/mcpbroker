@@ -2,7 +2,7 @@
 
 | 元数据 | 内容 |
 | --- | --- |
-| 状态 | Draft |
+| 状态 | Beta |
 | 版本 | 0.1.0 |
 | 更新日期 | 2026-12-23 |
 | 类型 | Architecture / Interface Specification |

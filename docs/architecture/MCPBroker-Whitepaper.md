@@ -2,7 +2,7 @@
 
 | Metadata | Value |
 | --- | --- |
-| Status | Draft |
+| Status | Beta |
 | Version | 0.1.0 |
 | Updated | 2026-12-23 |
 | Type | Architecture / Interface Specification |
