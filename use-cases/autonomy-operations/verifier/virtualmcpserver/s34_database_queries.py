@@ -15,8 +15,6 @@ from util.kubernetes import Kubernetes, ScenarioRelease
 
 class E2ES34DatabaseQueriesVerifier(BaseVerifier):
     def deploy(self, context):
-        if Kubernetes.context != "colima":
-            raise ValueError("Database E2E requires the Colima default Kubernetes context")
         self.binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         self.catalog = context.root.parents[1] / ".agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver"
         self.release = ScenarioRelease(context.root, context.timeout)

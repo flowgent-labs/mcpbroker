@@ -7,8 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from util.context import BaseVerifier, Mcp
+from util.docker import Docker
 from util.host import Host
-from util.kubernetes import Kubernetes, ScenarioRelease
+from util.kubernetes import ScenarioRelease
 
 
 class E2ES36NativeBigQueryVerifier(BaseVerifier):
@@ -17,8 +18,6 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
     page_path = "GET /bigquery/v2/projects/fixture-project/queries/"
 
     def deploy(self, context):
-        if Kubernetes.context != "colima":
-            raise ValueError("BigQuery E2E requires the Colima default Kubernetes context")
         self.binary = Path(os.getenv("MCP_BROKER_BINARY",
                                     context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         fixture = context.root / "deploy/mock-gcp-bigquery-service"
@@ -27,7 +26,7 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
         self.release.namespace = f"mcpbroker-bq-{uuid4().hex[:10]}"
         self.release.open()
         if context.build_images:
-            self.release.run("docker", "--context", "colima", "build", "--pull=false", "-t", image, str(fixture))
+            Docker.run("build", "--pull=false", "-t", image, fixture, timeout=context.timeout)
         self.release.upload_image(image, refresh=context.build_images)
         self.release.helm("upgrade", "--install", "mock-gcp-bigquery-service", str(fixture / "helm"),
                           "--set", "pending=true", "--wait", "--timeout", "90s")
