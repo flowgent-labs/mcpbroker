@@ -10,9 +10,9 @@
 | --- | :---: | :---: |
 | Fault domain, Security and Performance isolation | Shared resources | ✅ Built-in per-server fault domains, access policies, and CPU/memory budgets with independent scaling |
 | Expose business APIs as MCP tools | ✅ OpenAPI targets | ✅ Built-in support for creating Native Tools from OpenAPI |
-| Proxy existing MCP servers | ✅ Virtual MCP targets | ✅ Built-in Virtual Tools & Backends (`kind: proxy`) |
+| Proxy existing MCP servers | ✅ Virtual MCP targets | ✅ Built-in Virtual Tools & Backends (`kind: call`) |
 | Expose approved CLI commands as MCP tools | ❌ | ✅ Built-in Virtual Tools with (`kind: command`) |
-| **Field-level aggregation and orchestration** of business APIs | ❌ | ✅ Built-in Virtual Tools (`kind: http`) |
+| **Field-level aggregation and orchestration** of business APIs | ❌ | ✅ Built-in Virtual Tools (`kind: call`) |
 | Expose file-oriented business APIs through MCP | ❌ | ✅ Built-in support for saving command output as a file and signing the download |
 | A2A proxy | ✅ | Planning |
 | **MCP relay** across complex network boundaries | ❌ | ✅ Built-in `CONNECT` tunnels and file-based transport via `kind: relay` backends |
@@ -30,7 +30,7 @@ AgentGateway supports CEL rewrites of MCP requests and responses, external ExtMC
 
 > Both products can put deployed MCP services behind a single endpoint. AgentGateway uses **Virtual MCP**, and MCPBroker uses named backends. With each upstream's transport and authentication configured, agents can discover and call the tools from one endpoint. [AgentGateway Virtual MCP](https://agentgateway.dev/docs/standalone/latest/integrations/mcp/servers/virtual/) · [MCPBroker backend dispatch](../../src/relay/src/dispatch.rs)
 
-> MCPBroker's `kind: proxy` pipeline step maps arguments, issues a standard MCP `tools/call` to a fixed upstream tool, and exposes the result to later steps. The ClickHouse example builds a bounded SQL query, calls the real ClickHouse MCP server, and projects the response. [ClickHouse proxy manifest](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [Upstream MCP implementation](../../src/broker/src/upstream/client.rs)
+> MCPBroker's `kind: call` pipeline step maps arguments, issues a standard MCP `tools/call` to a fixed upstream tool, and exposes the result to later steps. The ClickHouse example builds a bounded SQL query, calls the real ClickHouse MCP server, and projects the response. [ClickHouse proxy manifest](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [Upstream MCP implementation](../../src/broker/src/upstream/client.rs)
 
 - DevSecOps and software delivery
 

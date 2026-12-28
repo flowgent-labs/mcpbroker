@@ -7,12 +7,12 @@ class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
     def execute(self, context):
         for tool, args in [
             ("gcp_gs_cat", {"bucket": "fixture-bucket", "objectPath": "jobs/deployed.json"}),
-            ("gcp_gs_cat_etl_platdev", {"objectPath": "jobs/deployed.json"}),
+            ("gcp_gs_cat", {"bucket": "xxx-etl-dev", "objectPath": "jobs/deployed.json"}),
         ]:
             assert Mcp.call(context.broker, tool, args) == {"status": "fixture"}, tool
         for tool, args in [
             ("gcp_gs_download", {"bucket": "fixture-bucket", "objectPath": "jobs/flink job.jar"}),
-            ("gcp_gs_download_etl_platdev", {"bucket": "xxx-etl-dev", "objectPath": "jobs/flink job.jar"}),
+            ("gcp_gs_download", {"bucket": "xxx-etl-dev", "objectPath": "jobs/flink job.jar"}),
         ]:
             result = Mcp.call(context.broker, tool, args)
             assert result["stream"] == "stdout" and result["size_bytes"] == 11, result

@@ -52,8 +52,9 @@ impl CommandClient {
         let backends = spec
             .backends
             .iter()
-            .filter(|(_, backend)| backend.kind == BackendKind::Command)
-            .map(|(name, backend)| {
+            .filter(|backend| backend.kind == BackendKind::Command)
+            .map(|backend| {
+                let name = &backend.name;
                 let timeout = backend
                     .timeout
                     .as_deref()
@@ -76,7 +77,9 @@ impl CommandClient {
                         tunnel: connect
                             .then(|| Tunnel::new(relay, backend.tls.as_ref()))
                             .transpose()?,
-                        credentials: Credentials::new(target.auth.clone().unwrap_or_default()),
+                        credentials: Credentials::new(
+                            target.http_auth().cloned().unwrap_or_default(),
+                        ),
                         permissions: permissions.map(Permissions::new).transpose()?,
                         file_max_bytes: backend.file_max_bytes,
                         via: backend.via.clone(),
@@ -126,14 +129,15 @@ impl CommandClient {
     ) -> Result<Value> {
         let backend = self
             .backends
-            .get(&spec.backend)
+            .get(&spec.backend_ref)
             .context("unknown command backend")?;
-        let shell = if spec.shell.is_empty() {
+        let invoke = spec.invoke.as_ref().context("missing command invocation")?;
+        let shell = if invoke.shell.is_empty() {
             "bash"
         } else {
-            &spec.shell
+            &invoke.shell
         };
-        let mut args = scope.render(&spec.args)?;
+        let mut args = scope.render(&invoke.args)?;
         if args.is_null() {
             args = json!([]);
         }
@@ -152,18 +156,13 @@ impl CommandClient {
         let input = scope.stdin(&spec.stdin_base64)?;
         decode_command_stdin(&input)?;
         let mut params = json!({
-            "shell":shell, "command":spec.command, "args":args, "env":scope.render(&json!(spec.env))?, "output":output
+            "shell":shell, "command":invoke.command, "args":args, "env":scope.render(&json!(invoke.env))?, "output":output
         });
         if !input.is_empty() {
             params["stdin_base64"] = json!(input);
         }
         let expected_output = params["output"].clone();
-        let timeout = spec
-            .timeout
-            .as_deref()
-            .map(humantime::parse_duration)
-            .transpose()?
-            .unwrap_or(Duration::from_secs(60));
+        let timeout = spec.timeout()?.unwrap_or(Duration::from_secs(60));
         let mut result = match backend {
             CommandBackend::Local(local) => tokio::time::timeout(timeout, local.execute(params))
                 .await?
@@ -194,7 +193,7 @@ impl CommandClient {
                     );
                 }
                 let via = if spec.via.is_empty() { via } else { &spec.via };
-                let name = relay_tool_name(self.separator, via, &spec.backend, tool_name);
+                let name = relay_tool_name(self.separator, via, &spec.backend_ref, tool_name);
                 let request = JsonRpcRequest::tool_call(json!(Uuid::new_v4()), name, params);
                 let timeout = limit.map_or(timeout, |limit| limit.min(timeout));
                 let tunnel = match tunnel {
@@ -293,7 +292,10 @@ fn command_error(error: mcpbroker_common::model::rpc::RpcError) -> anyhow::Error
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use mcpbroker_common::{config::ArtifactConfig, model::Manifest};
+    use mcpbroker_common::{
+        config::ArtifactConfig,
+        model::{CommandInvoke, Manifest},
+    };
 
     #[tokio::test]
     async fn local_commands_execute_and_remote_permissions_are_checked_before_sending() {
@@ -304,14 +306,14 @@ kind: VirtualMCPServer
 metadata: {name: command-test}
 spec:
   backends:
-    relay-bridge: {kind: relay, endpoint: 'http://127.0.0.1:1/'}
-    command-local:
+    - {name: relay-bridge, kind: relay, endpoint: 'http://127.0.0.1:1/'}
+    - name: command-local
       kind: command
       transport: local
       permissions:
         allow: ['Bash(echo *)']
         deny: ['Bash(echo blocked)']
-    command-remote:
+    - name: command-remote
       kind: command
       transport: relay-bridge
       permissions:
@@ -347,21 +349,45 @@ spec:
             mcp_request_id: "fixture",
             timestamp: "",
         };
-        let mut step = StepSpec::default();
-        step.backend = "command-local".into();
-        step.command = "echo".into();
-        step.args = json!(["approved"]);
+        let mut step = StepSpec {
+            backend_ref: "command-local".into(),
+            invoke: Some(CommandInvoke {
+                shell: String::new(),
+                command: "echo".into(),
+                args: json!(["approved"]),
+                env: BTreeMap::new(),
+            }),
+            ..Default::default()
+        };
         let result = client.call(&step, &scope, "fixture").await.unwrap();
         assert_eq!(result["exit_code"], 0);
         assert_eq!(result["stdout"], "approved\n");
-        step.args = json!(["blocked"]);
+        step.parse = "json".into();
+        step.invoke.as_mut().unwrap().args = json!([r#"{"approved":true}"#]);
+        let result = client.call(&step, &scope, "fixture").await.unwrap();
+        assert_eq!(result["stdout"], json!({"approved": true}));
+
+        step.output_mode = "file".into();
+        let result = client.call(&step, &scope, "fixture").await.unwrap();
+        assert_eq!(result["exit_code"], 0);
+        let path = result["artifact"]["host_path"].as_str().unwrap();
+        assert!(std::fs::read_to_string(path)
+            .unwrap()
+            .contains(r#"{"approved":true}"#));
+        step.output_mode.clear();
+
+        step.invoke.as_mut().unwrap().args = json!(["blocked"]);
         for backend in ["command-local", "command-remote"] {
-            step.backend = backend.into();
+            step.backend_ref = backend.into();
             let error = client.call(&step, &scope, "fixture").await.unwrap_err();
             assert!(error.to_string().contains("denied by permissions"));
         }
-        step.args = json!(["approved"]);
-        step.env.insert("UNAPPROVED".into(), json!("fixture"));
+        step.invoke.as_mut().unwrap().args = json!(["approved"]);
+        step.invoke
+            .as_mut()
+            .unwrap()
+            .env
+            .insert("UNAPPROVED".into(), json!("fixture"));
         let error = client.call(&step, &scope, "fixture").await.unwrap_err();
         assert!(error
             .to_string()

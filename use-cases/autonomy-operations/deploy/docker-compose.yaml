@@ -10,6 +10,7 @@ include:
   - clickhouse-server/docker-compose.yaml
   - clickhouse-mcp/docker-compose.yaml
   - mock-gcp-logging-service/docker-compose.yaml
+  - mock-gcp-bigquery-service/docker-compose.yaml
   - mock-gcp-storage-service/docker-compose.yaml
   - mock-openai-service/docker-compose.yaml
   - mock-etl-flink/docker-compose.yaml

@@ -10,12 +10,14 @@ A sequence of API requests that extracts an ID and uses it in the next request m
 - id: app
   kind: call
   spec:
+    backend_ref: sonatype-iq
     tool: get_application
     parse: json
     args: {applicationId: $input.applicationId}
 - id: details
   kind: call
   spec:
+    backend_ref: sonatype-iq
     tool: get_application_details
     parse: json
     args: {internalAppId: $app.id}
@@ -24,13 +26,13 @@ A sequence of API requests that extracts an ID and uses it in the next request m
   spec: {from: $details}
 ```
 
-When the manifest has a named HTTP backend, refer to it from `spec.backend`. Configure credentials in the backend's `auth` block.
+When the manifest has a named HTTP backend, refer to it from `spec.backend_ref`. Configure credentials in the backend's `auth` block.
 
 ```yaml
 - id: fetch
-  kind: http
+  kind: call
   spec:
-    backend: sonatype-iq
+    backend_ref: sonatype-iq
     method: GET
     path: /api/v2/components
     query: {applicationId: $input.applicationId}
@@ -44,29 +46,26 @@ HTTP replies contain `body` and `headers`. A single header value is a string and
 
 ## Iterate, enrich, and collect
 
-A loop over an array that fetches details and merges each result maps to a `foreach` with a trailing `emit`. Read an HTTP response array from `$fetch.body.items` or a native response array from `$app.items`.
+Set `for_each` on the action to run it for each element of an array. Read an HTTP response array from `$fetch.body.items` or a native response array from `$app.items`. The optional `select` expression can combine the item with the action result.
 
 ```yaml
 - id: enrich
-  kind: foreach
-  spec:
+  for_each:
     in: $app.items
     as: item
     concurrency: 4
     preserveOrder: true
-    pipeline:
-      - id: details
-        kind: call
-        spec:
-          tool: get_item_detail
-          args: {id: $item.id}
-          parse: json
-      - id: enriched
-        kind: emit
-        spec:
-          from: $item
-          vars: {detail: $details}
-          expr: '. + {detail: $detail}'
+    result: details
+    select:
+      from: $item
+      vars: {detail: $details}
+      expr: '. + {detail: $detail}'
+  kind: call
+  spec:
+    backend_ref: sonatype-iq
+    tool: get_item_detail
+    args: {id: $item.id}
+    parse: json
 - id: done
   kind: return
   spec: {from: $enrich}
@@ -74,7 +73,7 @@ A loop over an array that fetches details and merges each result maps to a `fore
 
 ## Transform and validate
 
-Put a jq transformation in `spec.expr` on a `jq`, `emit`, or `return` step. Use `spec.from` for the expression input and `spec.vars` for other data sources. Translate yq-style field extraction and projection to jq expressions over parsed values.
+Put a jq transformation in `spec.expr` on a `jq` or `return` step. Use `spec.from` for the expression input and `spec.vars` for other data sources. Translate yq-style field extraction and projection to jq expressions over parsed values.
 
 | Operation | jq expression |
 | --- | --- |
@@ -100,6 +99,6 @@ Use `require` on a top-level step when its result must be present before continu
 
 ## Commands and MCP tools
 
-Convert a script's supported CLI invocation to a `command` step with fixed command and argv structure. Move data processing to subsequent jq steps. The [Cloud Logging manifest](../resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml) builds a single filter argument from structured inputs. The [Cloud Storage manifest](../resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml) builds an exact object URI and returns file artifacts.
+Convert a script's supported CLI invocation to a `command` step with fixed command and argv structure under `spec.invoke`. Move data processing to subsequent jq steps. The [Cloud Logging manifest](../resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml) builds a single filter argument from structured inputs. The [Cloud Storage manifest](../resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml) builds an exact object URI and returns file artifacts.
 
-Convert an existing MCP tool call to a `proxy` step with explicit `vars`. Use `transport: local` for a direct MCP connection or a named relay channel to forward the namespaced call. The [ClickHouse manifest](../resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml) builds a bounded query, passes it to `run_query`, and projects its result.
+Convert an existing MCP tool call to a `call` step with explicit `vars`. Use `transport: local` for a direct MCP connection or a named relay channel to forward the namespaced call. The [ClickHouse manifest](../resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml) builds a bounded query, passes it to `run_query`, and projects its result.

@@ -8,6 +8,13 @@ license.workspace = true
 name = "mcpbroker"
 path = "src/main.rs"
 
+[features]
+default = ["db-postgres", "db-mongodb"]
+db-postgres = ["mcpbroker-runtime/db-postgres"]
+db-mongodb = ["mcpbroker-runtime/db-mongodb"]
+db-clickhouse = ["mcpbroker-runtime/db-clickhouse"]
+db-bigquery = ["mcpbroker-runtime/db-bigquery"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -18,5 +25,6 @@ mcpbroker-controller.workspace = true
 mcpbroker-relay.workspace = true
 mcpbroker-runtime.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

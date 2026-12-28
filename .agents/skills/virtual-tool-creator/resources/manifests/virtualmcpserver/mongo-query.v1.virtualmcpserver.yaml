@@ -1,0 +1,98 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: mongo-query
+  annotations:
+    mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
+spec:
+  backends:
+    - name: mongo
+      kind: database
+      dialect: mongodb
+      endpoint: mongodb://mongo.internal:27017
+      database: operations
+      tls: {enabled: true, verify: true}
+      auth:
+        mode: password
+        username: mcp_reader
+        password_env: MONGO_QUERY_PASSWORD
+  sql_acls:
+    - name: collection_read
+      expr: |
+        mongo.limit <= 100
+        && (mongo.verb == 'list_collections'
+            || (mongo.verb == 'find'
+                && ('*' in allowed_collections || mongo.collection in allowed_collections)))
+  virtualTools:
+    - name: mongo_list_collections
+      description: List collections and views visible to the configured role within the approved collection scope.
+      annotations: &read_only {readOnlyHint: true}
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+      pipeline:
+        - id: result
+          kind: mongo
+          spec:
+            backend_ref: mongo
+            sql_acl_ref: collection_read
+            # Use exact collection names here to narrow the database role's grants.
+            allowed_collections: &collections ['*']
+            query: {operation: list_collections, limit: $input.limit}
+            timeout: 10s
+            maxResponseBytes: 262144
+        - id: done
+          kind: return
+          spec: {from: $result, expr: '.rows | map(.name)'}
+
+    - name: mongo_find_documents
+      description: Find documents by scalar equality, with optional field selection and sorted pagination.
+      annotations: *read_only
+      inputSchema:
+        type: object
+        required: [collection]
+        additionalProperties: false
+        properties:
+          collection: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$', maxLength: 128}
+          filter:
+            type: object
+            default: {}
+            maxProperties: 16
+            propertyNames: &field {type: string, pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$', maxLength: 128}
+            additionalProperties: {type: [string, number, boolean, 'null'], maxLength: 1024}
+            description: Match all supplied fields by equality. Use dot notation for nested fields.
+          projection:
+            type: array
+            items: *field
+            uniqueItems: true
+            maxItems: 32
+            default: []
+            description: Return only these fields. Include _id explicitly when projecting it.
+          sort:
+            type: object
+            required: [field, direction]
+            additionalProperties: false
+            properties:
+              field: *field
+              direction: {type: string, enum: [asc, desc]}
+            description: Use a unique ordering field for stable pagination.
+          limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+          offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        allOf:
+          - if: {required: [offset], properties: {offset: {minimum: 1}}}
+            then: {required: [sort]}
+      pipeline:
+        - id: result
+          kind: mongo
+          spec:
+            backend_ref: mongo
+            sql_acl_ref: collection_read
+            allowed_collections: *collections
+            query: $input
+            timeout: 10s
+            maxResponseBytes: 262144
+        - id: done
+          kind: return
+          spec: {from: $result, expr: '.rows'}

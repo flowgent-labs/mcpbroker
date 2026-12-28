@@ -10,15 +10,15 @@ spec:
     oidc:
       enabled: false
   backends:
-    file-transfer:
-      kind: upstream
+    - name: file-transfer
+      kind: api
       endpoint: http://mock-business-customer-api-service:8080
       transport: local
       auth:
         oidc:
           enabled: false
-    private:
-      kind: upstream
+    - name: private
+      kind: api
       endpoint: http://mock-business-customer-api-service:8080
       transport: local
       enable_mcp_session_forward: false
@@ -28,7 +28,7 @@ spec:
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend: file-transfer
+    - backend_ref: file-transfer
       openapi_path: ./openapi/file-transfer.yaml
-    - backend: private
+    - backend_ref: private
       openapi_path: ./openapi/file-transfer-private.yaml

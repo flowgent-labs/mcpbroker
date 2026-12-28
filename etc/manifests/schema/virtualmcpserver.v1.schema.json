@@ -128,12 +128,6 @@
             }
           }
         },
-        "upstream": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/upstream"
-          }
-        },
         "nativeTools": {
           "type": "array",
           "items": {
@@ -148,14 +142,12 @@
           }
         },
         "backends": {
-          "type": "object",
-          "propertyNames": {
-            "allOf": [
-              {"pattern": "^[A-Za-z0-9_-]+$"},
-              {"not": {"pattern": "__|_$|relay-proxy$|^local$"}}
-            ]
-          },
-          "additionalProperties": {"$ref": "#/$defs/backend"}
+          "type": "array",
+          "items": {"$ref": "#/$defs/backend"}
+        },
+        "sql_acls": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/acl"}
         },
         "middleware": {
           "type": "object",
@@ -181,11 +173,24 @@
   "$defs": {
     "backend": {
       "type": "object",
-      "required": ["kind"],
+      "required": ["name", "kind"],
       "additionalProperties": false,
       "properties": {
-        "kind": {"enum": ["upstream", "relay", "command"]},
-        "endpoint": {"type": "string", "pattern": "^https?://"},
+        "name": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "not": {"pattern": "__|_$|relay-proxy$|^local$"}
+        },
+        "kind": {"enum": ["api", "database", "command", "relay"]},
+        "dialect": {"type": "string", "minLength": 1},
+        "database": {"type": "string", "minLength": 1},
+        "endpoint": {"type": "string", "pattern": "^(https?|postgres(ql)?|mongodb|tcps?)://"},
+        "host": {"type": "string", "minLength": 1},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "max_connections": {"type": "integer", "minimum": 1},
+        "connect_timeout": {"type": "string", "minLength": 1},
+        "idle_timeout": {"type": "string", "minLength": 1},
         "openapi_path": {"type": "string", "minLength": 1},
         "openapi": {"type": "object"},
         "transport": {
@@ -207,7 +212,7 @@
         {
           "if": {"anyOf": [{"required": ["openapi"]}, {"required": ["openapi_path"]}]},
           "then": {
-            "properties": {"kind": {"const": "upstream"}},
+            "properties": {"kind": {"const": "api"}},
             "not": {"required": ["openapi", "openapi_path"]}
           }
         },
@@ -220,11 +225,51 @@
           }
         },
         {
-          "if": {"properties": {"kind": {"const": "upstream"}}},
+          "if": {"properties": {"kind": {"const": "api"}}},
           "then": {
             "required": ["endpoint"],
             "not": {"anyOf": [{"required": ["relay_protocol"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}]}
           }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}}},
+          "then": {
+            "required": ["dialect"],
+            "properties": {"auth": {"$ref": "#/$defs/databaseAuth"}},
+            "not": {"anyOf": [{"required": ["enable_mcp_session_forward"]}, {"required": ["relay_protocol"]}, {"required": ["strip_meta"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}]}
+          },
+          "else": {"not": {"anyOf": [
+            {"required": ["dialect"]}, {"required": ["database"]}, {"required": ["host"]},
+            {"required": ["port"]}, {"required": ["max_connections"]},
+            {"required": ["connect_timeout"]}, {"required": ["idle_timeout"]}
+          ]}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"enum": ["postgres", "postgresql"]}}, "required": ["dialect"]},
+          "then": {"required": ["database", "auth"], "properties": {"endpoint": {"pattern": "^postgres(ql)?://"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"enum": ["mongo", "mongodb"]}}, "required": ["dialect"]},
+          "then": {"required": ["database"], "properties": {"endpoint": {"pattern": "^mongodb://"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"const": "clickhouse"}}, "required": ["dialect"]},
+          "then": {"properties": {"endpoint": {"pattern": "^tcps?://"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"const": "bigquery"}}, "required": ["dialect"]},
+          "then": {
+            "required": ["database"],
+            "properties": {"endpoint": {"pattern": "^https?://"}},
+            "not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"not": {"const": "bigquery"}}}, "required": ["dialect"]},
+          "then": {"oneOf": [
+            {"required": ["endpoint"], "not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}},
+            {"required": ["host"], "not": {"required": ["endpoint"]}}
+          ]}
         },
         {
           "if": {"properties": {"kind": {"const": "command"}}},
@@ -304,116 +349,46 @@
         }
       }
     },
-    "upstream": {
+    "databaseAuth": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "endpoint"
-      ],
+      "required": ["mode"],
       "properties": {
-        "endpoint": {
-          "type": "string",
-          "format": "uri"
+        "mode": {"enum": ["password", "scram", "mtls", "adc", "service_account", "anonymous"]},
+        "username": {"type": "string", "minLength": 1},
+        "password_env": {"type": "string", "minLength": 1},
+        "secretRef": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"mode": {"enum": ["password", "scram"]}}},
+          "then": {"required": ["username"], "oneOf": [{"required": ["password_env"]}, {"required": ["secretRef"]}]}
         },
-        "enable_mcp_session_forward": {"type": "boolean", "default": true},
-        "auth": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "oidc": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "discovery_url": {
-                  "type": "string"
-                },
-                "client_id": {
-                  "type": "string"
-                },
-                "scopes": {
-                  "type": "string"
-                },
-                "client_secret_env": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "client_secret_file": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            },
-            "static": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "web_token_env": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "web_token_file": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "cookie_token_env": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "cookie_token_file": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              }
-            }
-          }
+        {
+          "if": {"properties": {"mode": {"const": "service_account"}}},
+          "then": {"required": ["secretRef"], "not": {"anyOf": [{"required": ["username"]}, {"required": ["password_env"]}]}}
+        },
+        {
+          "if": {"properties": {"mode": {"enum": ["mtls", "adc", "anonymous"]}}},
+          "then": {"not": {"anyOf": [{"required": ["password_env"]}, {"required": ["secretRef"]}]}}
         }
+      ]
+    },
+    "acl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "expr"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "expr": {"type": "string", "minLength": 1}
       }
     },
     "nativeToolGroup": {
       "type": "object",
-      "required": ["backend"],
+      "required": ["backend_ref"],
       "additionalProperties": false,
       "properties": {
-        "backend": {"type": "string", "minLength": 1},
+        "backend_ref": {"type": "string", "minLength": 1},
         "openapi_path": {"type": "string", "minLength": 1},
         "expose": {"$ref": "#/$defs/nativeToolExpose"}
       }
@@ -490,23 +465,43 @@
       ],
       "allOf": [
         {
-          "if": {"properties": {"kind": {"enum": ["http", "proxy"]}}},
-          "then": {
-            "properties": {
-              "spec": {
-                "required": ["backend"],
-                "properties": {"backend": {"minLength": 1}}
-              }
-            }
-          }
+          "if": {"properties": {"kind": {"enum": ["call", "sql", "mongo", "command"]}}},
+          "then": {"properties": {"spec": {"required": ["backend_ref"]}}},
+          "else": {"properties": {"spec": {"not": {"required": ["backend_ref"]}}}}
         },
         {
-          "if": {"properties": {"kind": {"const": "proxy"}}},
-          "then": {
+          "if": {"properties": {"kind": {"enum": ["sql", "mongo"]}}},
+          "then": {"properties": {"spec": {"oneOf": [{"required": ["sql_acl_ref"]}, {"required": ["sql_acl"]}]}}},
+          "else": {"properties": {"spec": {"not": {"anyOf": [{"required": ["sql_acl_ref"]}, {"required": ["sql_acl"]}]}}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "sql"}}},
+          "then": {"properties": {"spec": {
+            "required": ["query"],
+            "properties": {"query": {"type": "string", "minLength": 1}}
+          }}},
+          "else": {"properties": {"spec": {"not": {"anyOf": [
+            {"required": ["parameters"]},
+            {"required": ["allowed_tables"]}, {"required": ["denied_tables"]},
+            {"required": ["allowed_columns"]}, {"required": ["denied_columns"]},
+            {"required": ["allowed_functions"]}, {"required": ["denied_functions"]},
+            {"required": ["require_explicit_columns"]}
+          ]}}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "mongo"}}},
+          "then": {"properties": {"spec": {
+            "required": ["allowed_collections", "query"],
             "properties": {
-              "spec": {"not": {"required": ["via"]}}
+              "query": {"anyOf": [{"type": "string", "pattern": "^[$]"}, {"type": "object"}]}
             }
-          }
+          }}},
+          "else": {"properties": {"spec": {"not": {"required": ["allowed_collections"]}}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "command"}}},
+          "then": {"properties": {"spec": {"required": ["invoke"], "not": {"required": ["args"]}}}},
+          "else": {"properties": {"spec": {"not": {"required": ["invoke"]}}}}
         }
       ],
       "properties": {
@@ -515,18 +510,8 @@
           "minLength": 1,
           "pattern": "^[^.]+$"
         },
-        "kind": {
-          "enum": [
-            "call",
-            "http",
-            "jq",
-            "foreach",
-            "emit",
-            "return",
-            "command",
-            "proxy"
-          ]
-        },
+        "kind": {"enum": ["call", "sql", "mongo", "command", "jq", "return"]},
+        "for_each": {"$ref": "#/$defs/forEach"},
         "require": {
           "anyOf": [
             {
@@ -571,28 +556,25 @@
             "expr": {
               "type": "string"
             },
-            "in": {
-              "type": "string"
-            },
-            "as": {
-              "type": "string"
-            },
-            "shell": {
-              "type": "string"
-            },
-            "command": {
-              "type": "string"
-            },
             "pool": {
               "type": "string"
             },
             "retry": {
               "type": "string"
             },
-            "query": {
-              "type": "object",
-              "additionalProperties": {}
-            },
+            "query": {"anyOf": [{"type": "string"}, {"type": "object", "additionalProperties": {}}]},
+            "sql_acl_ref": {"type": "string", "minLength": 1},
+            "sql_acl": {"type": "string", "minLength": 1, "description": "Alias for sql_acl_ref."},
+            "parameters": {"anyOf": [{"type": "string", "pattern": "^[$]"}, {"type": "array", "maxItems": 16}]},
+            "allowed_tables": {"type": "array", "items": {"type": "string"}},
+            "denied_tables": {"type": "array", "items": {"type": "string"}},
+            "allowed_columns": {"type": "array", "items": {"type": "string"}},
+            "denied_columns": {"type": "array", "items": {"type": "string"}},
+            "allowed_functions": {"type": "array", "items": {"type": "string"}},
+            "denied_functions": {"type": "array", "items": {"type": "string"}},
+            "require_explicit_columns": {"type": "boolean", "default": true},
+            "allowed_collections": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "invoke": {"$ref": "#/$defs/commandInvoke"},
             "headers": {
               "type": "object",
               "additionalProperties": {}
@@ -601,28 +583,8 @@
               "type": "object",
               "additionalProperties": {}
             },
-            "env": {
-              "type": "object",
-              "additionalProperties": {}
-            },
             "args": {},
             "body": {},
-            "concurrency": {},
-            "preserveOrder": {
-              "type": "boolean"
-            },
-            "onMissing": {
-              "enum": [
-                "skip",
-                "error"
-              ]
-            },
-            "pipeline": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/step"
-              }
-            },
             "timeout": {
               "type": "string",
               "examples": [
@@ -630,19 +592,11 @@
               ]
             },
             "via": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
-            "backend": {
-              "type": "string",
-              "description": "Named backend for HTTP, MCP proxy, or command steps."
-            },
-            "target": {
-              "type": "string",
-              "deprecated": true,
-              "description": "Legacy alias for backend."
-            },
+            "backend_ref": {"type": "string", "minLength": 1},
             "maxResponseBytes": {
               "type": "integer",
               "minimum": 1,
-              "description": "Maximum upstream MCP response bytes for a proxy step."
+              "description": "Maximum response bytes for a call or sql step."
             },
             "stdinBase64": {
               "type": "string",
@@ -663,6 +617,40 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "commandInvoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "shell": {"type": "string"},
+        "command": {"type": "string", "minLength": 1},
+        "args": {},
+        "env": {"type": "object", "additionalProperties": {}}
+      }
+    },
+    "forEach": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in"],
+      "properties": {
+        "in": {"type": "string", "minLength": 1},
+        "as": {"type": "string"},
+        "concurrency": {},
+        "preserveOrder": {"type": "boolean"},
+        "onMissing": {"enum": ["skip", "error"]},
+        "before": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+        "result": {"type": "string"},
+        "select": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "from": {"type": "string"},
+            "vars": {"type": "object", "additionalProperties": {}},
+            "expr": {"type": "string"}
           }
         }
       }

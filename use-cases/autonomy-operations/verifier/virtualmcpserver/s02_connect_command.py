@@ -103,17 +103,18 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             manifest.write_text(json.dumps({
                 "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": "connect-command"},
                 "spec": {
-                    "backends": {
-                        "relay-bridge": {"kind": "relay", "endpoint": proxy, "relay_protocol": "CONNECT"},
-                        "command-exec": {"kind": "command", "endpoint": terminal, "transport": "relay-bridge",
-                                         "tls": {"enabled": True, "verify": True, "ca_cert": ca.read_text()}},
-                    },
+                    "backends": [
+                        {"name": "relay-bridge", "kind": "relay", "endpoint": proxy, "relay_protocol": "CONNECT"},
+                        {"name": "command-exec", "kind": "command", "endpoint": terminal, "transport": "relay-bridge",
+                         "tls": {"enabled": True, "verify": True, "ca_cert": ca.read_text()}},
+                    ],
                     "virtualTools": [{
                         "name": "connect-command",
                         "inputSchema": {"type": "object", "additionalProperties": False},
                         "pipeline": [
                             {"id": "result", "kind": "command", "spec": {
-                                "backend": "command-exec", "command": "echo", "args": ["troubleshooting-connect-ok"],
+                                "backend_ref": "command-exec",
+                                "invoke": {"command": "echo", "args": ["troubleshooting-connect-ok"]},
                             }},
                             {"id": "done", "kind": "return", "spec": {"from": "$result"}},
                         ],
@@ -136,7 +137,7 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             assert request["params"]["arguments"]["args"] == ["troubleshooting-connect-ok"], request
 
             resource = json.loads(manifest.read_text())
-            del resource["spec"]["backends"]["command-exec"]["tls"]["ca_cert"]
+            del next(backend for backend in resource["spec"]["backends"] if backend["name"] == "command-exec")["tls"]["ca_cert"]
             untrusted_url = self.alternate_broker(stack, work, "untrusted", resource)
             reply = self.step("Reject an untrusted TLS certificate on the permitted CONNECT origin", Mcp.rpc,
                               untrusted_url, "tools/call", {"name": "connect-command"})
@@ -150,7 +151,7 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             denied_relay_config.write_text(json.dumps(rejected_config))
             stack.enter_context(Host.service([self.binary, "-c", denied_relay_config, "relay", "--server"], denied_proxy, cwd=work))
             resource = json.loads(manifest.read_text())
-            resource["spec"]["backends"]["relay-bridge"]["endpoint"] = f"http://127.0.0.1:{denied_proxy}/"
+            next(backend for backend in resource["spec"]["backends"] if backend["name"] == "relay-bridge")["endpoint"] = f"http://127.0.0.1:{denied_proxy}/"
             denied_url = self.alternate_broker(stack, work, "denied", resource)
             reply = self.step("Reject a CONNECT origin outside the relay allowlist", Mcp.rpc,
                               denied_url, "tools/call", {"name": "connect-command"})

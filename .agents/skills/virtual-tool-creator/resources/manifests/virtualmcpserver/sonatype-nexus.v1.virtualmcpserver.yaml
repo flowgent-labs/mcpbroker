@@ -8,8 +8,8 @@ metadata:
     mcpbroker.io/description: Find recent Maven artifact versions in Nexus Repository.
 spec:
   backends:
-    sonatype-nexus:
-      kind: upstream
+    - name: sonatype-nexus
+      kind: api
       endpoint: https://nexus.example.com
       transport: local
       auth:
@@ -22,7 +22,7 @@ spec:
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend: sonatype-nexus
+    - backend_ref: sonatype-nexus
       openapi_path: ./openapi/sonatype-nexus.yaml
       expose:
         excludes: [list_search]
@@ -52,6 +52,7 @@ spec:
         - id: search
           kind: call
           spec:
+            backend_ref: sonatype-nexus
             tool: list_search
             parse: json
             args:

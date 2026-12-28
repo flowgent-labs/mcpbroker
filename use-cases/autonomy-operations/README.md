@@ -25,7 +25,7 @@ Each backend declares `auth.oidc`. Set `enabled: true`, `discovery_url`, `client
 
 The backend's `transport` selects `local` or a named channel such as `relay-bridge`. ClickHouse declares its target URL independently and sends MCP calls through the bridge. Both the upstream and the channel can declare TLS and authentication settings. [Backend and Relay configuration](../../deploy/README.md#relay)
 
-The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. The generic ClickHouse tools take a database and table. The `_platdev` tools default to `etl_dev.job_runs` and accept only the `etl_dev` database.
+The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. ClickHouse tools take an explicit database and table, such as `etl_dev.job_runs`.
 
 Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json`.
 
@@ -125,3 +125,19 @@ Run `python -m pip install -r requirements.txt` and `python -m playwright instal
 Each registered scenario owns one `sNN_*.py` file under `verifier/infra/`, `verifier/virtualmcpserver/`, `verifier/web/`, or `verifier/otel/`. The runner executes default scenarios in numeric order. Shared release, browser, and telemetry classes live in `util/`. Compose definitions and broker startup files live under `deploy/` with the workloads that use them. Scenario 01 records the ordered OpenCode tool calls in `evidence/s01/tool-calls.json` within its run directory. Run scenario 33 with the same browser installation to verify and capture the console's OpenAPI preview.
 
 Infrastructure panels show CPU, resident memory, and scrape availability per daemon pod. The virtual-server panels show replica CPU, memory and concurrency, plus tool throughput and latency by virtual server. Success-rate percentiles summarize rolling success ratios over time. Latency percentiles come from the tool-call histogram across replicas. The verifier creates successful calls and expected failures through two registered servers, then checks timestamps, labels and values returned by the rendered dashboard.
+
+
+### Native database E2E
+
+Scenario `34` starts real PostgreSQL and MongoDB instances in a dedicated Colima Kubernetes namespace and uses the local Broker binary to exercise both canonical manifests over MCP. It seeds customer and order data, verifies discovery, filtering, projection, and pagination, and checks that the configured ACLs deny access to protected tables and collections.
+
+Use the local images `registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3` and `registry.cn-shenzhen.aliyuncs.com/wl4g/mongo:8.0`. Import missing images through the mirror. Set `MCP_BROKER_BINARY` to select a rebuilt binary if it lives outside `target/debug`.
+
+```sh
+python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 34 --no-build --skip-clean
+```
+
+
+Scenario `35` runs ClickHouse over its native socket and verifies SQL ACL denial, row counts, and a sanitized authentication failure. Build with `cargo build --locked --features db-clickhouse` and run the same command with `--scenario 35`. Its fixture image is `registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6`.
+
+Scenario `36` installs the standalone BigQuery mock in an isolated namespace. The Broker's BigQuery SDK submits a query, polls the pending job, and reads all 40 rows over paginated v2 responses. The verifier separately checks that a rejected SQL query causes zero upstream calls. Build with `cargo build --locked --features db-bigquery` and run the same command with `--scenario 36`. [BigQuery wire contract and fixture](deploy/mock-gcp-bigquery-service/README.md)

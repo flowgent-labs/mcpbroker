@@ -11,12 +11,10 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
         for tool, arguments in [
             ("gcp_bq_select_ddl", bq),
             ("gcp_bq_select_group", {**bq, "limit": 3}),
-            ("gcp_bq_select_group_platdev", {"table_name": "events"}),
-            ("gcp_bq_select_top_platdev", {"table_name": "events"}),
+            ("gcp_bq_select_top", bq),
             ("gcp_pg_select_columns", pg),
             ("gcp_pg_select_group", {**pg, "limit": 3}),
-            ("gcp_pg_select_group_platdev", {"table_schema": "public", "table_name": "events"}),
-            ("gcp_pg_select_top_platdev", {"table_schema": "public", "table_name": "events"}),
+            ("gcp_pg_select_top", pg),
         ]:
             server = "gcp-bq-query-mcp" if tool.startswith("gcp_bq_") else "gcp-pg-query-mcp"
             response = Mcp.call(context.mcp(server), tool, arguments)
@@ -38,10 +36,10 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             assert "ORDER BY `trace_id` ASC" in result, result
 
         selected = {"columns": ["business_date"], "table_name": "events"}
-        assert Mcp.call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top_platdev", selected)[0]["query"].startswith(
+        assert Mcp.call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top", {**bq, **selected})[0]["query"].startswith(
             "SELECT `business_date` FROM"
         )
-        pg_top = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top_platdev", {**selected, "table_schema": "public"})[0]["query"]
+        pg_top = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top", {**pg, **selected})[0]["query"]
         assert pg_top.startswith("SELECT `business_date` FROM") and 'SELECT "business_date" FROM' in pg_top, pg_top
 
         for tool, arguments, message in [

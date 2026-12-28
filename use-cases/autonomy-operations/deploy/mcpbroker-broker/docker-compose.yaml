@@ -32,7 +32,10 @@ x-broker-fixture: &broker-fixture
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
                     -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
                     -e '/^        env: SONARQUBE_TOKEN$$/d' \
-                    -e 's/^\([[:space:]]\{10,\}\)backend: sonarqube$$/&\n\1retry: fixture-sonar/' "$$manifest"
+                    -e '/^[[:space:]]\{10,\}backend_ref: sonarqube$$/ {
+                          N
+                          s/^\([[:space:]]\{10,\}\)backend_ref: sonarqube\n\1method: GET$$/&\n\1retry: fixture-sonar/
+                        }' "$$manifest"
                 cat >> "$$manifest" <<'EOF'
           middleware:
             retry:

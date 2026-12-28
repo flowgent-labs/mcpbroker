@@ -44,38 +44,41 @@ impl NativeTools {
             .find(|tool| tool.exposed && tool.tool.name == name)
     }
 
-    pub(crate) async fn call(
-        &self,
-        http: &HttpClient,
-        name: &str,
-        arguments: Map<String, Value>,
-        identity: &Identity,
-        session_id: Option<&reqwest::header::HeaderValue>,
-    ) -> Result<String> {
-        let tool = self
-            .tools
+    pub(crate) fn find(&self, name: &str, backend_ref: &str) -> Option<&NativeTool> {
+        self.tools
             .iter()
-            .find(|tool| tool.tool.name == name)
-            .with_context(|| format!("unknown native tool {name}"))?;
-        self.execute(http, tool, arguments, identity, session_id)
-            .await
+            .find(|tool| tool.tool.name == name && tool.backend_ref == backend_ref)
     }
 
     pub(crate) async fn execute(
         &self,
         http: &HttpClient,
         tool: &NativeTool,
+        arguments: Map<String, Value>,
+        identity: &Identity,
+        session_id: Option<&reqwest::header::HeaderValue>,
+    ) -> Result<String> {
+        self.execute_with_limit(http, tool, arguments, identity, session_id, None)
+            .await
+    }
+
+    pub(crate) async fn execute_with_limit(
+        &self,
+        http: &HttpClient,
+        tool: &NativeTool,
         mut arguments: Map<String, Value>,
         identity: &Identity,
         session_id: Option<&reqwest::header::HeaderValue>,
+        max_bytes: Option<usize>,
     ) -> Result<String> {
         accept_file_argument(tool, &mut arguments);
         let arguments = self.schemas.arguments(&tool.tool, arguments)?;
         let mut request = bind_request(tool, &arguments)?;
+        request.max_response_bytes = max_bytes;
         request.session_id = session_id.cloned();
         request.binary_response_limit = self.tfs.as_ref().map(|tfs| tfs.limit());
         self.read_uploads(&mut request).await?;
-        let reply = http.call(&tool.backend, &request, identity).await?;
+        let reply = http.call(&tool.backend_ref, &request, identity).await?;
         ensure!(
             (200..300).contains(&reply.status),
             "upstream error: status {}, body: {}",

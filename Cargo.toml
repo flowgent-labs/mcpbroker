@@ -18,11 +18,15 @@ axum = "0.8"
 base64 = "0.22"
 bollard = "0.18"
 cbc = "0.1"
+cel-interpreter = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+clickhouse = { package = "clickhouse-native-rs", version = "=2.24.1", default-features = false, features = ["tokio_io", "tls-rustls"] }
 dotenvy = "0.15"
 fs2 = "0.4"
 futures = "0.3"
+google-cloud-auth = { version = "1.20", default-features = false }
+google-cloud-bigquery = "0.21"
 hex = "0.4"
 hmac = "0.12"
 hashlink = "0.10"
@@ -40,11 +44,13 @@ jsonschema = { version = "0.26", default-features = false }
 jsonwebtoken = "9"
 k8s-openapi = { version = "0.21", features = ["v1_29"] }
 kube = { version = "0.90", default-features = false, features = ["client", "rustls-tls"] }
+mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "rustls-tls", "bson-3"] }
 num-bigint = "0.4"
 opentelemetry = "0.32"
 opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "tls-ring", "tls-roots"] }
 opentelemetry_sdk = "0.32"
 percent-encoding = "2"
+polyglot-sql = { version = "=0.14.4", default-features = false, features = ["generate", "semantic"] }
 redis = { version = "=1.2.2", default-features = false, features = ["cluster-async", "tokio-rustls-comp"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart", "http2"] }
@@ -55,7 +61,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 serde_yaml = "0.9"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "any", "sqlite", "postgres", "derive"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "any", "sqlite", "derive"] }
 tar = "0.4"
 subtle = "2"
 tempfile = "3"
@@ -72,10 +78,10 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 nix = { version = "0.30", features = ["signal", "process"] }
 
 mcpbroker-api = { path = "src/api" }
-mcpbroker-common = { path = "src/common" }
+mcpbroker-common = { path = "src/common", default-features = false }
 mcpbroker-controller = { path = "src/controller" }
 mcpbroker-relay = { path = "src/relay" }
-mcpbroker-runtime = { path = "src/broker" }
+mcpbroker-runtime = { path = "src/broker", default-features = false }
 
 [profile.dev]
 debug = 0

@@ -73,27 +73,25 @@ The broker loads a manifest selected with `--manifest`, or a catalog resource se
 
 The endpoint serves JSON-RPC initialization, notifications, ping, `tools/list`, and `tools/call`. Each call is independent of session storage. POST responses use JSON. For an authorized client with an allowed origin, GET returns HTTP 405. Initialization supports MCP protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`.
 
-Each `spec.nativeTools` group binds an OpenAPI 2 or 3 document to a named HTTP backend. The document comes from the group's `openapi_path` or from the backend. When the array is omitted, Broker uses the schema on `backends.default` if present. OpenAPI imports merge path-level and operation-level parameters and resolve internal references. Bundle external references before import. Operation IDs become ASCII snake_case names of 1–64 characters, and collisions fail the import. Exposure filters use the converted names. Hidden tools remain available to pipeline `call` steps.
+Each `spec.nativeTools` group binds an OpenAPI 2 or 3 document to a named HTTP backend. The document comes from the group's `openapi_path` or from the backend. When the array is omitted, Broker uses the schema on the backend named `default` if present. OpenAPI imports merge path-level and operation-level parameters and resolve internal references. Bundle external references before import. Operation IDs become ASCII snake_case names of 1–64 characters, and collisions fail the import. Exposure filters use the converted names. Hidden tools remain available to pipeline `call` steps.
 
 | Pipeline node | Behavior |
 | --- | --- |
-| `call` | Resolve arguments and call a native tool. Parse the first text result as JSON when requested or detected. |
-| `proxy` | Map `vars` to arguments for one fixed tool on a named upstream MCP endpoint. Return `content` and `structuredContent` for projection. |
-| `http` | Resolve arguments, call the HTTP backend selected by `spec.backend`, and produce `{body, headers}`. Optional named connection and retry policies live under `spec.middleware`. |
-| `jq` | Evaluate an expression on `from` with named variables. Preserve zero, one, or many output values as null, a scalar value, or an array. |
-| `foreach` | Run isolated item pipelines with limited concurrency. Preserve input order when selected and omit null emissions. |
-| `emit` / `return` | Terminate an item pipeline or tool pipeline. Top-level results follow the MCP text content convention. |
-| `command` | Resolve arguments and optional Base64 stdin. For a relayed command, send MCP `tools/call` to the named backend. |
+| `call` | Forward an MCP, HTTP, or OpenAPI call to the API selected by `backend_ref`. |
+| `sql` | Analyze the query and evaluate its CEL ACL before contacting the database. |
+| `command` | Resolve `invoke` and run the command locally or through a Relay. |
+| `jq` | Evaluate an expression on `from` with named variables. Preserve zero, one, or many outputs as null, a scalar, or an array. |
+| `return` | Finish the pipeline and return MCP text content. |
 
-Pipeline references read `$input`, prior step outputs, or the current foreach item. Top-level `require` checks preserve the original executor's non-empty and dotted-field rules.
+Pipeline references read `$input`, prior outputs, or the current `for_each` item. The action can use bounded concurrency and per-item result projection. Top-level `require` checks for non-empty values and named fields.
 
 #### 3.3 Relay and transport
 
 `RelayTransport` sends a request, polls deliveries, and completes a delivery with an optional response. With `relayer.transport.type: FILE`, the queue provider discovers workspaces and acknowledges durable JSON-RPC records. The `CONNECT` transport uses an HTTP listener for JSON-RPC and CONNECT. The roles share the same backend dispatcher. [Transport interfaces](../../src/relay/src/transport/mod.rs) · [Direct transport](../../src/relay/src/transport/direct.rs)
 
-A Relay Server resolves one namespace from `relayer.backends` on each MCP hop. A `kind: relay` backend points to the next proxy, a `kind: upstream` backend points to the MCP service, and a `kind: command` backend selects host execution. Relay uses the `__` separator in `params.name`, following the prefix strategy in the Internet-Draft. Broker proxy and command steps can prepend hop namespaces through `via`. [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
+A Relay Server resolves one namespace from `relayer.backends` on each MCP hop. A `kind: relay` backend points to the next proxy, a `kind: upstream` backend points to the MCP service, and a `kind: command` backend selects host execution. Relay uses the `__` separator in `params.name`, following the prefix strategy in the Internet-Draft. Broker call and command steps can prepend hop namespaces through `via`. [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
 
-MCP proxy and command steps select their backend with `spec.backend`. An upstream backend uses its own URL and selects a route through `transport: local` or a named relay backend such as `relay-bridge`. A file-queue call sends a namespaced `tools/call` such as `clickhouse-mcp__run_query`. The bridge carries the request unchanged, and the Relay Server resolves its namespace and target credentials in `relayer.backends`. A local command uses the manifest permissions, while the Relay Server enforces its own permissions for every remote execution.
+MCP call and command steps select their backend with `spec.backend_ref`. An API backend uses its own URL and selects a route through `transport: local` or a named relay backend such as `relay-bridge`. A file-queue call sends a namespaced `tools/call` such as `clickhouse-mcp__run_query`. The bridge carries the request unchanged, and the Relay Server resolves its namespace and target credentials in `relayer.backends`. A local command uses the manifest permissions, while the Relay Server enforces its own permissions for every remote execution.
 
 Relay backends default to `relay_protocol: FILE` for file queues. With `relay_protocol: CONNECT`, the target backend's `endpoint` supplies the HTTPS destination. Each CONNECT proxy uses its configured next hop. The final server accepts only the exact HTTPS authorities in its backend table, and the Broker uses the target backend's TLS and authentication for the tunneled request.
 
@@ -170,7 +168,7 @@ Relay keeps delivery acknowledgment in the transport interface. The file queue s
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility
 
-Command steps select a named backend with `spec.backend`. Existing manifests still load the former `target` spelling, and persisted manifests use `backend` when serialized. Existing command modes are accepted on input, and execution follows the selected backend. Replace an older manifest-level command relay endpoint with a named command backend and select it with `spec.backend` in each command step.
+Use named entries in `spec.backends`, reference them through `backend_ref`, and put command invocation fields under `spec.invoke`. Broker upgrades older definitions when reading them from its database. Update the CRD and migrate the source manifests before reapplying existing Kubernetes resources.
 
 To migrate from MCPFather, place imported operation descriptors and pipeline definitions in one `VirtualMCPServer` manifest. Integrations that rely on an existing client contract should preserve tool names, argument schemas, and response fields and compare behavior with the source replay scenarios.
 

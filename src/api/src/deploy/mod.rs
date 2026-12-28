@@ -102,7 +102,7 @@ fn render(
     for tool in &mut runtime_manifest.spec.native_tools {
         tool.original_operation_id = None;
     }
-    for backend in runtime_manifest.spec.backends.values_mut() {
+    for backend in &mut runtime_manifest.spec.backends {
         backend.openapi = None;
         backend.openapi_path = None;
     }

@@ -8,8 +8,8 @@ metadata:
     mcpbroker.io/description: Aggregate SonarQube issues and source snippets.
 spec:
   backends:
-    sonarqube:
-      kind: upstream
+    - name: sonarqube
+      kind: api
       endpoint: https://sonarqube.example.com
       transport: local
       auth:
@@ -23,7 +23,7 @@ spec:
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend: sonarqube
+    - backend_ref: sonarqube
       openapi_path: ./openapi/sonarqube.yaml
       expose:
         excludes: [get_issues_search, get_sources_issue_snippets]
@@ -93,9 +93,9 @@ spec:
                 snippetConcurrency: (.snippetConcurrency // 6)
               }
         - id: issueSeed
-          kind: http
+          kind: call
           spec:
-            backend: sonarqube
+            backend_ref: sonarqube
             method: GET
             path: /api/issues/search
             parse: json
@@ -121,35 +121,31 @@ spec:
             expr: |
               [range(1; ((((.total // 0) / $pageSize) | ceil) + 1))]
         - id: issuePages
-          kind: foreach
-          spec:
+          for_each:
             in: $issuePageNumbers
             as: page
             onMissing: skip
             concurrency: 4
             preserveOrder: true
-            pipeline:
-              - id: issuePage
-                kind: http
-                spec:
-                  backend: sonarqube
-                  method: GET
-                  path: /api/issues/search
-                  parse: json
-                  query:
-                    componentKeys: $opts.scope
-                    pullRequest: $input.pullRequest
-                    types: CODE_SMELL,BUG,VULNERABILITY
-                    resolved: 'false'
-                    additionalFields: _all
-                    s: FILE_LINE
-                    asc: 'true'
-                    ps: $opts.limit
-                    p: $page
-              - id: emitIssuePage
-                kind: emit
-                spec:
-                  from: $issuePage.body
+            result: issuePage
+            select:
+              from: $issuePage.body
+          kind: call
+          spec:
+            backend_ref: sonarqube
+            method: GET
+            path: /api/issues/search
+            parse: json
+            query:
+              componentKeys: $opts.scope
+              pullRequest: $input.pullRequest
+              types: CODE_SMELL,BUG,VULNERABILITY
+              resolved: 'false'
+              additionalFields: _all
+              s: FILE_LINE
+              asc: 'true'
+              ps: $opts.limit
+              p: $page
         - id: rawIssues
           kind: jq
           spec:
@@ -162,9 +158,9 @@ spec:
                 issues: [.[] | .issues[]?]
               }
         - id: coverageSeed
-          kind: http
+          kind: call
           spec:
-            backend: sonarqube
+            backend_ref: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -189,37 +185,33 @@ spec:
             expr: |
               [range(1; (((((.paging.total // 0) / $pageSize) | ceil) + 1)))]
         - id: coveragePages
-          kind: foreach
-          spec:
+          for_each:
             in: $coveragePageNumbers
             as: page
             onMissing: skip
             concurrency: 4
             preserveOrder: true
-            pipeline:
-              - id: coveragePage
-                kind: http
-                spec:
-                  backend: sonarqube
-                  method: GET
-                  path: /api/measures/component_tree
-                  parse: json
-                  query:
-                    component: $opts.scope
-                    pullRequest: $input.pullRequest
-                    metricKeys: new_coverage,new_lines_to_cover,new_uncovered_lines,new_line_coverage,new_conditions_to_cover,new_uncovered_conditions
-                    strategy: leaves
-                    qualifiers: FIL
-                    s: metric
-                    metricSort: new_coverage
-                    metricSortFilter: withMeasuresOnly
-                    asc: 'true'
-                    ps: $opts.coveragePageSize
-                    p: $page
-              - id: emitCoveragePage
-                kind: emit
-                spec:
-                  from: $coveragePage.body
+            result: coveragePage
+            select:
+              from: $coveragePage.body
+          kind: call
+          spec:
+            backend_ref: sonarqube
+            method: GET
+            path: /api/measures/component_tree
+            parse: json
+            query:
+              component: $opts.scope
+              pullRequest: $input.pullRequest
+              metricKeys: new_coverage,new_lines_to_cover,new_uncovered_lines,new_line_coverage,new_conditions_to_cover,new_uncovered_conditions
+              strategy: leaves
+              qualifiers: FIL
+              s: metric
+              metricSort: new_coverage
+              metricSortFilter: withMeasuresOnly
+              asc: 'true'
+              ps: $opts.coveragePageSize
+              p: $page
         - id: coverage
           kind: jq
           spec:
@@ -256,9 +248,9 @@ spec:
                 ]
               }
         - id: duplicateSeed
-          kind: http
+          kind: call
           spec:
-            backend: sonarqube
+            backend_ref: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -283,37 +275,33 @@ spec:
             expr: |
               [range(1; (((((.paging.total // 0) / $pageSize) | ceil) + 1)))]
         - id: duplicatePages
-          kind: foreach
-          spec:
+          for_each:
             in: $duplicatePageNumbers
             as: page
             onMissing: skip
             concurrency: 4
             preserveOrder: true
-            pipeline:
-              - id: duplicatePage
-                kind: http
-                spec:
-                  backend: sonarqube
-                  method: GET
-                  path: /api/measures/component_tree
-                  parse: json
-                  query:
-                    component: $opts.scope
-                    pullRequest: $input.pullRequest
-                    metricKeys: new_duplicated_lines_density,new_duplicated_lines,new_duplicated_blocks
-                    strategy: leaves
-                    qualifiers: FIL
-                    s: metric
-                    metricSort: new_duplicated_lines_density
-                    metricSortFilter: withMeasuresOnly
-                    asc: 'false'
-                    ps: $opts.coveragePageSize
-                    p: $page
-              - id: emitDuplicatePage
-                kind: emit
-                spec:
-                  from: $duplicatePage.body
+            result: duplicatePage
+            select:
+              from: $duplicatePage.body
+          kind: call
+          spec:
+            backend_ref: sonarqube
+            method: GET
+            path: /api/measures/component_tree
+            parse: json
+            query:
+              component: $opts.scope
+              pullRequest: $input.pullRequest
+              metricKeys: new_duplicated_lines_density,new_duplicated_lines,new_duplicated_blocks
+              strategy: leaves
+              qualifiers: FIL
+              s: metric
+              metricSort: new_duplicated_lines_density
+              metricSortFilter: withMeasuresOnly
+              asc: 'false'
+              ps: $opts.coveragePageSize
+              p: $page
         - id: duplicateMetrics
           kind: jq
           spec:
@@ -349,128 +337,121 @@ spec:
                 | select((((.newUncoveredLines // "0") | tonumber?) // 0) > 0 or (((.newUncoveredConditions // "0") | tonumber?) // 0) > 0)
               ]
         - id: uncoveredCoverage
-          kind: foreach
-          spec:
+          for_each:
             in: $uncoveredCoverageFiles
             as: file
             onMissing: skip
             concurrency: 4
             preserveOrder: true
-            pipeline:
-              - id: sourceLines
-                kind: http
-                spec:
-                  backend: sonarqube
-                  method: GET
-                  path: /api/sources/lines
-                  parse: json
-                  query:
-                    key: $file.key
-                    pullRequest: $input.pullRequest
-                    from: 1
-                    to: $opts.sourceLineLimit
-              - id: emitUncoveredFile
-                kind: emit
-                spec:
-                  from: $file
-                  vars:
-                    file: $file
-                    sourceLines: $sourceLines.body
-                  expr: |
-                    (($sourceLines.sources // $sourceLines.lines // $sourceLines.source // []) as $lines
+            result: sourceLines
+            select:
+              from: $file
+              vars:
+                file: $file
+                sourceLines: $sourceLines.body
+              expr: |
+                (($sourceLines.sources // $sourceLines.lines // $sourceLines.source // []) as $lines
+                | {
+                  key: $file.key,
+                  path: $file.path,
+                  newUncoveredLines: $file.newUncoveredLines,
+                  newUncoveredConditions: $file.newUncoveredConditions,
+                  uncoveredLines: [
+                    $lines[]?
+                    | select((.isNew // .new // false) == true)
+                    | select((((.lineHits // .hits // -1) | tonumber?) // -1) == 0)
                     | {
-                      key: $file.key,
-                      path: $file.path,
-                      newUncoveredLines: $file.newUncoveredLines,
-                      newUncoveredConditions: $file.newUncoveredConditions,
-                      uncoveredLines: [
-                        $lines[]?
-                        | select((.isNew // .new // false) == true)
-                        | select((((.lineHits // .hits // -1) | tonumber?) // -1) == 0)
-                        | {
-                            line: (.line // .lineNumber),
-                            code: (.code
-                              | gsub("<[^>]*>"; "")
-                              | gsub("&amp;"; "&")
-                              | gsub("&gt;"; ">")
-                              | gsub("&lt;"; "<")
-                              | gsub("&quot;"; "\"")
-                              | sub("^\\s+"; "")
-                              | sub("\\s+$"; "")
-                            )
-                          }
-                      ],
-                      uncoveredConditions: [
-                        $lines[]?
-                        | select((.isNew // .new // false) == true)
-                        | select(((((.conditions // 0) | tonumber?) // 0) > (((.coveredConditions // 0) | tonumber?) // 0)))
-                        | {
-                            line: (.line // .lineNumber),
-                            code: (.code
-                              | gsub("<[^>]*>"; "")
-                              | gsub("&amp;"; "&")
-                              | gsub("&gt;"; ">")
-                              | gsub("&lt;"; "<")
-                              | gsub("&quot;"; "\"")
-                              | sub("^\\s+"; "")
-                              | sub("\\s+$"; "")
-                            ),
-                            conditions: (.conditions // null),
-                            coveredConditions: (.coveredConditions // null)
-                          }
-                      ]
-                    })
-        - id: enriched
-          kind: foreach
+                        line: (.line // .lineNumber),
+                        code: (.code
+                          | gsub("<[^>]*>"; "")
+                          | gsub("&amp;"; "&")
+                          | gsub("&gt;"; ">")
+                          | gsub("&lt;"; "<")
+                          | gsub("&quot;"; "\"")
+                          | sub("^\\s+"; "")
+                          | sub("\\s+$"; "")
+                        )
+                      }
+                  ],
+                  uncoveredConditions: [
+                    $lines[]?
+                    | select((.isNew // .new // false) == true)
+                    | select(((((.conditions // 0) | tonumber?) // 0) > (((.coveredConditions // 0) | tonumber?) // 0)))
+                    | {
+                        line: (.line // .lineNumber),
+                        code: (.code
+                          | gsub("<[^>]*>"; "")
+                          | gsub("&amp;"; "&")
+                          | gsub("&gt;"; ">")
+                          | gsub("&lt;"; "<")
+                          | gsub("&quot;"; "\"")
+                          | sub("^\\s+"; "")
+                          | sub("\\s+$"; "")
+                        ),
+                        conditions: (.conditions // null),
+                        coveredConditions: (.coveredConditions // null)
+                      }
+                  ]
+                })
+          kind: call
           spec:
+            backend_ref: sonarqube
+            method: GET
+            path: /api/sources/lines
+            parse: json
+            query:
+              key: $file.key
+              pullRequest: $input.pullRequest
+              from: 1
+              to: $opts.sourceLineLimit
+        - id: enriched
+          for_each:
             in: $rawIssues.issues
             as: issue
             onMissing: skip
             concurrency: $opts.snippetConcurrency
             preserveOrder: true
-            pipeline:
-              - id: snippet
-                kind: call
-                spec:
-                  tool: get_sources_issue_snippets
-                  parse: json
-                  args:
-                    issueKey: $issue.key
-              - id: emitMinimal
-                kind: emit
-                spec:
-                  from: $issue
-                  vars:
-                    issue: $issue
-                    snippet: $snippet
-                  expr: |
-                    {
-                      key: $issue.key,
-                      rule: $issue.rule,
-                      severity: $issue.severity,
-                      type: $issue.type,
-                      message: $issue.message,
-                      component: $issue.component,
-                      path: (($issue.component // "") | split(":") | .[-1]),
-                      startLine: ($issue.textRange.startLine // $issue.line),
-                      endLine: ($issue.textRange.endLine // $issue.line),
-                      debt: $issue.debt,
-                      codeSnippet: [
-                        ($snippet // {} | to_entries[] | .value | objects | .sources[]?)
-                        | {
-                            lineNumber: .line,
-                            code: (.code
-                              | gsub("<[^>]*>"; "")
-                              | gsub("&amp;"; "&")
-                              | gsub("&gt;"; ">")
-                              | gsub("&lt;"; "<")
-                              | gsub("&quot;"; "\"")
-                              | sub("^\\s+"; "")
-                              | sub("\\s+$"; "")
-                            )
-                          }
-                      ]
-                    }
+            result: snippet
+            select:
+              from: $issue
+              vars:
+                issue: $issue
+                snippet: $snippet
+              expr: |
+                {
+                  key: $issue.key,
+                  rule: $issue.rule,
+                  severity: $issue.severity,
+                  type: $issue.type,
+                  message: $issue.message,
+                  component: $issue.component,
+                  path: (($issue.component // "") | split(":") | .[-1]),
+                  startLine: ($issue.textRange.startLine // $issue.line),
+                  endLine: ($issue.textRange.endLine // $issue.line),
+                  debt: $issue.debt,
+                  codeSnippet: [
+                    ($snippet // {} | to_entries[] | .value | objects | .sources[]?)
+                    | {
+                        lineNumber: .line,
+                        code: (.code
+                          | gsub("<[^>]*>"; "")
+                          | gsub("&amp;"; "&")
+                          | gsub("&gt;"; ">")
+                          | gsub("&lt;"; "<")
+                          | gsub("&quot;"; "\"")
+                          | sub("^\\s+"; "")
+                          | sub("\\s+$"; "")
+                        )
+                      }
+                  ]
+                }
+          kind: call
+          spec:
+            backend_ref: sonarqube
+            tool: get_sources_issue_snippets
+            parse: json
+            args:
+              issueKey: $issue.key
         - id: done
           kind: return
           spec:
@@ -592,6 +573,7 @@ spec:
         - id: rawIssues
           kind: call
           spec:
+            backend_ref: sonarqube
             tool: get_issues_search
             parse: json
             args:
@@ -606,56 +588,53 @@ spec:
             nonEmpty: true
             message: No issues found for the given project and branch.
         - id: enriched
-          kind: foreach
-          spec:
+          for_each:
             in: $rawIssues.issues
             as: issue
             onMissing: skip
             concurrency: $opts.snippetConcurrency
             preserveOrder: true
-            pipeline:
-              - id: snippet
-                kind: call
-                spec:
-                  tool: get_sources_issue_snippets
-                  parse: json
-                  args:
-                    issueKey: $issue.key
-              - id: emitMinimal
-                kind: emit
-                spec:
-                  from: $issue
-                  vars:
-                    issue: $issue
-                    snippet: $snippet
-                  expr: |
-                    {
-                      key: $issue.key,
-                      rule: $issue.rule,
-                      severity: $issue.severity,
-                      type: $issue.type,
-                      message: $issue.message,
-                      component: $issue.component,
-                      path: (($issue.component // "") | split(":") | .[-1]),
-                      startLine: ($issue.textRange.startLine // $issue.line),
-                      endLine: ($issue.textRange.endLine // $issue.line),
-                      debt: $issue.debt,
-                      codeSnippet: [
-                        ($snippet // {} | to_entries[] | .value | objects | .sources[]?)
-                        | {
-                            lineNumber: .line,
-                            code: (.code
-                              | gsub("<[^>]*>"; "")
-                              | gsub("&amp;"; "&")
-                              | gsub("&gt;"; ">")
-                              | gsub("&lt;"; "<")
-                              | gsub("&quot;"; "\"")
-                              | sub("^\\s+"; "")
-                              | sub("\\s+$"; "")
-                            )
-                          }
-                      ]
-                    }
+            result: snippet
+            select:
+              from: $issue
+              vars:
+                issue: $issue
+                snippet: $snippet
+              expr: |
+                {
+                  key: $issue.key,
+                  rule: $issue.rule,
+                  severity: $issue.severity,
+                  type: $issue.type,
+                  message: $issue.message,
+                  component: $issue.component,
+                  path: (($issue.component // "") | split(":") | .[-1]),
+                  startLine: ($issue.textRange.startLine // $issue.line),
+                  endLine: ($issue.textRange.endLine // $issue.line),
+                  debt: $issue.debt,
+                  codeSnippet: [
+                    ($snippet // {} | to_entries[] | .value | objects | .sources[]?)
+                    | {
+                        lineNumber: .line,
+                        code: (.code
+                          | gsub("<[^>]*>"; "")
+                          | gsub("&amp;"; "&")
+                          | gsub("&gt;"; ">")
+                          | gsub("&lt;"; "<")
+                          | gsub("&quot;"; "\"")
+                          | sub("^\\s+"; "")
+                          | sub("\\s+$"; "")
+                        )
+                      }
+                  ]
+                }
+          kind: call
+          spec:
+            backend_ref: sonarqube
+            tool: get_sources_issue_snippets
+            parse: json
+            args:
+              issueKey: $issue.key
         - id: done
           kind: return
           spec:

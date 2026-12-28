@@ -57,11 +57,11 @@ async fn verify() {
     let manifest = json!({
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"native-files"},
         "spec":{
-            "backends":{
-                "files":{"kind":"upstream","endpoint":endpoint,"openapi":files},
-                "private":{"kind":"upstream","endpoint":endpoint,"openapi":private,"enable_mcp_session_forward":false}
-            },
-            "nativeTools":[{"backend":"files"},{"backend":"private"}]
+            "backends":[
+                {"name":"files","kind":"api","endpoint":endpoint,"openapi":files},
+                {"name":"private","kind":"api","endpoint":endpoint,"openapi":private,"enable_mcp_session_forward":false}
+            ],
+            "nativeTools":[{"backend_ref":"files"},{"backend_ref":"private"}]
         }
     });
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();

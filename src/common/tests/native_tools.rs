@@ -77,17 +77,17 @@ kind: VirtualMCPServer
 metadata: {name: catalog-fixture}
 spec:
   backends:
-    issues: {kind: upstream, endpoint: 'https://issues.example.test'}
-    status: {kind: upstream, endpoint: 'https://status.example.test', openapi_path: './openapi/status.json'}
+    - {name: issues, kind: api, endpoint: 'https://issues.example.test'}
+    - {name: status, kind: api, endpoint: 'https://status.example.test', openapi_path: './openapi/status.json'}
   nativeTools:
-    - backend: issues
+    - backend_ref: issues
       openapi_path: ./openapi/issues.yaml
       expose: {includes: [get_issues_list]}
-    - backend: status
+    - backend_ref: status
   virtualTools:
     - name: inspect_issue
       pipeline:
-        - {id: issue, kind: call, spec: {tool: get_issue_detail}}
+        - {id: issue, kind: call, spec: {backend_ref: issues, tool: get_issue_detail, args: {}}}
         - {id: done, kind: return, spec: {from: '$issue'}}
 "#;
     let manifest_path = root.join("catalog-fixture.yaml");
@@ -108,9 +108,9 @@ spec:
     let stored = store.get("catalog-fixture").await.unwrap().unwrap();
     let snapshot = serde_json::to_value(stored.manifest().unwrap()).unwrap();
     let spec = &snapshot["spec"];
-    assert_eq!(spec["nativeTools"][1]["backend"], "status");
+    assert_eq!(spec["nativeTools"][1]["backend_ref"], "status");
     assert_eq!(
-        spec["backends"]["issues"]["endpoint"],
+        spec["backends"][0]["endpoint"],
         "https://issues.example.test"
     );
     assert_eq!(spec["virtualTools"][0]["name"], "inspect_issue");
@@ -118,7 +118,7 @@ spec:
     assert_eq!(spec["resolvedNativeTools"][0]["exposed"], false);
     assert_eq!(spec["resolvedNativeTools"][1]["name"], "get_issues_list");
     assert_eq!(spec["resolvedNativeTools"][2]["name"], "http_status");
-    assert_eq!(spec["resolvedNativeTools"][2]["backend"], "status");
+    assert_eq!(spec["resolvedNativeTools"][2]["backend_ref"], "status");
     drop(store);
 
     std::fs::remove_file(yaml_path).unwrap();
@@ -144,10 +144,10 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"example"},
         "spec":{
             "expose":{"excludes":["get_private_item"]},
-            "backends":{
-                "default":{"kind":"upstream","endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])},
-                "bridge":{"kind":"relay","endpoint":"https://bridge.example.test"}
-            }
+            "backends":[
+                {"name":"default","kind":"api","endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])},
+                {"name":"bridge","kind":"relay","endpoint":"https://bridge.example.test"}
+            ]
         }
     });
     let work = tempfile::tempdir().unwrap();
@@ -158,31 +158,31 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
     assert!(!manifest.spec.native_tools[0].exposed);
     assert_eq!(manifest.spec.native_tools[1].tool.name, "get_public_item");
     assert!(manifest.spec.native_tools[1].exposed);
-    assert_eq!(manifest.spec.native_tools[1].backend, "default");
+    assert_eq!(manifest.spec.native_tools[1].backend_ref, "default");
 
     for (group, message) in [
         (
-            json!({"backend":"missing"}),
-            "must name an HTTP upstream backend",
+            json!({"backend_ref":"missing"}),
+            "must name an HTTP API backend",
         ),
         (
-            json!({"backend":"bridge"}),
-            "must name an HTTP upstream backend",
+            json!({"backend_ref":"bridge"}),
+            "must name an HTTP API backend",
         ),
         (
-            json!({"backend":"default","expose":{"includes":["get_public_item"],"excludes":["get_public_item"]}}),
+            json!({"backend_ref":"default","expose":{"includes":["get_public_item"],"excludes":["get_public_item"]}}),
             "both contain get_public_item",
         ),
         (
-            json!({"backend":"default","expose":{"includes":["GetPublicItem"]}}),
+            json!({"backend_ref":"default","expose":{"includes":["GetPublicItem"]}}),
             "snake_case",
         ),
         (
-            json!({"backend":"default","openapi_path":"missing.yaml"}),
+            json!({"backend_ref":"default","openapi_path":"missing.yaml"}),
             "missing.yaml",
         ),
         (
-            json!({"backend":"default","openapi_path":"broken.json"}),
+            json!({"backend_ref":"default","openapi_path":"broken.json"}),
             "expected OpenAPI 2.0 or 3.x",
         ),
     ] {

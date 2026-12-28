@@ -66,7 +66,7 @@ pub fn resolve_manifest(manifest: &mut Manifest, root: &SchemaRoot<'_>) -> Resul
     manifest.validate()?;
     let spec = &manifest.spec;
     let fallback = [NativeToolGroup {
-        backend: "default".into(),
+        backend_ref: "default".into(),
         openapi_path: None,
         expose: None,
     }];
@@ -74,8 +74,8 @@ pub fn resolve_manifest(manifest: &mut Manifest, root: &SchemaRoot<'_>) -> Resul
     let mut tools = Vec::new();
     let mut names = BTreeMap::new();
     for group in groups {
-        let name = &group.backend;
-        let backend = &spec.backends[name];
+        let name = &group.backend_ref;
+        let backend = spec.backend(name).context("unknown OpenAPI backend")?;
         let mut imported = if let Some(path) = group
             .openapi_path
             .as_ref()

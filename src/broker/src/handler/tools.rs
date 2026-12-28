@@ -4,7 +4,7 @@ use anyhow::{ensure, Result};
 use mcpbroker_common::{
     apm::metrics::Metrics,
     auth::oidc::Identity,
-    config::{BrokerConfig, HttpRoleConfig},
+    config::{BrokerConfig, HttpRoleConfig, Secrets},
     model::{
         rpc::{JsonRpcRequest, RpcError},
         Manifest, NamespaceSeparator, Tool, VirtualTool,
@@ -19,7 +19,7 @@ use crate::{
     artifact::Artifacts,
     input::InputSchemas,
     native::NativeTools,
-    pipeline::{Caller, CommandClient, Executor},
+    pipeline::{Caller, CommandClient, DatabaseClient, DatabaseError, Executor},
     tfs::Tfs,
     upstream::HttpClient,
 };
@@ -31,6 +31,7 @@ pub(crate) struct ToolService {
     virtual_schemas: InputSchemas,
     http: HttpClient,
     command: CommandClient,
+    database: DatabaseClient,
     jq_workers: Arc<Semaphore>,
 }
 
@@ -39,6 +40,7 @@ impl ToolService {
         manifest: Manifest,
         http: &HttpRoleConfig,
         config: &BrokerConfig,
+        secrets: &Secrets,
         separator: NamespaceSeparator,
         artifacts: Option<Arc<Artifacts>>,
         tfs: Option<Arc<Tfs>>,
@@ -46,15 +48,16 @@ impl ToolService {
     ) -> Result<Self> {
         let mut spec = manifest.spec;
         for tool in &mut spec.virtual_tools {
-            if tool.enabled && tool.contains_proxy() {
+            if tool.enabled && tool.contains_mcp_call() {
                 ensure!(
                     tool.tool.input_schema["type"] == "object",
-                    "proxy input_schema must declare type: object"
+                    "MCP call input_schema must declare type: object"
                 );
                 tool.tool.input_schema["additionalProperties"] = json!(false);
             }
         }
         let http_client = HttpClient::new(&spec, http, config, separator, metrics)?;
+        let database = DatabaseClient::new(&spec, http, secrets)?;
         let command = CommandClient::new(&spec, http, config, separator, artifacts)?;
         let separator = separator.as_str();
         for tool in &mut spec.virtual_tools {
@@ -66,7 +69,7 @@ impl ToolService {
         let virtual_schemas = InputSchemas::new(
             spec.virtual_tools
                 .iter()
-                .map(|tool| (&tool.tool, tool.contains_proxy())),
+                .map(|tool| (&tool.tool, tool.contains_mcp_call())),
         )?;
         Ok(Self {
             name: manifest.metadata.name,
@@ -75,6 +78,7 @@ impl ToolService {
             virtual_schemas,
             http: http_client,
             command,
+            database,
             jq_workers: Arc::new(Semaphore::new(http.max_in_flight_requests.min(16))),
         })
     }
@@ -134,17 +138,30 @@ impl ToolService {
                 request_id: request.id.as_ref().map(string).unwrap_or_default(),
                 meta: request.params["_meta"].as_object().cloned(),
             };
-            Executor::new(&self.native, &self.http, &self.command, &self.jq_workers)
-                .run(&tool.pipeline, &input, &caller)
-                .instrument(tracing::info_span!("mcp.virtual_tool", mcp.tool = name))
-                .await
+            Executor::new(
+                &self.native,
+                &self.http,
+                &self.command,
+                &self.database,
+                &self.jq_workers,
+            )
+            .run(&tool.pipeline, &input, &caller)
+            .instrument(tracing::info_span!("mcp.virtual_tool", mcp.tool = name))
+            .await
         } else {
             return Err(RpcError::new(-32602, format!("unknown tool {name}")));
         };
         match result {
             Ok(text) => Ok(json!({"content":[{"type":"text","text":text}]})),
             Err(error) => {
-                Ok(json!({"isError":true,"content":[{"type":"text","text":format!("{error:#}")}]}))
+                let mut result =
+                    json!({"isError":true,"content":[{"type":"text","text":format!("{error:#}")}]});
+                if let Some(cause) = error.downcast_ref::<DatabaseError>() {
+                    result["structuredContent"] = json!({"error":{
+                        "code": cause.code(), "message": cause.to_string()
+                    }});
+                }
+                Ok(result)
             }
         }
     }

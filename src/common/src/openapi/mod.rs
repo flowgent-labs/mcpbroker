@@ -96,7 +96,7 @@ pub fn import_document(doc: &Value, endpoint: Option<&str>, backend: &str) -> Re
             let mut tool = convert(doc, item, operation, id, method, path, v2)
                 .with_context(|| format!("operation {method} {path}"))?;
             tool.tool.name = name;
-            tool.backend = backend.into();
+            tool.backend_ref = backend.into();
             tools.push(tool);
         }
     }

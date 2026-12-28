@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Inspect Cloud SQL PostgreSQL through a BigQuery connection.
 spec:
   backends:
-    relay-bridge:
+    - name: relay-bridge
       kind: relay
       endpoint: http://127.0.0.1:8080/
       relay_protocol: FILE # FILE | CONNECT
@@ -20,7 +20,7 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
-    command-exec:
+    - name: command-exec
       kind: command
       # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
       transport: relay-bridge
@@ -95,24 +95,25 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --location={{.pg_connection.location}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.pg_connection.name}}', ''' SELECT
+                  column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable,
+                  CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns
+                  WHERE table_catalog = '{{.input.database}}' AND table_schema = '{{.input.table_schema}}' AND
+                  table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position
             parse: json
-            args:
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --location={{.pg_connection.location}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.pg_connection.name}}', ''' SELECT
-                column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable,
-                CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns
-                WHERE table_catalog = '{{.input.database}}' AND table_schema = '{{.input.table_schema}}' AND
-                table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position
         - &id004
           id: done
           kind: return
@@ -149,19 +150,18 @@ spec:
             minItems: 1
             uniqueItems: true
             default: *diagnostic_column_names
-          order_by: &diagnostic_order_by
+          order_by:
             type: string
             description: Sort column among the selected columns. Defaults to version_id when selected, otherwise the first selected column.
             enum: *diagnostic_column_names
-          order_direction: &diagnostic_order_direction
+          order_direction:
             type: string
             enum: [asc, desc]
             default: desc
         additionalProperties: false
       pipeline:
         - *id003
-        - &group_projection
-          id: projection
+        - id: projection
           kind: jq
           spec:
             from: $input
@@ -181,78 +181,55 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --location={{.pg_connection.location}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - >-
+                  SELECT {{.projection.bigquery_columns}}, row_count
+                  FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                  SELECT {{.projection.postgres_columns}}, count(1) AS row_count
+                  FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+                  GROUP BY {{.projection.postgres_columns}}
+                  ORDER BY {{.projection.postgres_order}} {{.projection.direction}}
+                  LIMIT {{.input.limit}} ''')
+                  ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
             parse: json
-            args: &id009
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --location={{.pg_connection.location}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - >-
-                SELECT {{.projection.bigquery_columns}}, row_count
-                FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
-                SELECT {{.projection.postgres_columns}}, count(1) AS row_count
-                FROM "{{.input.table_schema}}"."{{.input.table_name}}"
-                GROUP BY {{.projection.postgres_columns}}
-                ORDER BY {{.projection.postgres_order}} {{.projection.direction}}
-                LIMIT {{.input.limit}} ''')
-                ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
         - *id004
-    - name: gcp_pg_select_group_platdev
-      description: Count rows grouped by selected columns in the configured platdev instance.
+    - name: gcp_pg_select_top
+      description: Read selected columns from up to limit rows in the configured instance, in unspecified order.
       annotations: *id002
       inputSchema:
         type: object
         required: *id005
         properties:
-          <<: &platdev_target
-            project_id:
-              type: string
-              enum:
-                - xxx-12345-platdev
-              default: xxx-12345-platdev
-            instance_name:
-              type: string
-              enum:
-                - etl-pg-dev-01
-              default: etl-pg-dev-01
-            database:
-              type: string
-              enum:
-                - etl_dev
-              default: etl_dev
-            table_schema: *id001
-            table_name: *id001
-            limit: *id010
-          columns: *diagnostic_columns
-          order_by: *diagnostic_order_by
-          order_direction: *diagnostic_order_direction
-        additionalProperties: false
-      pipeline:
-        - *id003
-        - *group_projection
-        - id: rows
-          kind: command
-          spec:
-            backend: command-exec
-            command: gcloud
-            parse: json
-            args: *id009
-        - *id004
-    - name: gcp_pg_select_top_platdev
-      description: Read selected columns from up to limit rows in the configured platdev instance, in unspecified order.
-      annotations: *id002
-      inputSchema:
-        type: object
-        required: *id005
-        properties:
-          <<: *platdev_target
+          project_id:
+            type: string
+            enum:
+              - xxx-12345-platdev
+            default: xxx-12345-platdev
+          instance_name:
+            type: string
+            enum:
+              - etl-pg-dev-01
+            default: etl-pg-dev-01
+          database:
+            type: string
+            enum:
+              - etl_dev
+            default: etl_dev
+          table_schema: *id001
+          table_name: *id001
+          limit: *id010
           columns: *diagnostic_columns
         additionalProperties: false
       pipeline:
@@ -268,23 +245,24 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
             parse: json
-            args:
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --location={{.pg_connection.location}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - >-
-                SELECT {{.projection.bigquery_columns}}
-                FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
-                SELECT {{.projection.postgres_columns}}
-                FROM "{{.input.table_schema}}"."{{.input.table_name}}"
-                LIMIT {{.input.limit}} ''')
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --location={{.pg_connection.location}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - >-
+                  SELECT {{.projection.bigquery_columns}}
+                  FROM EXTERNAL_QUERY('{{.pg_connection.name}}', '''
+                  SELECT {{.projection.postgres_columns}}
+                  FROM "{{.input.table_schema}}"."{{.input.table_name}}"
+                  LIMIT {{.input.limit}} ''')
         - *id004

@@ -96,59 +96,13 @@ spec:
                     type: integer
                     minimum: 1
                     nullable: true
-              upstream:
-                type: object
-                additionalProperties:
-                  type: object
-                  required:
-                  - endpoint
-                  properties:
-                    endpoint:
-                      type: string
-                    enable_mcp_session_forward:
-                      type: boolean
-                    auth:
-                      type: object
-                      properties:
-                        oidc:
-                          type: object
-                          properties:
-                            enabled:
-                              type: boolean
-                            discovery_url:
-                              type: string
-                            client_id:
-                              type: string
-                            scopes:
-                              type: string
-                            client_secret_env:
-                              type: string
-                              nullable: true
-                            client_secret_file:
-                              type: string
-                              nullable: true
-                        static:
-                          type: object
-                          properties:
-                            web_token_env:
-                              type: string
-                              nullable: true
-                            web_token_file:
-                              type: string
-                              nullable: true
-                            cookie_token_env:
-                              type: string
-                              nullable: true
-                            cookie_token_file:
-                              type: string
-                              nullable: true
               nativeTools:
                 type: array
                 items:
                   type: object
-                  required: [backend]
+                  required: [backend_ref]
                   properties:
-                    backend:
+                    backend_ref:
                       type: string
                       minLength: 1
                     openapi_path:
@@ -231,15 +185,41 @@ spec:
                             pattern: ^[^.]+$
                           kind:
                             type: string
-                            enum:
-                            - call
-                            - http
-                            - jq
-                            - foreach
-                            - emit
-                            - return
-                            - command
-                            - proxy
+                            enum: [call, sql, mongo, command, jq, return]
+                          for_each:
+                            type: object
+                            required: [in]
+                            properties:
+                              in:
+                                type: string
+                                minLength: 1
+                              as:
+                                type: string
+                              concurrency:
+                                x-kubernetes-preserve-unknown-fields: true
+                              preserveOrder:
+                                type: boolean
+                              onMissing:
+                                type: string
+                                enum: [skip, error]
+                              before:
+                                type: array
+                                items:
+                                  type: object
+                                  x-kubernetes-preserve-unknown-fields: true
+                              result:
+                                type: string
+                              select:
+                                type: object
+                                properties:
+                                  from:
+                                    type: string
+                                  expr:
+                                    type: string
+                                  vars:
+                                    type: object
+                                    additionalProperties:
+                                      x-kubernetes-preserve-unknown-fields: true
                           require:
                             type: object
                             properties:
@@ -265,20 +245,64 @@ spec:
                                 type: string
                               expr:
                                 type: string
-                              in:
+                              backend_ref:
                                 type: string
-                              as:
+                                minLength: 1
+                              invoke:
+                                type: object
+                                required: [command]
+                                properties:
+                                  shell:
+                                    type: string
+                                  command:
+                                    type: string
+                                    minLength: 1
+                                  args:
+                                    x-kubernetes-preserve-unknown-fields: true
+                                  env:
+                                    type: object
+                                    additionalProperties:
+                                      x-kubernetes-preserve-unknown-fields: true
+                              sql_acl_ref:
                                 type: string
-                              shell:
+                                minLength: 1
+                              sql_acl:
                                 type: string
-                              command:
-                                type: string
-                              backend:
-                                type: string
-                                description: Named backend for HTTP, MCP proxy, or command steps.
-                              target:
-                                type: string
-                                description: Deprecated alias for backend.
+                                minLength: 1
+                                description: Alias for sql_acl_ref.
+                              parameters:
+                                x-kubernetes-preserve-unknown-fields: true
+                              allowed_tables:
+                                type: array
+                                items:
+                                  type: string
+                              denied_tables:
+                                type: array
+                                items:
+                                  type: string
+                              allowed_columns:
+                                type: array
+                                items:
+                                  type: string
+                              denied_columns:
+                                type: array
+                                items:
+                                  type: string
+                              allowed_functions:
+                                type: array
+                                items:
+                                  type: string
+                              denied_functions:
+                                type: array
+                                items:
+                                  type: string
+                              require_explicit_columns:
+                                type: boolean
+                              allowed_collections:
+                                type: array
+                                minItems: 1
+                                items:
+                                  type: string
                               via:
                                 type: array
                                 maxItems: 4
@@ -295,9 +319,7 @@ spec:
                               retry:
                                 type: string
                               query:
-                                type: object
-                                additionalProperties:
-                                  x-kubernetes-preserve-unknown-fields: true
+                                x-kubernetes-preserve-unknown-fields: true
                               headers:
                                 type: object
                                 additionalProperties:
@@ -306,28 +328,10 @@ spec:
                                 type: object
                                 additionalProperties:
                                   x-kubernetes-preserve-unknown-fields: true
-                              env:
-                                type: object
-                                additionalProperties:
-                                  x-kubernetes-preserve-unknown-fields: true
                               args:
                                 x-kubernetes-preserve-unknown-fields: true
                               body:
                                 x-kubernetes-preserve-unknown-fields: true
-                              concurrency:
-                                x-kubernetes-preserve-unknown-fields: true
-                              preserveOrder:
-                                type: boolean
-                              onMissing:
-                                type: string
-                                enum:
-                                - skip
-                                - error
-                              pipeline:
-                                type: array
-                                items:
-                                  type: object
-                                  x-kubernetes-preserve-unknown-fields: true
                               timeout:
                                 type: string
                               output_mode:
@@ -335,18 +339,78 @@ spec:
                                 enum: [inline, file]
                               output:
                                 x-kubernetes-preserve-unknown-fields: true
-              backends:
-                type: object
-                additionalProperties:
+                        oneOf:
+                          - properties:
+                              kind:
+                                enum: [sql, mongo]
+                              spec:
+                                required: [query]
+                          - properties:
+                              kind:
+                                enum: [call, command, jq, return]
+                        x-kubernetes-validations:
+                          - rule: "(self.kind in ['call', 'sql', 'mongo', 'command']) == has(self.spec.backend_ref)"
+                            message: Call, SQL, MongoDB, and command steps require backend_ref.
+                          - rule: "(self.kind == 'command') == has(self.spec.invoke)"
+                            message: Command steps require invoke.
+                          - rule: "self.kind in ['sql', 'mongo'] ? has(self.spec.sql_acl_ref) != has(self.spec.sql_acl) : !has(self.spec.sql_acl_ref) && !has(self.spec.sql_acl)"
+                            message: SQL and MongoDB steps require one SQL ACL reference.
+                          - rule: "self.kind == 'sql' || (!has(self.spec.allowed_tables) && !has(self.spec.denied_tables) && !has(self.spec.allowed_columns) && !has(self.spec.denied_columns) && !has(self.spec.allowed_functions) && !has(self.spec.denied_functions) && !has(self.spec.require_explicit_columns))"
+                            message: SQL restrictions are only supported on SQL steps.
+                          - rule: "(self.kind == 'mongo') == has(self.spec.allowed_collections)"
+                            message: MongoDB steps require allowed_collections.
+              sql_acls:
+                type: array
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
                   type: object
-                  required: [kind]
+                  required: [name, expr]
                   properties:
+                    name:
+                      type: string
+                      minLength: 1
+                    expr:
+                      type: string
+                      minLength: 1
+              backends:
+                type: array
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, kind]
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 128
+                      pattern: '^[A-Za-z0-9_-]+$'
                     kind:
                       type: string
-                      enum: [relay, upstream, command]
+                      enum: [api, database, command, relay]
+                    dialect:
+                      type: string
+                      minLength: 1
+                    database:
+                      type: string
+                      minLength: 1
                     endpoint:
                       type: string
-                      pattern: '^https?://'
+                      pattern: '^(https?|postgres(ql)?|mongodb|tcps?)://'
+                    host:
+                      type: string
+                      minLength: 1
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                    max_connections:
+                      type: integer
+                      minimum: 1
+                    connect_timeout:
+                      type: string
+                    idle_timeout:
+                      type: string
                     openapi_path:
                       type: string
                       minLength: 1
@@ -411,14 +475,18 @@ spec:
                           items:
                             type: string
                   x-kubernetes-validations:
-                    - rule: "self.kind == 'command' ? has(self.transport) : has(self.endpoint)"
-                      message: Commands require transport and upstream or relay backends require endpoint.
+                    - rule: "self.kind == 'command' ? has(self.transport) : self.kind == 'database' ? has(self.dialect) && (self.dialect == 'bigquery' || has(self.endpoint) || has(self.host)) : has(self.endpoint)"
+                      message: Database backends require a dialect and native backends require an endpoint or host. API and relay backends require endpoint, and command backends require transport.
+                    - rule: "self.kind != 'database' || !has(self.endpoint) || (!has(self.host) && !has(self.port))"
+                      message: Configure either endpoint or host and port.
+                    - rule: "self.kind == 'database' ? has(self.dialect) : !has(self.dialect) && !has(self.database)"
+                      message: Database backends require dialect.
                     - rule: "self.kind != 'relay' || (!has(self.transport) && !has(self.via))"
                       message: Relay backends cannot select another transport.
                     - rule: "self.kind == 'relay' || !has(self.relay_protocol)"
                       message: relay_protocol is reserved for relay backends.
-                    - rule: "self.kind == 'upstream' || !has(self.strip_meta)"
-                      message: strip_meta is reserved for upstream backends.
+                    - rule: "self.kind == 'api' || !has(self.strip_meta)"
+                      message: strip_meta is reserved for API backends.
                     - rule: "self.kind == 'command' || (!has(self.permissions) && !has(self.file_max_bytes))"
                       message: permissions and file_max_bytes are reserved for command backends.
                     - rule: "self.kind != 'command' || !has(self.transport) || self.transport != 'local' || (has(self.permissions) && !has(self.auth) && !has(self.tls) && !has(self.endpoint) && !has(self.via))"

@@ -4,8 +4,9 @@ use anyhow::{ensure, Context, Result};
 use mcpbroker_common::{
     config::{AuthConfig, Config, Performance},
     model::{
-        url, validate_name, Backend, BackendKind, DeploymentMode, Manifest, ManifestSpec, Metadata,
-        NativeToolGroup, UpstreamAuth, API_VERSION, DESCRIPTION_ANNOTATION, KIND,
+        url, validate_name, Backend, BackendAuth, BackendKind, DeploymentMode, Manifest,
+        ManifestSpec, Metadata, NativeToolGroup, UpstreamAuth, API_VERSION, DESCRIPTION_ANNOTATION,
+        KIND,
     },
 };
 use serde::Deserialize;
@@ -81,19 +82,16 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
             deployment: request.deployment,
             auth: request.auth,
             performance: request.performance,
-            backends: [(
-                backend.clone(),
-                Backend {
-                    endpoint: imported.endpoint,
-                    openapi: Some(schema),
-                    transport: Some("local".into()),
-                    auth: Some(request.upstream_auth),
-                    ..Backend::default()
-                },
-            )]
-            .into(),
+            backends: vec![Backend {
+                name: backend.clone(),
+                endpoint: imported.endpoint,
+                openapi: Some(schema),
+                transport: Some("local".into()),
+                auth: Some(BackendAuth::Http(request.upstream_auth)),
+                ..Backend::default()
+            }],
             native_tool_groups: Some(vec![NativeToolGroup {
-                backend,
+                backend_ref: backend,
                 openapi_path: None,
                 expose: None,
             }]),
@@ -114,14 +112,13 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
     );
     ensure!(
         cfg.allow_local_commands
-            || !manifest.spec.backends.values().any(|backend| {
+            || !manifest.spec.backends.iter().any(|backend| {
                 backend.kind == BackendKind::Command && backend.relay_name().is_none()
             }),
         "local command backends are disabled"
     );
     if let Some(allowed_hosts) = &cfg.allowed_upstream_hosts {
-        let check = |endpoint: &str| -> Result<()> {
-            let endpoint = url(endpoint)?;
+        let check = |endpoint: &reqwest::Url| -> Result<()> {
             ensure!(
                 endpoint.host_str().is_some_and(|host| allowed_hosts
                     .iter()
@@ -131,8 +128,8 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             );
             Ok(())
         };
-        let mut upstreams: Vec<_> = manifest.spec.upstream.values().cloned().collect();
-        for backend in manifest.spec.backends.values() {
+        let mut upstreams = Vec::new();
+        for backend in &manifest.spec.backends {
             if let Some(tls) = backend
                 .tls
                 .as_ref()
@@ -149,15 +146,29 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
                     "credential environment variable {name} is not approved"
                 );
             }
-            if !backend.endpoint.is_empty() {
+            if backend.kind == BackendKind::Database {
+                check(&backend.database_dialect()?.endpoint(backend)?)?;
+                if let Some(reference) = backend
+                    .database_auth()
+                    .and_then(|auth| auth.credential_ref())
+                {
+                    ensure!(
+                        cfg.deploy
+                            .workload_env
+                            .iter()
+                            .any(|allowed| allowed == reference),
+                        "database credential environment variable {reference} is not approved"
+                    );
+                }
+            } else if !backend.endpoint.is_empty() {
                 upstreams.push(backend.upstream()?);
             }
         }
         for upstream in &upstreams {
-            check(&upstream.endpoint)?;
+            check(&url(&upstream.endpoint)?)?;
             let auth = &upstream.auth;
             if auth.oidc.enabled {
-                check(&auth.oidc.discovery_url)?;
+                check(&url(&auth.oidc.discovery_url)?)?;
             }
             for file in [
                 &auth.oidc.client_secret_file,
@@ -183,7 +194,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
         }
         if let Some(auth) = &manifest.spec.auth {
             if auth.oidc.enabled {
-                check(&auth.oidc.discovery_url)?;
+                check(&url(&auth.oidc.discovery_url)?)?;
             }
         }
     }
@@ -203,9 +214,9 @@ mod tests {
             .unwrap()
         };
         let upstream =
-            manifest("    example: {kind: upstream, endpoint: 'https://example.org/'}\n");
+            manifest("    - {name: example, kind: api, endpoint: 'https://example.org/'}\n");
         let command = manifest(
-            "    direct-exec: {kind: command, transport: local, permissions: {allow: []}}\n",
+            "    - {name: direct-exec, kind: command, transport: local, permissions: {allow: []}}\n",
         );
         let mut config = Config::default();
         config.broker.allow_local_commands = false;

@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Preview and download approved Cloud Storage objects.
 spec:
   backends:
-    relay-bridge:
+    - name: relay-bridge
       kind: relay
       endpoint: http://127.0.0.1:8080/
       relay_protocol: FILE # FILE | CONNECT
@@ -20,7 +20,7 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
-    command-exec:
+    - name: command-exec
       kind: command
       # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
       transport: relay-bridge
@@ -62,16 +62,16 @@ spec:
         - id: object
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
-            args:
-              - storage
-              - cat
-              - --range=0-65536
-              - --
-              - '{{.uri}}'
-        - &id003
-          id: done
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - storage
+                - cat
+                - --range=0-65536
+                - --
+                - '{{.uri}}'
+        - id: done
           kind: return
           spec:
             from: $object
@@ -90,78 +90,22 @@ spec:
         - id: object
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - storage
+                - cp
+                - --quiet
+                - --verbosity=error
+                - --
+                - '{{.uri}}'
+                - '-'
             timeout: 5m
-            args:
-              - storage
-              - cp
-              - --quiet
-              - --verbosity=error
-              - --
-              - '{{.uri}}'
-              - '-'
-            output: &id005
+            output:
               mode: file
               stream: stdout
-        - &id006
-          id: done
+        - id: done
           kind: return
           spec:
             from: $object.artifact
-    - name: gcp_gs_cat_etl_platdev
-      description: Preview a small ETL text object in the platdev bucket gs://xxx-etl-dev.
-      annotations: *id001
-      inputSchema: &id007
-        type: object
-        required: [objectPath]
-        properties:
-          bucket:
-            type: string
-            description: Approved platdev bucket name.
-            enum: [xxx-etl-dev]
-            default: xxx-etl-dev
-          objectPath:
-            type: string
-            description: Exact object path relative to the fixed bucket, such as jobs/deployed.json. Do not
-              include a bucket URI or wildcards.
-            maxLength: 1024
-            pattern: ^([^/:\x00-\x1f*?\[\]#]+/)*[^/:\x00-\x1f*?\[\]#]+$
-        additionalProperties: false
-      pipeline:
-        - *build_gcs_uri
-        - id: object
-          kind: command
-          spec:
-            backend: command-exec
-            command: gcloud
-            args:
-              - storage
-              - cat
-              - --range=0-65536
-              - --
-              - '{{.uri}}'
-        - *id003
-    - name: gcp_gs_download_etl_platdev
-      description: Download an ETL object from the platdev bucket gs://xxx-etl-dev and return signed TFS artifact
-        metadata.
-      annotations: *id001
-      inputSchema: *id007
-      pipeline:
-        - *build_gcs_uri
-        - id: object
-          kind: command
-          spec:
-            backend: command-exec
-            command: gcloud
-            timeout: 5m
-            args:
-              - storage
-              - cp
-              - --quiet
-              - --verbosity=error
-              - --
-              - '{{.uri}}'
-              - '-'
-            output: *id005
-        - *id006

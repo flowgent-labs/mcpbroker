@@ -4,10 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["db-postgres", "db-mongodb"]
+db-postgres = ["sqlx/postgres", "polyglot-sql/dialect-postgresql"]
+db-mongodb = []
+db-clickhouse = ["polyglot-sql/dialect-clickhouse"]
+db-bigquery = ["polyglot-sql/dialect-bigquery"]
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
+cel-interpreter.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hashlink.workspace = true
@@ -23,6 +31,7 @@ num-bigint.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
+polyglot-sql.workspace = true
 redis.workspace = true
 regex.workspace = true
 reqwest.workspace = true

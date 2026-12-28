@@ -66,6 +66,7 @@ jobs:
           npm run build --prefix web
           test -s web/dist/assets/mcpbroker-remoteEntry.js
           python -m unittest discover -s use-cases/autonomy-operations/deploy/mock-openai-service/source -p server_test.py
+          python -m unittest discover -s use-cases/autonomy-operations/deploy/mock-gcp-bigquery-service/source -p server_test.py
       - name: Derive immutable artifact versions
         id: versions
         env:
@@ -246,6 +247,9 @@ jobs:
       KUBECONFIG: /etc/rancher/k3s/k3s.yaml
       MCP_BROKER_E2E_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
       MCP_BROKER_E2E_GATEWAY_CLASS: e2e-mcpbroker
+      MCPBROKER_E2E_POSTGRES_IMAGE: postgres:18.3
+      MCPBROKER_E2E_MONGO_IMAGE: mongo:8.0
+      MCPBROKER_E2E_CLICKHOUSE_IMAGE: clickhouse/clickhouse-server:25.8.33.6
     steps:
       - name: Reclaim ephemeral runner disk
         if: runner.environment == 'github-hosted'
@@ -281,7 +285,7 @@ jobs:
         run: |
           python -m pip install -r use-cases/autonomy-operations/requirements.txt
           python -m playwright install --with-deps chromium
-          cargo build --locked --jobs 2 -p mcpbroker-cmd
+          cargo build --locked --jobs 2 -p mcpbroker-cmd --features db-clickhouse,db-bigquery
       - name: Start k3s using the Docker image store
         env:
           INSTALL_K3S_VERSION: v1.35.0+k3s1
@@ -314,7 +318,8 @@ jobs:
             envoyproxy/envoy:distroless-v1.36.4 \
             flink:2.2.2-java17 eclipse-temurin:22.0.2_9-jdk-jammy maven:3.9.9-eclipse-temurin-17 \
             python:3.12.12-slim-bookworm prom/prometheus:v3.5.0 grafana/grafana:12.1.1 \
-            jaegertracing/all-in-one:1.76.0; do
+            jaegertracing/all-in-one:1.76.0 \
+            "$MCPBROKER_E2E_POSTGRES_IMAGE" "$MCPBROKER_E2E_MONGO_IMAGE" "$MCPBROKER_E2E_CLICKHOUSE_IMAGE"; do
             docker pull "$image"
           done
       - name: Run every Kubernetes verifier

@@ -10,9 +10,9 @@
 | --- | :---: | :---: |
 | 故障域、安全与性能隔离 | 共享资源池 | ✅ 原生支持, 独立故障域、访问策略、CPU/MEM 预算 (独立弹性伸缩) |
 | 普通 Business Http API 暴露 MCP | ✅ OpenAPI targets | ✅ 原生支持, 基于 OpenAPI 丝滑创建 Native Tools |
-| 现有 MCP Server 代理 | ✅ Virtual MCP targets | ✅ 原生支持, Virtual Tools (`kind: proxy`) |
+| 现有 MCP Server 代理 | ✅ Virtual MCP targets | ✅ 原生支持, Virtual Tools (`kind: call`) |
 | 普通 CLI 获准命令行暴露 MCP | ❌ | ✅ 原生支持, Virtual Tools (`kind: command`) |
-| 普通 Business Http API **字段级聚合与编排** | ❌ | ✅ 原生支持, Virtual Tools (`kind: http`) |
+| 普通 Business Http API **字段级聚合与编排** | ❌ | ✅ 原生支持, Virtual Tools (`kind: call`) |
 | 文件 Business Http API 暴露 MCP | ❌ | ✅ 原生支持, 将命令输出保存为文件产物并签名 |
 | A2A 代理 | ✅ | 规划中 |
 | 跨网络边界 **MCP 中继** | ❌ | ✅ 原生支持, `CONNECT` 隧道和 `FILE` based 通信, Backends(kind: `relay`) |
@@ -30,7 +30,7 @@ AgentGateway 支持 CEL 改写 MCP 请求和响应、外部 ExtMCP 处理器，�
 
 两个产品都能把已部署的 MCP 服务接入同一入口。AgentGateway 使用 **Virtual MCP**，MCPBroker 使用命名后端。配置各上游的传输和认证后，Agent 可以在同一入口发现并调用工具。 [AgentGateway Virtual MCP](https://agentgateway.dev/docs/standalone/latest/integrations/mcp/servers/virtual/) · [MCPBroker 后端分发](../../src/relay/src/dispatch.rs)
 
-MCPBroker 的 `kind: proxy` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
+MCPBroker 的 `kind: call` 节点将流水线参数映射为标准 MCP `tools/call`，调用指定后端工具，并将结果交给后续节点。ClickHouse 示例先生成受限 SQL，再调用实际 ClickHouse MCP 服务并投影结果。 [ClickHouse 代理配置](../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) · [上游 MCP 实现](../../src/broker/src/upstream/client.rs)
 
 - DevSecOps 与软件交付
 

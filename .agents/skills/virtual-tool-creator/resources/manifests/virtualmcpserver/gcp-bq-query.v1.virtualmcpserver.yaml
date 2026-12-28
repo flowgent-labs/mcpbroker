@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Inspect table metadata and run bounded BigQuery aggregations.
 spec:
   backends:
-    relay-bridge:
+    - name: relay-bridge
       kind: relay
       endpoint: http://127.0.0.1:8080/
       relay_protocol: FILE # FILE | CONNECT
@@ -20,7 +20,7 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
-    command-exec:
+    - name: command-exec
       kind: command
       # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
       transport: relay-bridge
@@ -63,20 +63,21 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES WHERE
+                  table_name = '{{.input.table_name}}' LIMIT 1
             parse: json
-            args:
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES WHERE
-                table_name = '{{.input.table_name}}' LIMIT 1
         - &id002
           id: done
           kind: return
@@ -111,18 +112,17 @@ spec:
             minItems: 1
             uniqueItems: true
             default: *diagnostic_column_names
-          order_by: &diagnostic_order_by
+          order_by:
             type: string
             description: Sort column among the selected columns. Defaults to version_id when selected, otherwise the first selected column.
             enum: *diagnostic_column_names
-          order_direction: &diagnostic_order_direction
+          order_direction:
             type: string
             enum: [asc, desc]
             default: desc
         additionalProperties: false
       pipeline:
-        - &group_projection
-          id: projection
+        - id: projection
           kind: jq
           spec:
             from: $input
@@ -140,67 +140,45 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - >-
+                  SELECT {{.projection.bigquery_columns}}, count(1) AS row_count
+                  FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
+                  GROUP BY {{.projection.bigquery_columns}}
+                  ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
+                  LIMIT {{.input.limit}}
             parse: json
-            args: &id007
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - >-
-                SELECT {{.projection.bigquery_columns}}, count(1) AS row_count
-                FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
-                GROUP BY {{.projection.bigquery_columns}}
-                ORDER BY {{.projection.bigquery_order}} {{.projection.direction}}
-                LIMIT {{.input.limit}}
         - *id002
-    - name: gcp_bq_select_group_platdev
-      description: Count rows grouped by selected columns in the configured platdev dataset.
+    - name: gcp_bq_select_top
+      description: Read selected columns from up to limit rows in the configured dataset, in unspecified order.
       annotations: *id001
       inputSchema:
         type: object
         required: *id003
         properties:
-          <<: &platdev_target
-            project_id:
-              type: string
-              enum:
-                - xxx-12345-platdev
-              default: xxx-12345-platdev
-            dataset:
-              type: string
-              enum:
-                - etl_dev
-              default: etl_dev
-            table_name: *id006
-            limit: *id008
-          columns: *diagnostic_columns
-          order_by: *diagnostic_order_by
-          order_direction: *diagnostic_order_direction
-        additionalProperties: false
-      pipeline:
-        - *group_projection
-        - id: rows
-          kind: command
-          spec:
-            backend: command-exec
-            command: gcloud
-            parse: json
-            args: *id007
-        - *id002
-    - name: gcp_bq_select_top_platdev
-      description: Read selected columns from up to limit rows in the configured platdev dataset, in unspecified order.
-      annotations: *id001
-      inputSchema:
-        type: object
-        required: *id003
-        properties:
-          <<: *platdev_target
+          project_id:
+            type: string
+            enum:
+              - xxx-12345-platdev
+            default: xxx-12345-platdev
+          dataset:
+            type: string
+            enum:
+              - etl_dev
+            default: etl_dev
+          table_name: *id006
+          limit: *id008
           columns: *diagnostic_columns
         additionalProperties: false
       pipeline:
@@ -214,17 +192,18 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend: command-exec
-            command: gcloud
+            backend_ref: command-exec
             parse: json
-            args:
-              - alpha
-              - bq
-              - query
-              - --project={{.input.project_id}}
-              - --format=json
-              - --quiet
-              - --no-use-legacy-sql
-              - --
-              - SELECT {{.projection.bigquery_columns}} FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}` LIMIT {{.input.limit}}
+            invoke:
+              command: gcloud
+              args:
+                - alpha
+                - bq
+                - query
+                - --project={{.input.project_id}}
+                - --format=json
+                - --quiet
+                - --no-use-legacy-sql
+                - --
+                - SELECT {{.projection.bigquery_columns}} FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}` LIMIT {{.input.limit}}
         - *id002

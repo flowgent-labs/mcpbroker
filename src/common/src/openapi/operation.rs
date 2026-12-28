@@ -153,7 +153,7 @@ pub(super) fn convert(
         },
         original_operation_id: op["operationId"].as_str().map(str::to_owned),
         exposed: true,
-        backend: String::new(),
+        backend_ref: String::new(),
         method: method.to_ascii_uppercase(),
         path: path.into(),
         parameters,
