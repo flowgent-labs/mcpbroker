@@ -48,6 +48,21 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
 
+Keep tool names stable across environments. For Cloud Logging, edit the shared `project_id`,
+`location`, `cluster_name` and `namespace` choices. The selected `project_id` sets the project
+that the CLI reads. For BigQuery, edit the shared `project_id`, `dataset` and `location` choices.
+For Cloud SQL PostgreSQL, use the full resource name in the shared `connection` enum. The
+connection determines the instance, database and job location. `project_id` selects the project
+where the BigQuery job runs. Cloud Storage shares one `bucket` enum for previews and downloads.
+
+For Kubernetes and Flink, edit the namespace choices for the cluster already authorized by the
+Relay identity. Flink writes have a dedicated namespace allowlist. For native PostgreSQL and
+MongoDB, configure the backend endpoint, database and read-only credentials at deployment time.
+Match the PostgreSQL schema choices with the SQL table allowlist, and use one MongoDB collection
+allowlist for discovery and reads. Configure authorized API endpoints and credentials at the
+backend for the SonarQube, Sonatype and ClickHouse examples. These connections and permissions
+are deployment settings. The tools keep the same names and pipelines across environments.
+
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
 - MCP forwarding with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
 - Direct database queries [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)

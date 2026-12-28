@@ -10,9 +10,10 @@ type UiProps = {
 }
 
 type MenuProps = UiProps & { authguard_on_access_management: () => void; authguard_disabled?: boolean }
+type ProfileMenuProps = UiProps & { authguard_on_profile: () => void; authguard_disabled?: boolean }
 type ThemeProps = UiProps & { authguard_on_theme_change: (theme: Theme) => void }
 type LanguageProps = UiProps & { authguard_on_locale_change: (locale: Locale) => void }
-type AccessProps = UiProps & { authguard_on_return: () => void; authguard_access_token?: string }
+type PageProps = UiProps & { authguard_on_return: () => void; authguard_access_token?: string }
 
 const modules = new Map<string, ReturnType<typeof makeModules>>()
 
@@ -35,7 +36,9 @@ function makeModules(entry: string) {
     Theme: load<ThemeProps>('ThemeMenuItem'),
     Language: load<LanguageProps>('LanguageMenuItem'),
     Menu: load<MenuProps>('AccessManagementMenuItem'),
-    Access: load<AccessProps>('AccessManagement'),
+    Access: load<PageProps>('AccessManagement'),
+    ProfileMenu: load<ProfileMenuProps>('ProfileMenuItem'),
+    Profile: load<PageProps>('Profile'),
   }
 }
 

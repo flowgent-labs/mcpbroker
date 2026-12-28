@@ -1,0 +1,36 @@
+{{- if (.Values.authguard.integration).enabled -}}
+{{- $backend := include "mcpbroker.authguardBackend" (dict "root" . "role" "authz") -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "mcpbroker.fullname" . }}-employee-profile
+  labels:
+    {{- include "mcpbroker.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ include "mcpbroker.gatewayName" . }}
+      namespace: {{ include "mcpbroker.gatewayNamespace" . }}
+      sectionName: {{ .Values.gateway.listener }}
+  hostnames: [{{ include "mcpbroker.authguardHost" . | quote }}]
+  rules:
+    # AuthZ verifies the employee's own canonical credential on these endpoints.
+    {{- range $path := list "me" "catalog" "approvals" "grants" }}
+    - matches:
+        - path: {type: Exact, value: /auth/management/api/v1/policy/{{ $path }}}
+          method: GET
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: {type: ReplaceFullPath, replaceFullPath: /api/v1/policy/{{ $path }}}
+      backendRefs:
+        - {{- $backend | nindent 10 }}
+    {{- end }}
+    - matches:
+        - path: {type: PathPrefix, value: /auth/management/api/v1/policy/requests}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: {type: ReplacePrefixMatch, replacePrefixMatch: /api/v1/policy/requests}
+      backendRefs:
+        - {{- $backend | nindent 10 }}
+{{- end }}

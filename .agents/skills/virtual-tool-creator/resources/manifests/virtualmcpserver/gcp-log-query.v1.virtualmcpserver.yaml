@@ -1,4 +1,4 @@
-# Set the GCP project and grant the Relay host identity read access to the selected logs.
+# Edit the shared project, location, cluster and namespace enums. Grant the Relay identity read access.
 # Configure broker.artifacts for links returned by the download variants.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
@@ -38,6 +38,7 @@ spec:
       keyword; return a TFS artifact address.
     inputSchema: &gcp_log_input
       type: object
+      required: [project_id]
       properties:
         start_time:
           type: string
@@ -81,9 +82,8 @@ spec:
           - cloudsql_database
         project_id:
           type: string
-          description: Resource project ID. Does not change the configured gcloud project.
-          enum:
-          - xxx-12345-platdev
+          description: Google Cloud project to query.
+          enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
         location:
           type: string
           description: Resource location, or region for Cloud SQL.
@@ -93,14 +93,11 @@ spec:
         cluster_name:
           type: string
           description: GKE cluster name.
-          enum:
-          - platdev
+          enum: [xxxplat, xxxjob]
         namespace:
           type: string
-          description: Kubernetes namespace. Omit in the generic tools to search all namespaces.
-          enum:
-          - xxx-backend
-          - xxx-flink-dev
+          description: Kubernetes namespace. Omit to search all namespaces visible to the Relay identity.
+          enum: [xxx-backend, xxx-flink-dev, xxx-flink-sit, xxx-flink-uat]
         pod_name:
           type: string
           description: Exact GKE Pod name or a RE2 pattern starting with ^. Omit to match any Pod.
@@ -210,7 +207,7 @@ spec:
           args:
           - logging
           - read
-          - --project=YOUR_GCP_PROJECT
+          - --project={{.input.project_id}}
           - --limit={{.query.limit}}
           - --format=json
           - --quiet

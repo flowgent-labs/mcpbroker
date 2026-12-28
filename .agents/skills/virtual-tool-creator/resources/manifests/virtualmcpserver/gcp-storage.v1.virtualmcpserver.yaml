@@ -1,5 +1,5 @@
 # Adapted from MCPFather's gcp-storage-example-config.yaml.
-# Configure broker.artifacts for signed downloads and restrict the host's bucket access.
+# Edit the shared bucket enum, configure broker.artifacts, and grant the Relay identity access to those buckets.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -44,7 +44,8 @@ spec:
         properties:
           bucket:
             type: string
-            description: Bucket name, such as my-bucket.
+            description: Approved Cloud Storage bucket.
+            enum: [xxx-etl-dev, xxx-etl-sit, xxx-etl-uat]
             pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
           objectPath:
             type: string

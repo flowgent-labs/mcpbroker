@@ -1,5 +1,5 @@
 # Adapted from MCPFather's gcp-bq-query-example-config.yaml.
-# Set the approved project and dataset inputs and grant the Relay identity read access.
+# Edit the shared project, dataset and location enums. Grant the Relay identity read access.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -42,18 +42,19 @@ spec:
         required: &id003
           - project_id
           - dataset
+          - location
           - table_name
         properties:
           project_id: &id004
             type: string
-            enum:
-              - xxx-12345-platdev
-              - xxx-12345-platuat
+            enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
           dataset: &id005
             type: string
-            enum:
-              - etl_dev
-              - etl_uat
+            enum: [etl_dev, etl_sit, etl_uat]
+          location: &bq_location
+            type: string
+            description: BigQuery location of the dataset.
+            enum: [EU, US, europe-west2, us-west1]
           table_name: &id006
             type: string
             maxLength: 1024
@@ -71,6 +72,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --location={{.input.location}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
@@ -97,6 +99,7 @@ spec:
         properties:
           project_id: *id004
           dataset: *id005
+          location: *bq_location
           table_name: *id006
           limit: &id008
             type: integer
@@ -148,6 +151,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --location={{.input.location}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
@@ -167,16 +171,9 @@ spec:
         type: object
         required: *id003
         properties:
-          project_id:
-            type: string
-            enum:
-              - xxx-12345-platdev
-            default: xxx-12345-platdev
-          dataset:
-            type: string
-            enum:
-              - etl_dev
-            default: etl_dev
+          project_id: *id004
+          dataset: *id005
+          location: *bq_location
           table_name: *id006
           limit: *id008
           columns: *diagnostic_columns
@@ -201,6 +198,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --location={{.input.location}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql

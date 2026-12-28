@@ -24,7 +24,7 @@ x-broker-fixture: &broker-fixture
             /fixtures/virtualmcpserver.yaml > "$$manifest"
         case "$${MCPBROKER_FIXTURE_PROFILE:-}" in
             gcp)
-                sed -i -e 's/command-exec/cloud-command/g' -e 's/YOUR_GCP_PROJECT/fixture/g' "$$manifest"
+                sed -i -e 's/command-exec/cloud-command/g' "$$manifest"
                 ;;
             sonarqube)
                 sed -i \

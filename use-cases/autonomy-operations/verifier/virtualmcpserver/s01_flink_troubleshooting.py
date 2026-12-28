@@ -333,11 +333,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             next(backend for backend in spec["backends"] if backend["name"] == "relay-bridge")["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] == "gcp_log_download"]
-                spec["virtualTools"][0]["inputSchema"]["properties"]["namespace"]["enum"] = [self.release.mock_namespace]
+                properties = spec["virtualTools"][0]["inputSchema"]["properties"]
+                properties["namespace"]["enum"] = [self.release.mock_namespace]
+                properties["project_id"]["enum"] = ["troubleshooting-fixture"]
                 spec["virtualTools"][0]["pipeline"][-1]["spec"].pop("expr", None)
-                for step in spec["virtualTools"][0]["pipeline"]:
-                    if step["kind"] == "command":
-                        step["spec"]["invoke"]["args"] = [arg.replace("YOUR_GCP_PROJECT", "troubleshooting-fixture") for arg in step["spec"]["invoke"]["args"]]
             else:
                 selected = {"k8s_flink_deployment_list", "k8s_flink_deployment_apply", "k8s_flink_deployment_delete"}
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] in selected]
@@ -701,7 +700,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
 
     def _verify_log_download(self, actions):
         request = next(action for action in actions if action["step"] == "download-logs")
-        assert request["arguments"] == {"pod_name": self.pod, "limit": 10}, request
+        assert request["arguments"] == {"project_id": "troubleshooting-fixture", "pod_name": self.pod, "limit": 10}, request
         download = next(action["arguments"] for action in actions if action["step"] == "read-logs")
         url = urlsplit(download["url"])
         assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)

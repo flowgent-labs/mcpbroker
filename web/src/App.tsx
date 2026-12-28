@@ -17,9 +17,9 @@ import Dashboard from './features/observability/Dashboard'
 import MetricsPage from './features/observability/MetricsPage'
 import TracesPage from './features/observability/TracesPage'
 
-type Route = Page | 'create' | 'access' | 'detail'
+type Route = Page | 'create' | 'access' | 'profile' | 'detail'
 const routes: Record<Exclude<Route, 'detail'>, string> = {
-  dashboard: '/', servers: '/servers', create: '/servers/create', access: '/access-management',
+  dashboard: '/', servers: '/servers', create: '/servers/create', access: '/access-management', profile: '/profile',
   'native-tools': '/console/native-tools', 'virtual-tools': '/console/virtual-tools', backends: '/console/backends',
   workloads: '/console/workloads', history: '/console/deploy-history', transports: '/console/transports',
   queue: '/console/queue', nodes: '/console/relay-nodes', traces: '/console/traces', metrics: '/console/metrics', alerts: '/console/alerts',
@@ -56,7 +56,9 @@ export default function App() {
 
   const previousWorkspace = useRef('/servers')
   const navigate = useCallback((next: Exclude<Route, 'detail'>) => {
-    if (next === 'access' && path !== routes.access) previousWorkspace.current = path
+    if ((next === 'access' || next === 'profile') && path !== routes.access && path !== routes.profile) {
+      previousWorkspace.current = path
+    }
     window.history.pushState(null, '', routes[next])
     setPath(routes[next])
     setNavigationOpen(false)
@@ -85,8 +87,10 @@ export default function App() {
     localStorage.setItem('mcpbroker.theme', theme)
   }, [locale, theme, systemDark])
   useEffect(() => { api()<Settings>('/config').then(setSettings).catch(error => setError(String(error))) }, [])
-  const page: Page = route === 'detail' || route === 'create' || route === 'access' ? 'servers' : route
+  const iamPage = route === 'access' || route === 'profile'
+  const page: Page = iamPage || route === 'detail' || route === 'create' ? 'servers' : route
   const accessMode = route === 'access' && integration && authorized
+  const AuthGuardPage = route === 'profile' ? remote?.Profile : remote?.Access
   const unavailable = <p role="status">{label('AuthGuard is unavailable')}</p>
   const loading = <DataState state="loading">{label('Loading…')}</DataState>
   const menuItems = integration && (remote ? <>
@@ -98,6 +102,9 @@ export default function App() {
     </Suspense></RemoteBoundary>
     <RemoteBoundary fallback={unavailable}><Suspense fallback={loading}>
       <remote.Menu {...remoteProps} authguard_disabled={!authorized} authguard_on_access_management={() => navigate('access')} />
+    </Suspense></RemoteBoundary>
+    <RemoteBoundary fallback={unavailable}><Suspense fallback={loading}>
+      <remote.ProfileMenu {...remoteProps} authguard_disabled={!authorized} authguard_on_profile={() => navigate('profile')} />
     </Suspense></RemoteBoundary>
   </> : unavailable)
 
@@ -111,13 +118,14 @@ export default function App() {
           {navigationOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
       </div>
-      <SidebarMenu page={page} locale={locale} onNavigate={navigate} />
+      <SidebarMenu page={page} locale={locale} onNavigate={navigate}
+        onAccessManagement={integration && authorized ? () => navigate('access') : undefined} />
     </aside>}
     <div className="workspace">
       <header className="topbar">
         <div className="topbar-location">
           {!accessMode && <><button className="link-button" onClick={() => navigate('dashboard')}>Console</button><ChevronRight size={14} aria-hidden="true" /></>}
-          <span>{label(accessMode ? 'Access management' : pageTitle[page])}</span>
+          <span>{label(accessMode ? 'Access management' : route === 'profile' && integration ? 'Profile' : pageTitle[page])}</span>
         </div>
         <ProfileMenu key={path} locale={locale} theme={theme} onLocale={setLocale} onTheme={setTheme}
           items={menuItems || undefined}
@@ -128,10 +136,10 @@ export default function App() {
         {!settings || !auth.ready ? (error ? null : loading) : !authorized ? <section className="panel sign-in">
           <h1>{label('Sign in')}</h1>
           {auth.signIn ? <button className="button primary" onClick={auth.signIn}>{label('Sign in')}</button> : <p className="notice">OIDC client_id is required.</p>}
-        </section> : route === 'access' ? <section>
-          {accessMode && remote ? <RemoteBoundary fallback={<>{unavailable}<button className="button" onClick={returnToWorkspace}>{label('Back')}</button></>}>
+        </section> : iamPage ? <section>
+          {integration && AuthGuardPage ? <RemoteBoundary fallback={<>{unavailable}<button className="button" onClick={returnToWorkspace}>{label('Back')}</button></>}>
             <Suspense fallback={loading}>
-              <remote.Access {...remoteProps} authguard_access_token={session.user?.access_token} authguard_on_return={returnToWorkspace} />
+              <AuthGuardPage {...remoteProps} authguard_access_token={session.user?.access_token} authguard_on_return={returnToWorkspace} />
             </Suspense>
           </RemoteBoundary> : <><h1>{label('MCP Servers')}</h1><button className="button" onClick={() => navigate('servers')}>{label('Back')}</button></>}
         </section> : route === 'create' ? <Wizard locale={locale} settings={settings} request={request}

@@ -2,9 +2,9 @@ apiVersion: v2
 name: authguard
 description: Maps MCPBroker's authguard.server values to the upstream AuthGuard chart
 type: application
-version: 0.1.0
+version: 0.2.0
 dependencies:
   - name: authguard-charts
     alias: server
-    version: 6.0.1
+    version: 6.2.0
     repository: oci://ghcr.io/wl4g

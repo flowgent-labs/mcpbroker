@@ -14,8 +14,12 @@
 {{- $integration := $root.Values.authguard.integration -}}
 {{- if $root.Values.authguard.server.enabled -}}
 {{- $child := index $root.Subcharts "authguard" "Subcharts" "server" -}}
-{{- $port := (index $root.Values.authguard.server.authguard $role).service.port -}}
-{{- $name := printf "%s-%s" (include "authguard.fullname" $child) $role -}}
+{{- $service := (index $root.Values.authguard.server.authguard $role).service -}}
+{{- $port := ternary $service.apiPort $service.port (eq $role "authz") -}}
+{{- $name := include "authguard.fullname" $child -}}
+{{- if ne $role "authz" -}}
+{{- $name = printf "%s-%s" $name $role -}}
+{{- end -}}
 {{- dict "name" $name "namespace" $root.Release.Namespace "port" $port | toYaml -}}
 {{- else -}}
 {{- $backend := index $integration.services $role -}}

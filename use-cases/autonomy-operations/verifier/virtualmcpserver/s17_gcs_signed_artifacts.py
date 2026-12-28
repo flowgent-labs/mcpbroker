@@ -6,12 +6,12 @@ from util.context import BaseVerifier, Http, Mcp
 class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
     def execute(self, context):
         for tool, args in [
-            ("gcp_gs_cat", {"bucket": "fixture-bucket", "objectPath": "jobs/deployed.json"}),
+            ("gcp_gs_cat", {"bucket": "xxx-etl-sit", "objectPath": "jobs/deployed.json"}),
             ("gcp_gs_cat", {"bucket": "xxx-etl-dev", "objectPath": "jobs/deployed.json"}),
         ]:
             assert Mcp.call(context.broker, tool, args) == {"status": "fixture"}, tool
         for tool, args in [
-            ("gcp_gs_download", {"bucket": "fixture-bucket", "objectPath": "jobs/flink job.jar"}),
+            ("gcp_gs_download", {"bucket": "xxx-etl-sit", "objectPath": "jobs/flink job.jar"}),
             ("gcp_gs_download", {"bucket": "xxx-etl-dev", "objectPath": "jobs/flink job.jar"}),
         ]:
             result = Mcp.call(context.broker, tool, args)
@@ -25,12 +25,12 @@ class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
         for filename, reason in (("oversized.bin", "artifact_too_large"), ("incomplete.bin", "execution_failed")):
             result = Mcp.rpc(context.broker, "tools/call", {
                 "name": "gcp_gs_download",
-                "arguments": {"bucket": "fixture-bucket", "objectPath": "jobs/" + filename},
+                "arguments": {"bucket": "xxx-etl-sit", "objectPath": "jobs/" + filename},
             })["result"]
             detail = result["content"][0]["text"]
             assert result["isError"] and reason in detail and "?artifact=" not in detail, result
         result = Mcp.rpc(context.broker, "tools/call", {
             "name": "gcp_gs_cat",
-            "arguments": {"bucket": "fixture-bucket", "objectPath": "jobs/large.txt"},
+            "arguments": {"bucket": "xxx-etl-sit", "objectPath": "jobs/large.txt"},
         })["result"]
         assert result["isError"] and "exceeds 64 KiB" in result["content"][0]["text"], result

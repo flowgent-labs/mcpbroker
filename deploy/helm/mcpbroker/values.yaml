@@ -70,6 +70,7 @@ authguard:
           provider: Redis
           redis:
             nodes: [{{ printf "rediss://%s:6379" (include "authguard.redisFullname" .) | quote }}]
+            username: default
             read_from_replica: false
         authn:
           canonical:
@@ -122,6 +123,7 @@ authguard:
     # Existing AuthGuard backend Services when authguard.server.enabled is false.
     services:
       authn: {name: "", namespace: "", port: 8082}
+      authz: {name: "", namespace: "", port: 9090}
       web: {name: "", namespace: "", port: 8080}
     management:
       endpoint: ""  # Required for an existing AuthGuard management API.
