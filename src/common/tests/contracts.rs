@@ -101,7 +101,8 @@ fn example_and_configuration_match_the_public_contract() {
             resource.file_name().unwrap(),
             format!("{name}.v1.virtualmcpserver.yaml").as_str()
         );
-        for (name, backend) in document["spec"]["backends"].as_mapping().unwrap() {
+        for backend in document["spec"]["backends"].as_sequence().unwrap() {
+            let name = backend["name"].as_str().unwrap();
             assert!(
                 backend["auth"]["oidc"]["enabled"].as_bool().is_some(),
                 "{}: backend {name:?} must declare auth.oidc.enabled",
@@ -118,6 +119,14 @@ fn example_and_configuration_match_the_public_contract() {
         }
     }
     manifests.extend(resources);
+    for (name, enabled) in [
+        ("postgres-query", cfg!(feature = "db-postgres")),
+        ("mongo-query", cfg!(feature = "db-mongodb")),
+    ] {
+        if enabled {
+            manifests.push(shared_catalog.join(format!("{name}.v1.virtualmcpserver.yaml")));
+        }
+    }
     for path in manifests {
         if path.extension().and_then(|ext| ext.to_str()) != Some("yaml") {
             continue;
@@ -141,17 +150,17 @@ fn http_steps_select_a_named_backend() {
     let manifest = Manifest::parse(source).unwrap();
     let document = serde_json::to_value(manifest).unwrap();
     assert_eq!(
-        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backend"],
+        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backend_ref"],
         "sonatype-iq"
     );
     for (reference, error) in [
         (
-            "backend: missing",
-            "HTTP spec.backend must name an HTTP backend",
+            "backend_ref: missing",
+            "spec.backend_ref must reference kind: api",
         ),
         ("upstream: sonatype-iq", "unknown field `upstream`"),
     ] {
-        let source = source.replacen("backend: sonatype-iq", reference, 1);
+        let source = source.replacen("backend_ref: sonatype-iq", reference, 1);
         let err = Manifest::parse(&source)
             .err()
             .expect("reject invalid backend reference");
@@ -171,7 +180,7 @@ fn backend_transport_selects_an_explicit_route() {
         .unwrap()
         .contains_key("clickhouse-mcp"));
     let (name, relay) = spec
-        .transport_relay(&spec.backends["clickhouse-mcp"])
+        .transport_relay(spec.backend("clickhouse-mcp").unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(name, "relay-bridge");
@@ -180,7 +189,7 @@ fn backend_transport_selects_an_explicit_route() {
     let default =
         Manifest::parse(&source.replace("      relay_protocol: FILE # FILE | CONNECT\n", ""))
             .unwrap();
-    assert!(!default.spec.backends["relay-bridge"].uses_connect());
+    assert!(!default.spec.backend("relay-bridge").unwrap().uses_connect());
     assert!(
         Manifest::parse(&source.replace("relay_protocol: FILE", "relay_protocol: connect"))
             .is_err()
@@ -193,15 +202,16 @@ fn backend_transport_selects_an_explicit_route() {
         Manifest::parse(&source.replace("transport: relay-bridge", "transport: absent")).is_err()
     );
     assert!(Manifest::parse(&source.replace("relay-bridge", "relay-proxy")).is_err());
-    assert!(
-        Manifest::parse(&source.replace("backend: clickhouse-mcp", "backend: relay-bridge"))
-            .is_err()
-    );
+    assert!(Manifest::parse(
+        &source.replace("backend_ref: clickhouse-mcp", "backend_ref: relay-bridge")
+    )
+    .is_err());
 
     manifest
         .spec
         .backends
-        .get_mut("relay-bridge")
+        .iter_mut()
+        .find(|backend| backend.name == "relay-bridge")
         .unwrap()
         .relay_protocol = Some(TransportKind::Connect);
     manifest.validate().unwrap();
@@ -219,15 +229,15 @@ kind: VirtualMCPServer
 metadata: {name: backend-contract}
 spec:
   backends:
-    relay-bridge:
+    - name: relay-bridge
       kind: relay
       endpoint: https://relay.example.com/mcp
       tls: {enabled: true, verify: true, server_name: relay.example.com}
-    direct-upstream:
-      kind: upstream
+    - name: direct-upstream
+      kind: api
       endpoint: https://service.example.com/mcp
       transport: local
-    remote-command:
+    - name: remote-command
       kind: command
       transport: relay-bridge
       timeout: 30s
@@ -236,18 +246,26 @@ spec:
         prefix_envs: [KUBE_, KUBECONFIG]
         allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
         deny: ['Read(./.env)']
-    local-command:
+    - name: local-command
       kind: command
       transport: local
       permissions: {allow: ['Bash(echo *)']}
 "#;
     let manifest = Manifest::parse(source).unwrap();
     assert_eq!(
-        manifest.spec.backends["local-command"].transport.as_deref(),
+        manifest
+            .spec
+            .backend("local-command")
+            .unwrap()
+            .transport
+            .as_deref(),
         Some("local")
     );
     assert!(
-        manifest.spec.backends["relay-bridge"]
+        manifest
+            .spec
+            .backend("relay-bridge")
+            .unwrap()
             .tls
             .as_ref()
             .unwrap()
@@ -443,32 +461,20 @@ async fn registry_preserves_identity_and_rejects_stale_desired_updates() {
 fn command_backend_serializes_with_its_canonical_name() {
     let source = include_str!("../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml");
     let manifest = Manifest::parse(source).unwrap();
-    let legacy = Manifest::parse(&source.replace(
-        "backend: command-exec",
-        "target: command-exec\n        mode: jsonrpc2",
-    ))
-    .expect("read a previously saved manifest");
     let canonical = serde_json::to_value(manifest).unwrap();
-    assert_eq!(serde_json::to_value(legacy).unwrap(), canonical);
     let command = &canonical["spec"]["virtualTools"][0]["pipeline"][1]["spec"];
-    assert_eq!(command["backend"], "command-exec");
-    assert!(command.get("target").is_none());
-    assert!(command.get("mode").is_none());
+    assert_eq!(command["backend_ref"], "command-exec");
+    assert_eq!(command["invoke"]["command"], "gcloud");
+    assert_eq!(command["output_mode"], "file");
 
-    let mut archived = canonical.clone();
-    archived["spec"]["commandRelayEndpoint"] = serde_json::Value::Null;
-    let reloaded =
-        Manifest::from_resource(archived).expect("load a stored record without a relay endpoint");
-    assert_eq!(serde_json::to_value(reloaded).unwrap(), canonical);
-
-    let ambiguous = source.replace(
-        "backend: command-exec",
-        "backend: command-exec\n        target: command-exec",
-    );
-    let error = Manifest::parse(&ambiguous)
-        .err()
-        .expect("reject both names");
-    assert!(format!("{error:#}").contains("duplicate field `backend`"));
+    for legacy in ["backend", "target"] {
+        let source = source.replace(
+            "backend_ref: command-exec",
+            &format!("{legacy}: command-exec"),
+        );
+        let error = Manifest::parse(&source).err().expect("reject legacy field");
+        assert!(format!("{error:#}").contains(&format!("unknown field `{legacy}`")));
+    }
 }
 
 #[test]

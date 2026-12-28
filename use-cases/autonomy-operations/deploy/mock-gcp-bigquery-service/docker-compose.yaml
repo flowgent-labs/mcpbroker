@@ -1,0 +1,5 @@
+services:
+  mock-gcp-bigquery-service:
+    profiles: [live-troubleshooting]
+    image: mcpbroker-mock-gcp-bigquery-service:local
+    build: .

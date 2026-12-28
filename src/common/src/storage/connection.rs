@@ -13,6 +13,10 @@ pub(super) async fn connect(config: &StorageConfig, secrets: &Secrets) -> Result
     let pool = match config.provider {
         StorageProvider::Sqlite => connect_sqlite(&config.sqlite, options).await?,
         StorageProvider::Postgres => {
+            ensure!(
+                cfg!(feature = "db-postgres"),
+                "PostgreSQL storage requires Cargo feature db-postgres"
+            );
             let postgres = &config.postgres;
             let mut url = reqwest::Url::parse(&postgres.url).context("invalid PostgreSQL URL")?;
             ensure!(

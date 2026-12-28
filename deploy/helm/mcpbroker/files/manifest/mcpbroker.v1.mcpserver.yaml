@@ -6,8 +6,8 @@ metadata:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
   backends:
-    default:
-      kind: upstream
+    - name: default
+      kind: api
       endpoint: https://httpbin.org
       auth:
         oidc:
@@ -16,27 +16,39 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
+      openapi:
+        openapi: 3.0.3
+        info:
+          title: HTTPBin API
+          version: 1.0.0
+        paths:
+          /uuid:
+            get:
+              operationId: GetUuid
+              summary: Generate a UUID through HTTPBin.
+              responses:
+                '200':
+                  description: Successful response
+          /get:
+            get:
+              operationId: EchoGet
+              summary: Inspect the query parameters and URL of a GET request.
+              parameters:
+              - name: request_id
+                in: query
+                schema:
+                  type: string
+                  description: Correlation ID for the request
+              - name: tag
+                in: query
+                schema:
+                  type: string
+                  description: Label to echo in the response
+              responses:
+                '200':
+                  description: Successful response
   nativeTools:
-    - name: GetUuid
-      description: Generate a UUID through HTTPBin.
-      inputSchema:
-        type: object
-        additionalProperties: false
-      method: GET
-      path: /uuid
-    - name: EchoGet
-      description: Inspect the query parameters and URL of a GET request.
-      inputSchema:
-        type: object
-        additionalProperties: false
-        properties:
-          request_id: {type: string, description: Correlation ID for the request}
-          tag: {type: string, description: Label to echo in the response}
-      method: GET
-      path: /get
-      parameters:
-        - {name: request_id, in: query}
-        - {name: tag, in: query}
+    - backend_ref: default
   virtualTools:
     - name: inspect_http_request
       description: Generate a request ID, echo it with a tag, and return a compact request summary.
@@ -49,13 +61,16 @@ spec:
         - id: trace
           kind: call
           spec:
-            tool: GetUuid
+            backend_ref: default
+            args: {}
+            tool: get_uuid
             parse: json
           require: {field: uuid}
         - id: echoed
           kind: call
           spec:
-            tool: EchoGet
+            backend_ref: default
+            tool: echo_get
             args: {request_id: $trace.uuid, tag: $input.tag}
             parse: json
         - id: result

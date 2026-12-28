@@ -66,6 +66,7 @@ jobs:
           npm run build --prefix web
           test -s web/dist/assets/mcpbroker-remoteEntry.js
           python -m unittest discover -s use-cases/autonomy-operations/deploy/mock-openai-service/source -p server_test.py
+          python -m unittest discover -s use-cases/autonomy-operations/deploy/mock-gcp-bigquery-service/source -p server_test.py
       - name: Derive immutable artifact versions
         id: versions
         env:

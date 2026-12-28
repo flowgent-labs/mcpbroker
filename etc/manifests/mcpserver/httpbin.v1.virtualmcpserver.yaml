@@ -6,8 +6,8 @@ metadata:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
   backends:
-    httpbin:
-      kind: upstream
+    - name: httpbin
+      kind: api
       endpoint: https://httpbin.org
       transport: local
       auth:
@@ -20,7 +20,7 @@ spec:
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend: httpbin
+    - backend_ref: httpbin
       openapi_path: ./openapi/httpbin.yaml
   virtualTools:
     - name: inspect_http_request
@@ -34,12 +34,15 @@ spec:
         - id: trace
           kind: call
           spec:
+            backend_ref: httpbin
+            args: {}
             tool: get_uuid
             parse: json
           require: {field: uuid}
         - id: echoed
           kind: call
           spec:
+            backend_ref: httpbin
             tool: echo_get
             args: {request_id: $trace.uuid, tag: $input.tag}
             parse: json

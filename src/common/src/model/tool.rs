@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeToolGroup {
-    pub backend: String,
+    pub backend_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openapi_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,8 +61,8 @@ pub struct NativeTool {
     pub original_operation_id: Option<String>,
     #[serde(default = "enabled")]
     pub exposed: bool,
-    #[serde(default = "default_backend", alias = "upstream")]
-    pub backend: String,
+    #[serde(rename = "backend_ref")]
+    pub backend_ref: String,
     pub method: String,
     pub path: String,
     #[serde(default)]
@@ -108,9 +108,6 @@ pub fn object_schema() -> Value {
 }
 pub(super) fn enabled() -> bool {
     true
-}
-fn default_backend() -> String {
-    "default".into()
 }
 
 pub fn input_validator(

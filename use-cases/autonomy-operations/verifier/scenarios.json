@@ -191,5 +191,26 @@
     "number": "33",
     "verifier": "verifier.web.s33_console_ui.E2ES33ConsoleUiVerifier",
     "deployer": "kubernetes"
+  },
+  {
+    "id": "native-database-queries",
+    "number": "34",
+    "verifier": "verifier.virtualmcpserver.s34_database_queries.E2ES34DatabaseQueriesVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "native-clickhouse-query",
+    "number": "35",
+    "verifier": "verifier.virtualmcpserver.s35_native_clickhouse.E2ES35NativeClickHouseVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "native-bigquery-query",
+    "number": "36",
+    "verifier": "verifier.virtualmcpserver.s36_native_bigquery.E2ES36NativeBigQueryVerifier",
+    "deployer": "kubernetes",
+    "default": false
   }
 ]

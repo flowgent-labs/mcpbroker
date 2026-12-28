@@ -8,8 +8,8 @@ metadata:
     mcpbroker.io/description: Aggregate policy findings and remediation guidance for an IQ scan.
 spec:
   backends:
-    sonatype-iq:
-      kind: upstream
+    - name: sonatype-iq
+      kind: api
       endpoint: https://iq.example.com
       transport: local
       auth:
@@ -70,9 +70,9 @@ spec:
               scanId: $input.scanId
             expr: '"/api/v2/applications/\($applicationPublicId)/reports/\($scanId)/policy"'
         - id: policy
-          kind: http
+          kind: call
           spec:
-            backend: sonatype-iq
+            backend_ref: sonatype-iq
             method: GET
             path: $policyPath
             pool: large
@@ -94,9 +94,9 @@ spec:
               appInternal: $appInternal
             expr: '"/api/v2/reports/applications/\($appInternal)/history"'
         - id: reportHistory
-          kind: http
+          kind: call
           spec:
-            backend: sonatype-iq
+            backend_ref: sonatype-iq
             method: GET
             path: $history
             pool: large
@@ -186,34 +186,31 @@ spec:
               ]
               | unique_by(.hash + "|" + .id)
         - id: policyWaiverStates
-          kind: foreach
-          spec:
+          for_each:
             in: $policyViolationRefs
             as: violation
             concurrency: 32
             preserveOrder: true
-            pipeline:
+            before:
               - id: applicableWaiverPath
                 kind: jq
                 spec:
                   vars:
                     violationId: $violation.id
                   expr: '"/api/v2/policyViolations/\($violationId)/applicableWaivers"'
-              - id: applicableWaiver
-                kind: http
-                spec:
-                  backend: sonatype-iq
-                  method: GET
-                  path: $applicableWaiverPath
-                  pool: large
-                  parse: json
-              - id: policyWaiverState
-                kind: emit
-                spec:
-                  from: $violation
-                  vars:
-                    applicableWaiver: $applicableWaiver.body
-                  expr: '. + {waived: ((($applicableWaiver.activeWaivers // []) | length) > 0)}'
+            result: applicableWaiver
+            select:
+              from: $violation
+              vars:
+                applicableWaiver: $applicableWaiver.body
+              expr: '. + {waived: ((($applicableWaiver.activeWaivers // []) | length) > 0)}'
+          kind: call
+          spec:
+            backend_ref: sonatype-iq
+            method: GET
+            path: $applicableWaiverPath
+            pool: large
+            parse: json
         - id: policyWaiverMap
           kind: jq
           spec:
@@ -263,80 +260,76 @@ spec:
                   }
               ]
         - id: discoveredComponents
-          kind: foreach
-          spec:
+          for_each:
             in: $identifiableComponents
             as: component
             concurrency: 32
             preserveOrder: true
-            pipeline:
-              - id: securityPage
-                kind: http
-                spec:
-                  backend: sonatype-iq
-                  method: GET
-                  path: $securityPagePath
-                  pool: large
-                  query:
-                    hash: $component.hash
-                    scanId: $input.scanId
-                    componentIdentifier: $component.componentIdentifierJSON
-                  parse: json
-              - id: discoveredComponent
-                kind: emit
-                spec:
-                  from: $component
-                  vars:
-                    securityPage: $securityPage
-                    policyWaiverMap: $policyWaiverMap
-                    includeWaived: $input.includeWaived
-                  expr: |
-                    . as $component
-                    | [
-                        $component.violations[]? as $violation
-                        | $violation
-                          + {
-                              waived:
-                                (
-                                  $policyWaiverMap[
-                                    ($component.hash + "|" + $violation.id)
-                                  ] // false
-                                )
-                            }
-                        | select($includeWaived or (.waived != true))
-                      ]
-                      | unique_by(.id)
-                      as $visiblePolicyViolations
-                    | [
-                        $securityPage.body.securityVulnerabilities[]?
-                        | select(
-                            $includeWaived
-                            or ((.status // "" | ascii_downcase) == "open")
-                          )
-                        | {
-                            type: "securityVulnerability",
-                            id: .refId,
-                            source: (.source // "cve"),
-                            status: (.status // "Unknown"),
-                            severity,
-                            cwe,
-                            summary
-                          }
-                      ]
-                      | unique_by(.id)
-                      as $visibleVulnerabilities
-                    | $component + {
-                        violations: $visiblePolicyViolations,
-                        active:
-                          (
-                            any($visiblePolicyViolations[]?; .waived != true)
-                            or any(
-                              $visibleVulnerabilities[]?;
-                              (.status // "" | ascii_downcase) == "open"
+            result: securityPage
+            select:
+              from: $component
+              vars:
+                securityPage: $securityPage
+                policyWaiverMap: $policyWaiverMap
+                includeWaived: $input.includeWaived
+              expr: |
+                . as $component
+                | [
+                    $component.violations[]? as $violation
+                    | $violation
+                      + {
+                          waived:
+                            (
+                              $policyWaiverMap[
+                                ($component.hash + "|" + $violation.id)
+                              ] // false
                             )
-                          ),
-                        securityVulnerabilities: $visibleVulnerabilities
+                        }
+                    | select($includeWaived or (.waived != true))
+                  ]
+                  | unique_by(.id)
+                  as $visiblePolicyViolations
+                | [
+                    $securityPage.body.securityVulnerabilities[]?
+                    | select(
+                        $includeWaived
+                        or ((.status // "" | ascii_downcase) == "open")
+                      )
+                    | {
+                        type: "securityVulnerability",
+                        id: .refId,
+                        source: (.source // "cve"),
+                        status: (.status // "Unknown"),
+                        severity,
+                        cwe,
+                        summary
                       }
+                  ]
+                  | unique_by(.id)
+                  as $visibleVulnerabilities
+                | $component + {
+                    violations: $visiblePolicyViolations,
+                    active:
+                      (
+                        any($visiblePolicyViolations[]?; .waived != true)
+                        or any(
+                          $visibleVulnerabilities[]?;
+                          (.status // "" | ascii_downcase) == "open"
+                        )
+                      ),
+                    securityVulnerabilities: $visibleVulnerabilities
+                  }
+          kind: call
+          spec:
+            backend_ref: sonatype-iq
+            method: GET
+            path: $securityPagePath
+            pool: large
+            query:
+              hash: $component.hash
+              scanId: $input.scanId
+              componentIdentifier: $component.componentIdentifierJSON
+            parse: json
         - id: reportComponents
           kind: jq
           spec:
@@ -363,66 +356,63 @@ spec:
             from: $reportComponents
             expr: '[.[] | select(.componentIdentifier == null and ((.packageUrl // "") | length) == 0)]'
         - id: remediatedComponents
-          kind: foreach
-          spec:
+          for_each:
             in: $remediableReportComponents
             as: component
             concurrency: 32
             preserveOrder: true
-            pipeline:
+            before:
               - id: remediationPath
                 kind: jq
                 spec:
                   vars:
                     appInternal: $appInternal
                   expr: '"/api/v2/components/remediation/application/\($appInternal)"'
-              - id: remediation
-                kind: http
-                spec:
-                  backend: sonatype-iq
-                  method: POST
-                  path: $remediationPath
-                  pool: large
-                  parse: json
-                  query:
-                    stageId: $stage
-                    scanId: $input.scanId
-                    includeParentRemediation: true
-                  body: $component.remediationRequest
-              - id: enrichedComponent
-                kind: emit
-                spec:
-                  from: $component
-                  vars:
-                    remediation: $remediation.body
-                    currentPackageUrl: $component.packageUrl
-                  expr: |
-                    . as $component
-                    | ([
-                        $remediation.remediation.versionChanges[]?
-                        | select((.data.component.packageUrl // "") != $currentPackageUrl)
-                        | {
-                            version: .data.component.componentIdentifier.coordinates.version,
-                            type
-                          }
-                      ] | unique_by(.version + "|" + .type)) as $upgrades
+            result: remediation
+            select:
+              from: $component
+              vars:
+                remediation: $remediation.body
+                currentPackageUrl: $component.packageUrl
+              expr: |
+                . as $component
+                | ([
+                    $remediation.remediation.versionChanges[]?
+                    | select((.data.component.packageUrl // "") != $currentPackageUrl)
                     | {
-                        component: {
-                          hash: $component.hash,
-                          name: $component.displayName,
-                          purl: $component.packageUrl,
-                          format: $component.componentIdentifier.format,
-                          coordinates: $component.componentIdentifier.coordinates
-                        },
-                        active: $component.active,
-                        maxThreatLevel: $component.maxThreatLevel,
-                        policyViolations: $component.violations,
-                        securityVulnerabilities: $component.securityVulnerabilities,
-                        upgrade: {
-                          available: (($upgrades | length) > 0),
-                          recommendations: $upgrades
-                        }
+                        version: .data.component.componentIdentifier.coordinates.version,
+                        type
                       }
+                  ] | unique_by(.version + "|" + .type)) as $upgrades
+                | {
+                    component: {
+                      hash: $component.hash,
+                      name: $component.displayName,
+                      purl: $component.packageUrl,
+                      format: $component.componentIdentifier.format,
+                      coordinates: $component.componentIdentifier.coordinates
+                    },
+                    active: $component.active,
+                    maxThreatLevel: $component.maxThreatLevel,
+                    policyViolations: $component.violations,
+                    securityVulnerabilities: $component.securityVulnerabilities,
+                    upgrade: {
+                      available: (($upgrades | length) > 0),
+                      recommendations: $upgrades
+                    }
+                  }
+          kind: call
+          spec:
+            backend_ref: sonatype-iq
+            method: POST
+            path: $remediationPath
+            pool: large
+            parse: json
+            query:
+              stageId: $stage
+              scanId: $input.scanId
+              includeParentRemediation: true
+            body: $component.remediationRequest
         - id: nonRemediatedComponents
           kind: jq
           spec:

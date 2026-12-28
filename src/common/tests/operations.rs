@@ -11,8 +11,8 @@ kind: VirtualMCPServer
 metadata: {name: operations-fixture}
 spec:
   backends:
-    service:
-      kind: upstream
+    - name: service
+      kind: api
       endpoint: https://fixture.example/
       openapi:
         openapi: 3.0.3
@@ -24,7 +24,7 @@ spec:
               responses:
                 '200': {description: ok}
   nativeTools:
-    - backend: service
+    - backend_ref: service
   virtualTools:
     - name: output
       pipeline:
@@ -65,11 +65,11 @@ async fn applied_inventory_and_history_follow_console_generations() {
         .await
         .unwrap();
     assert_eq!(tools[0]["operation_id"], "listCustomers");
-    assert_eq!(tools[0]["backend"], "service");
+    assert_eq!(tools[0]["backend_ref"], "service");
     assert_eq!(tools[0]["http_mapping"]["path"], "/customers");
     assert_eq!(
         store.inventory("backends", &name, "", 10, 0).await.unwrap()[0]["kind"],
-        "upstream"
+        "api"
     );
 
     let mut revision = manifest.clone();

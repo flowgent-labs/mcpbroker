@@ -8,7 +8,7 @@ metadata:
     mcpbroker.io/description: Read workload state, pod logs, events and Gateway API resources.
 spec:
   backends:
-    relay-bridge:
+    - name: relay-bridge
       kind: relay
       endpoint: http://127.0.0.1:8080/
       relay_protocol: FILE # FILE | CONNECT
@@ -20,7 +20,7 @@ spec:
           client_id: ""
           client_secret_env: null
           scopes: ""
-    command-exec:
+    - name: command-exec
       kind: command
       # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
       transport: relay-bridge
@@ -60,19 +60,20 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: &id004
-              KUBECONFIG: $HOME/.kube/config.gke.myproject_automation
-              KUBE_LOG_LEVEL: '1'
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: &id004
+                KUBECONFIG: $HOME/.kube/config.gke.myproject_automation
+                KUBE_LOG_LEVEL: '1'
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - get
+                - deployments.apps
+                - -o
+                - wide
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - get
-              - deployments.apps
-              - -o
-              - wide
         - &id005
           id: done
           kind: return
@@ -87,17 +88,18 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: *id004
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: *id004
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - get
+                - pods
+                - -o
+                - wide
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - get
-              - pods
-              - -o
-              - wide
         - *id005
     - name: k8s_basic_pod_logs
       description: Read container logs from a named Pod or a Pod selected by Deployment.
@@ -178,22 +180,23 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: *id004
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: *id004
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - logs
+                - '{{.log_target.target}}'
+                - --container={{.log_target.container}}
+                - --previous={{.log_target.previous}}
+                - --since={{.log_window.since}}
+                - --since-time={{.log_window.since_time}}
+                - --tail={{.log_window.tail_lines}}
+                - --limit-bytes={{.log_window.limit_bytes}}
+                - --timestamps={{.log_window.timestamps}}
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - logs
-              - '{{.log_target.target}}'
-              - --container={{.log_target.container}}
-              - --previous={{.log_target.previous}}
-              - --since={{.log_window.since}}
-              - --since-time={{.log_window.since_time}}
-              - --tail={{.log_window.tail_lines}}
-              - --limit-bytes={{.log_window.limit_bytes}}
-              - --timestamps={{.log_window.timestamps}}
         - *id005
     - name: k8s_basic_event_list
       description: List events in an approved namespace in creation order.
@@ -204,16 +207,17 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: *id004
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: *id004
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - get
+                - events
+                - --sort-by=.metadata.creationTimestamp
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - get
-              - events
-              - --sort-by=.metadata.creationTimestamp
         - *id005
     - name: k8s_basic_gateway_list
       description: List Gateway API Gateways in an approved namespace.
@@ -224,17 +228,18 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: *id004
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: *id004
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - get
+                - gateways.gateway.networking.k8s.io
+                - -o
+                - wide
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - get
-              - gateways.gateway.networking.k8s.io
-              - -o
-              - wide
         - *id005
     - name: k8s_basic_httproute_list
       description: List Gateway API HTTPRoutes in an approved namespace.
@@ -245,15 +250,16 @@ spec:
         - id: result
           kind: command
           spec:
-            backend: command-exec
-            command: kubectl
-            env: *id004
+            backend_ref: command-exec
+            invoke:
+              command: kubectl
+              env: *id004
+              args:
+                - --namespace={{.namespace}}
+                - --request-timeout=15s
+                - get
+                - httproutes.gateway.networking.k8s.io
+                - -o
+                - wide
             timeout: 20s
-            args:
-              - --namespace={{.namespace}}
-              - --request-timeout=15s
-              - get
-              - httproutes.gateway.networking.k8s.io
-              - -o
-              - wide
         - *id005

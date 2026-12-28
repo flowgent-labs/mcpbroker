@@ -16,7 +16,7 @@ pub(crate) struct Tunnel {
 
 impl Tunnel {
     pub(crate) fn new(relay: &Backend, target_tls: Option<&BackendTls>) -> Result<Self> {
-        let auth = relay.auth.clone().unwrap_or_default();
+        let auth = relay.http_auth().cloned().unwrap_or_default();
         let proxy_tls = relay.tls.as_ref();
         if url(&relay.endpoint)?.scheme() == "https" {
             ensure!(

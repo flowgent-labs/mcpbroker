@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use anyhow::Result;
 use serde_json::{json, Value};
 use sqlx::{Any, Transaction};
@@ -56,7 +54,7 @@ impl VirtualServerStore {
             let doc = |key: &str| -> Result<Value> { Ok(serde_json::from_str(&text(key)?)?) };
             let mut value = match kind {
                 "backends" => json!({"kind":text("kind")?, "endpoint":optional("endpoint")?, "transport":optional("transport")?, "status":"configured", "config":doc("config")?}),
-                "native-tools" => json!({"backend":text("backend_name")?, "operation_id":optional("original_operation_id")?,
+                "native-tools" => json!({"backend_ref":text("backend_name")?, "operation_id":optional("original_operation_id")?,
                     "input_schema":doc("input_schema")?, "http_mapping":doc("http_mapping")?, "enabled":row.try_get::<i32,_>("enabled")? != 0}),
                 _ => json!({"namespace":text("namespace")?, "description":optional("description")?, "input_schema":doc("input_schema")?,
                     "pipeline":doc("pipeline")?, "enabled":row.try_get::<i32,_>("enabled")? != 0}),
@@ -80,17 +78,8 @@ pub(super) async fn sync(
     let Some(manifest) = manifest else {
         return Ok(());
     };
-    let mut backends = BTreeMap::new();
-    for (name, backend) in &manifest.spec.upstream {
-        backends.insert(
-            name,
-            json!({"kind":"upstream","endpoint":backend.endpoint,"auth":backend.auth}),
-        );
-    }
-    for (name, backend) in &manifest.spec.backends {
-        backends.insert(name, serde_json::to_value(backend)?);
-    }
-    for (backend_name, mut backend) in backends {
+    for entry in &manifest.spec.backends {
+        let mut backend = serde_json::to_value(entry)?;
         if let Some(config) = backend.as_object_mut() {
             config.remove("openapi");
         }
@@ -98,7 +87,7 @@ pub(super) async fn sync(
         sqlx::query("INSERT INTO vms_backends (server_id,name,kind,endpoint,transport,config) SELECT id,$2,$3,$4,$5,$6 FROM vms_servers WHERE name_key=$1
             ON CONFLICT (server_id,name_key) DO UPDATE SET kind=excluded.kind,endpoint=excluded.endpoint,
             transport=excluded.transport,config=excluded.config,status='active',updated_at=CURRENT_TIMESTAMP")
-            .bind(name.as_bytes()).bind(backend_name).bind(backend["kind"].as_str())
+            .bind(name.as_bytes()).bind(&entry.name).bind(backend["kind"].as_str())
             .bind(backend["endpoint"].as_str()).bind(backend["transport"].as_str()).bind(backend.to_string())
             .execute(&mut **transaction).await?;
     }
@@ -111,7 +100,7 @@ pub(super) async fn sync(
             SELECT id,$2,$3,$4,$5,$6,$7 FROM vms_servers WHERE name_key=$1 ON CONFLICT (server_id,name_key) DO UPDATE SET backend_name=excluded.backend_name,
             original_operation_id=excluded.original_operation_id,input_schema=excluded.input_schema,http_mapping=excluded.http_mapping,
             enabled=excluded.enabled,status='active',updated_at=CURRENT_TIMESTAMP")
-            .bind(name.as_bytes()).bind(&tool.tool.name).bind(&tool.backend)
+            .bind(name.as_bytes()).bind(&tool.tool.name).bind(&tool.backend_ref)
             .bind(&tool.original_operation_id).bind(input.to_string()).bind(mapping.to_string())
             .bind(i32::from(tool.exposed)).execute(&mut **transaction).await?;
     }

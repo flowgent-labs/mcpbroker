@@ -54,6 +54,9 @@ enum Command {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // The optional Google Cloud SDK enables a second Rustls provider.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     if let Some(path) = &cli.env_file {
         dotenvy::from_path(path)
             .with_context(|| format!("load environment file {}", path.display()))?;

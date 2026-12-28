@@ -38,7 +38,7 @@ pub struct HttpClient {
 }
 
 struct RpcRelay {
-    backend: String,
+    backend_ref: String,
     via: Vec<String>,
     strip_meta: bool,
 }
@@ -64,6 +64,7 @@ pub struct HttpRequest {
     pub(crate) multipart_uploads: BTreeMap<String, crate::tfs::Upload>,
     pub(crate) body_upload: Option<crate::tfs::Upload>,
     pub(crate) binary_response_limit: Option<usize>,
+    pub(crate) max_response_bytes: Option<usize>,
     pub method: String,
     pub path: String,
     pub query: Vec<(String, String)>,
@@ -93,16 +94,17 @@ impl HttpClient {
         let client = builder().build()?;
         let mut upstreams = spec.effective_upstreams()?;
         let mut rpc_relays = BTreeMap::new();
-        for (name, backend) in &spec.backends {
+        for backend in &spec.backends {
+            let name = &backend.name;
             if backend.kind == BackendKind::Relay {
                 upstreams.insert(name.clone(), backend.upstream()?);
-            } else if backend.kind == BackendKind::Upstream {
+            } else if backend.kind == BackendKind::Api {
                 if let Some((peer, relay)) = spec.transport_relay(backend)? {
                     if !relay.uses_connect() {
                         rpc_relays.insert(
                             name.clone(),
                             RpcRelay {
-                                backend: peer.to_owned(),
+                                backend_ref: peer.to_owned(),
                                 via: backend.via.clone(),
                                 strip_meta: backend.strip_meta.unwrap_or(true),
                             },
@@ -115,7 +117,7 @@ impl HttpClient {
         let upstreams = upstreams
             .into_iter()
             .map(|(name, upstream)| {
-                let backend = spec.backends.get(&name);
+                let backend = spec.backend(&name);
                 let tls = backend.and_then(|backend| backend.tls.as_ref());
                 let tunnel = if let Some(backend) = backend {
                     spec.transport_relay(backend)?
@@ -245,7 +247,7 @@ impl HttpClient {
         anyhow::bail!("HTTP retry budget exhausted")
     }
 
-    #[tracing::instrument(skip_all,name="backend.mcp",fields(mcp.backend=%spec.backend,otel.kind="client"))]
+    #[tracing::instrument(skip_all,name="backend.mcp",fields(mcp.backend=%spec.backend_ref,otel.kind="client"))]
     pub(crate) async fn call_mcp(
         &self,
         spec: &StepSpec,
@@ -254,19 +256,19 @@ impl HttpClient {
         meta: Option<&Map<String, Value>>,
         session_id: Option<&header::HeaderValue>,
     ) -> Result<Value> {
-        let (timeout, max_reply) = spec.proxy_limits()?;
+        let (timeout, max_reply) = spec.response_limits()?;
         let tool = if spec.tool.is_empty() {
             virtual_tool
         } else {
             &spec.tool
         };
-        let (name, tool) = if let Some(relay) = self.rpc_relays.get(&spec.backend) {
+        let (name, tool) = if let Some(relay) = self.rpc_relays.get(&spec.backend_ref) {
             (
-                &relay.backend,
-                relay_tool_name(self.separator, &relay.via, &spec.backend, tool),
+                &relay.backend_ref,
+                relay_tool_name(self.separator, &relay.via, &spec.backend_ref, tool),
             )
         } else {
-            (&spec.backend, tool.to_owned())
+            (&spec.backend_ref, tool.to_owned())
         };
         let backend = self.upstreams.get(name).context("unknown MCP backend")?;
         let tunnel = backend.tunnel.as_ref().map(|tunnel| tunnel.client());
@@ -280,7 +282,7 @@ impl HttpClient {
             .unwrap_or(&self.client);
         let strip_meta = self
             .rpc_relays
-            .get(&spec.backend)
+            .get(&spec.backend_ref)
             .map_or(backend.strip_meta, |relay| relay.strip_meta);
         let mut headers = header::HeaderMap::new();
         let mut session = None;
@@ -309,12 +311,8 @@ impl HttpClient {
                     .await?
                     .context("missing upstream MCP tool response")?,
             )?;
-            ensure!(
-                result.get("content").is_some_and(Value::is_array),
-                "upstream returned an invalid tool result"
-            );
             ensure!(result["isError"] != true, "upstream reported a tool error");
-            Ok(json!({"content":result["content"],"structuredContent":result["structuredContent"]}))
+            Ok(result)
         })
         .await;
         if let Some(session) = &session {
@@ -447,6 +445,9 @@ impl HttpClient {
             .binary_response_limit
             .filter(|_| response.status().is_success() && binary_response(content_type, attachment))
             .unwrap_or(self.max_bytes);
+        let max_bytes = request
+            .max_response_bytes
+            .map_or(max_bytes, |limit| limit.min(max_bytes));
         let body = collect_http(response, max_bytes).await?;
         Ok(Reply {
             status,

@@ -59,7 +59,7 @@ mcpbroker -c etc/mcpbroker.yaml relay --server
 
 Both roles accept the same YAML with a `relayer` section. Place upstreams, relay peers and command policies under `relayer.backends`. A backend accepts the fields defined for its kind. Each command backend requires an explicit execution policy to grant host commands.
 
-A proxy or command step selects a backend through `spec.backend`. On an upstream backend, `endpoint` is the target URL and `transport` is either `local` or the name of a `kind: relay` backend such as `relay-bridge`. Omitting upstream transport selects a direct connection. Commands require an explicit transport. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
+A call, SQL, or command step selects a backend through `spec.backend_ref`. On an API backend, `endpoint` is the target URL and `transport` is either `local` or the name of a `kind: relay` backend such as `relay-bridge`. Omitting API transport selects a direct connection. Commands require an explicit transport. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
 
 The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The Broker authenticates to the relay using the relay backend's `endpoint`, `tls` and `auth`. For file-queue and other JSON-RPC routing, configure target TLS and authentication on the connection owner in `relayer.backends`. A remote command's manifest `file_max_bytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
 
@@ -105,7 +105,7 @@ To enable TFS, set `broker.tfs.directory` to an absolute writable directory and 
 
 Clients can upload a file to `POST /_/tfs/upload/{name}` and pass the returned URI as `@file://…` to a native tool with a binary or multipart OpenAPI request. The Broker consumes the upload after a successful forward. Binary native responses return the MCPFather TFS descriptor with a signed download URL that is reusable until expiry. File references are scoped to the virtual server's upload directory. Managed Envoy routes also expose TFS under the instance MCP URL.
 
-The Broker returns `Mcp-Session-Id` on initialization. It forwards a subsequent request's session ID to HTTP upstreams as `X-MCP-Session-ID`. Set `enable_mcp_session_forward: false` under the specific upstream or backend to disable forwarding for that destination.
+The Broker returns `Mcp-Session-Id` on initialization. It forwards a subsequent request's session ID to HTTP upstreams as `X-MCP-Session-ID`. Set `enable_mcp_session_forward: false` on the API backend to disable forwarding for that destination.
 
 ## Declarative resources
 
@@ -121,7 +121,7 @@ VALUES (
     'httpbin-sql',
     'migration',
     1,
-    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":{"httpbin":{"kind":"upstream","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}},"nativeTools":[{"backend":"httpbin"}]}}'
+    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":[{"name":"httpbin","kind":"api","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}],"nativeTools":[{"backend_ref":"httpbin"}]}}'
 )
 ON CONFLICT (name_key) DO UPDATE SET
     desired_generation = excluded.desired_generation,

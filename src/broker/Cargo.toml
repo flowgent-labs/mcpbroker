@@ -4,11 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["db-postgres", "db-mongodb"]
+db-postgres = ["mcpbroker-common/db-postgres", "dep:sqlx", "sqlx/postgres"]
+db-mongodb = ["mcpbroker-common/db-mongodb", "dep:mongodb", "dep:bson"]
+db-clickhouse = ["mcpbroker-common/db-clickhouse", "dep:clickhouse"]
+db-bigquery = ["mcpbroker-common/db-bigquery", "dep:google-cloud-bigquery", "dep:google-cloud-auth"]
+
 [dependencies]
 anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
+bson = { version = "3", features = ["serde_json-1"], optional = true }
+cel-interpreter.workspace = true
 chrono.workspace = true
+clickhouse = { workspace = true, optional = true }
 futures.workspace = true
+google-cloud-auth = { workspace = true, optional = true }
+google-cloud-bigquery = { workspace = true, optional = true }
 httpdate.workspace = true
 humantime.workspace = true
 jaq-core.workspace = true
@@ -18,11 +30,15 @@ jsonwebtoken.workspace = true
 jsonschema.workspace = true
 mcpbroker-common.workspace = true
 mcpbroker-relay.workspace = true
+mongodb = { workspace = true, optional = true }
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
+sqlx = { workspace = true, optional = true }
+thiserror.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
@@ -30,6 +46,3 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

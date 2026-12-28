@@ -7,7 +7,22 @@ use crate::config::{CommandPermissions, TransportKind};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
+    pub name: String,
     pub kind: BackendKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_timeout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_timeout: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -21,7 +36,7 @@ pub struct Backend {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strip_meta: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth: Option<UpstreamAuth>,
+    pub auth: Option<BackendAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_mcp_session_forward: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,12 +55,75 @@ pub struct Backend {
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
     #[default]
-    Upstream,
+    Api,
+    Database,
     Relay,
     Command,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum BackendAuth {
+    Database(DatabaseAuth),
+    Http(UpstreamAuth),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseAuth {
+    pub mode: DatabaseAuthMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    #[serde(
+        rename = "secretRef",
+        alias = "secret_ref",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret_ref: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseAuthMode {
+    Password,
+    Mtls,
+    Scram,
+    Adc,
+    ServiceAccount,
+    Anonymous,
+}
+
+impl DatabaseAuth {
+    pub fn credential_ref(&self) -> Option<&str> {
+        self.password_env.as_deref().or(self.secret_ref.as_deref())
+    }
+}
+
 impl Backend {
+    pub fn database_dialect(&self) -> Result<super::database::DatabaseDialect> {
+        super::database::DatabaseDialect::parse(
+            self.dialect
+                .as_deref()
+                .context("database backend requires dialect")?,
+        )
+    }
+
+    pub fn http_auth(&self) -> Option<&UpstreamAuth> {
+        match &self.auth {
+            Some(BackendAuth::Http(auth)) => Some(auth),
+            _ => None,
+        }
+    }
+
+    pub fn database_auth(&self) -> Option<&DatabaseAuth> {
+        match &self.auth {
+            Some(BackendAuth::Database(auth)) => Some(auth),
+            _ => None,
+        }
+    }
+
     pub fn uses_connect(&self) -> bool {
         self.relay_protocol.unwrap_or_default() == TransportKind::Connect
     }
@@ -56,7 +134,7 @@ impl Backend {
 
     pub fn upstream(&self) -> Result<Upstream> {
         url(&self.endpoint)?;
-        let auth = self.auth.clone().unwrap_or_default();
+        let auth = self.http_auth().cloned().unwrap_or_default();
         if let Some(name) = &auth.header {
             let header = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
             ensure!(
@@ -138,13 +216,16 @@ impl BackendTls {
     }
 
     pub fn validate(&self, endpoint: &reqwest::Url) -> Result<()> {
+        self.validate_transport(endpoint, endpoint.scheme() == "https")
+    }
+
+    pub(super) fn validate_transport(&self, endpoint: &reqwest::Url, tls: bool) -> Result<()> {
         ensure!(
             self.verify,
             "backend TLS certificate verification is required"
         );
-        let https = endpoint.scheme() == "https";
         ensure!(
-            self.enabled.is_none_or(|enabled| enabled == https) && (https || !self.customized()),
+            self.enabled.is_none_or(|enabled| enabled == tls) && (tls || !self.customized()),
             "backend TLS settings must match the endpoint scheme"
         );
         ensure!(
@@ -205,18 +286,22 @@ impl BackendTls {
     }
 
     fn identity(&self) -> Result<reqwest::Identity> {
-        let key = self
-            .client_key_env()
-            .map(|name| {
-                std::env::var(name).with_context(|| format!("read backend TLS client key {name}"))
-            })
-            .transpose()?;
         let pem = format!(
-            "{}\n{}",
+            "{}
+{}",
             self.client_cert,
-            key.as_deref().unwrap_or(&self.client_key)
+            self.client_key_pem()?
         );
         reqwest::Identity::from_pem(pem.as_bytes()).context("invalid backend TLS client identity")
+    }
+
+    pub fn client_key_pem(&self) -> Result<std::borrow::Cow<'_, str>> {
+        match self.client_key_env() {
+            Some(name) => Ok(std::env::var(name)
+                .with_context(|| format!("read backend TLS client key {name}"))?
+                .into()),
+            None => Ok(self.client_key.as_str().into()),
+        }
     }
 
     pub fn client_key_env(&self) -> Option<&str> {

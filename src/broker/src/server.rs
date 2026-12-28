@@ -113,6 +113,7 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
         manifest,
         server.broker.clone(),
         &broker,
+        &config.secrets,
         separator,
         artifacts.clone(),
         tfs.clone(),

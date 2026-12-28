@@ -1,6 +1,6 @@
 # MCPBroker configuration examples
 
-These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A pipeline selects an upstream or command through `spec.backend`. Use `transport: local` for direct connections and local execution, or select a named relay such as `transport: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
+These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends` array through `spec.backend_ref`. Use `transport: local` for direct connections and local execution, or select a named relay such as `transport: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
 
 | Example | Workflow |
 | --- | --- |
@@ -20,22 +20,97 @@ Run a manifest with `mcpbroker -c etc/mcpbroker.yaml broker --manifest <path>`. 
 
 ## Native tools from OpenAPI
 
-Register one schema per group under `spec.nativeTools`. The `backend` must name an HTTP-capable `kind: upstream` entry in `spec.backends`. Omit a group's `openapi_path` to use that backend's `openapi_path` or inline `openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
+Register one schema per group under `spec.nativeTools`. The `backend_ref` must name an HTTP-capable `kind: api` entry in `spec.backends`. Omit a group's `openapi_path` to use that backend's `openapi_path` or inline `openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
 
 ```yaml
 nativeTools:
-  - backend: sonarqube
+  - backend_ref: sonarqube
     openapi_path: ./openapi/sonarqube.yaml
     expose:
       includes: [get_issues_search]
 ```
 
-Use the converted names in `expose` and pipeline `call` steps. For example, `getIssuesList` becomes `get_issues_list`. A nonempty `includes` list limits what's published, and `excludes` hides selected tools. Hidden tools are still available to `call` steps. Omit `expose` to publish all operations and discover them through `tools/list`. Omit `nativeTools` to use the schema associated with `backends.default` and the optional `spec.expose` filter. Use `nativeTools: []` to disable native imports explicitly.
+Use the converted names in `expose` and pipeline `call` steps. For example, `getIssuesList` becomes `get_issues_list`. A nonempty `includes` list limits what's published, and `excludes` hides selected tools. Hidden tools are still available to `call` steps. Omit `expose` to publish all operations and discover them through `tools/list`. Omit `nativeTools` to use the schema on the backend named `default` and the optional `spec.expose` filter. Use `nativeTools: []` to disable native imports explicitly.
 
 The catalog stores the resolved tools with the full manifest. An unchanged manifest reuses its saved tools even when the schema file is unavailable. When updating a referenced schema, update its path or revision annotation in the manifest so the catalog rebuilds the tool definitions.
+
+## Direct ClickHouse queries
+
+Build with `db-clickhouse` to use the native TCP backend below. Existing ClickHouse MCP and HTTP connections use the API backend.
+
+A `sql` step analyzes the query with polyglot-sql before contacting the database. CEL receives `sql.verb`, `sql.tables`, `sql.projections`, `sql.functions`, all six `allowed_*` and `denied_*` lists, and `require_explicit_columns`. An empty list imposes no restriction and a deny takes precedence. Table policies accept fully qualified names and schema patterns such as `etl_dev.*`. Column policies apply to referenced column names, including predicates and joins.
+
+Explicit projections are required by default. An ACL can also express the rule as `!require_explicit_columns || !("*" in sql.projections)`. A query with unresolved wildcard columns cannot satisfy a configured column policy. A permitted SQL step returns `{rows: [...], rowCount: N}`.
+
+```yaml
+spec:
+  backends:
+    - name: clickhouse-etl
+      kind: database
+      dialect: clickhouse
+      endpoint: tcps://clickhouse.internal:9440
+      database: etl_dev
+      tls: {verify: true}
+      auth:
+        mode: password
+        username: mcp_reader
+        password_env: CLICKHOUSE_ETL_PASSWORD
+  sql_acls:
+    - name: readonly
+      expr: |
+        sql.verb == 'select'
+        && (!require_explicit_columns || !('*' in sql.projections))
+        && sql.tables.all(t, t in allowed_tables)
+        && sql.functions.all(f, f in ['count'])
+  virtualTools:
+    - name: count_job_runs
+      pipeline:
+        - id: result
+          kind: sql
+          spec:
+            backend_ref: clickhouse-etl
+            sql_acl_ref: readonly
+            allowed_tables: ["etl_dev.*"]
+            query: SELECT count(*) AS total FROM job_runs
+            timeout: 20s
+            maxResponseBytes: 1048576
+        - id: done
+          kind: return
+          spec: {from: $result, expr: '.rows'}
+```
+
+Supply the password through the named environment variable on the Broker workload. The example connects directly to the ClickHouse native TLS port.
+
+## PostgreSQL and MongoDB
+
+Set the endpoint, database, username, and password environment reference on each `kind: database` backend. Native endpoints identify one TCP host. TLS defaults to certificate and hostname verification. Use an account with read grants scoped to the intended data.
+
+`spec.sql_acls` holds named CEL expressions. SQL and MongoDB steps both select a policy through `spec.sql_acl_ref`. The runtime supplies the relevant query facts, so adding a driver does not add another ACL collection.
+
+- PostgreSQL exposes table discovery, column inspection, and bounded row selection with optional projection, text equality, and sorted pagination. The sample uses the `public` schema. To use another schema, adjust the shared input enum and the data step's `allowed_tables`. Catalog tools expose metadata visible to the database role in the approved schema. Text filters use bound parameters. [PostgreSQL manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml)
+- MongoDB exposes collection discovery and bounded document reads with scalar equality, projection, and sorted pagination. The sample uses the database role's scope with `allowed_collections: ['*']`. Replace the anchored list with exact names to narrow both tools. CEL sees `mongo.verb`, `mongo.database`, `mongo.collection`, `mongo.filter_fields`, `mongo.projection_fields`, `mongo.sort_field`, `mongo.limit`, and `mongo.offset`. [MongoDB manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
+
+Both SQL and MongoDB steps return `{rows: [...], rowCount: N}`. See [scenario 34](../../../use-cases/autonomy-operations/README.md#native-database-e2e) for live database coverage.
 
 ## Flink host Relay policy
 
 The [Flink manifest](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) contains the diagnostics and lifecycle tools. Diagnostics use the host's existing `command-exec` backend. Lifecycle tools use a separate `flink-lifecycle` backend through the same Relay Bridge.
 
 The optional `relayer.backends.flink-lifecycle` entry in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
+
+## Native database drivers
+
+| Dialect | Cargo feature | Address | Authentication |
+| --- | --- | --- | --- |
+| `postgres` | `db-postgres` (default) | `postgresql://host:5432` or `host` and `port`. Verified TLS by default. | Password or mTLS. PostgreSQL negotiates password authentication with the server. |
+| `mongodb` | `db-mongodb` (default) | `mongodb://host:27017` or `host` and `port`. Verified TLS by default. | Password, SCRAM-SHA-256, or MongoDB X.509. |
+| `clickhouse` | `db-clickhouse` | Native `tcp://host:9000` or `tcps://host:9440`. | Password. TLS uses the driver's built-in trust store. |
+| `bigquery` | `db-bigquery` | BigQuery API over HTTPS. Set `database` to the billing project. | Application Default Credentials or a service-account JSON key via `secretRef`. |
+
+```sh
+cargo build --locked --features db-clickhouse,db-bigquery
+```
+
+A manifest that names a disabled driver fails startup validation with the corresponding Cargo feature name. Disabling `db-postgres` also disables PostgreSQL control-plane storage. Use `password_env` or `secretRef` to reference credentials in the workload environment. PostgreSQL and MongoDB mTLS use the backend TLS client certificate and key.
+
+Database backends accept `max_connections`, `connect_timeout`, and `idle_timeout`. BigQuery applies these to concurrent calls and SDK client reuse. SQL steps use polyglot-sql and CEL before connecting. MongoDB keeps its `mongo.*` policy context and database operation validation. Both return `{rows: [...], rowCount: N}`. Connection, timeout, authentication, and query errors include a machine-readable code without the driver's raw error or credentials.

@@ -274,12 +274,12 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         resource = yaml.safe_load(editor.input_value())
         description = "Read the revised customer settlement configuration"
         resource["metadata"]["annotations"]["mcpbroker.io/description"] = description
-        resource["spec"]["backends"].update({
-            "relay-bridge": {"kind": "relay", "endpoint": f"http://{self.bridge_host}:8080/", "relay_protocol": "FILE"},
-            "latency-probe": {"kind": "command", "transport": "relay-bridge"},
-        })
+        resource["spec"]["backends"].extend([
+            {"name": "relay-bridge", "kind": "relay", "endpoint": f"http://{self.bridge_host}:8080/", "relay_protocol": "FILE"},
+            {"name": "latency-probe", "kind": "command", "transport": "relay-bridge"},
+        ])
         resource["spec"]["virtualTools"] = [{"name": "relay_health_probe", "pipeline": [
-            {"id": "probe", "kind": "command", "spec": {"backend": "latency-probe", "command": "sleep", "args": ["0.4"]}},
+            {"id": "probe", "kind": "command", "spec": {"backend_ref": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
             {"id": "result", "kind": "return", "spec": {"from": "$probe", "expr": ".exit_code"}},
         ]}]
         editor.fill(yaml.safe_dump(resource, sort_keys=False))

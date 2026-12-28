@@ -1,0 +1,159 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: postgres-query
+  annotations:
+    mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
+spec:
+  backends:
+    - name: postgres
+      kind: database
+      dialect: postgres
+      endpoint: postgresql://postgres.internal:5432
+      database: operations
+      tls: {enabled: true, verify: true}
+      auth:
+        mode: password
+        username: mcp_reader
+        password_env: POSTGRES_QUERY_PASSWORD
+  sql_acls:
+    - name: catalog_read
+      expr: |
+        sql.verb == 'select'
+        && (!require_explicit_columns || !('*' in sql.projections))
+        && sql.tables.size() == 1
+        && sql.tables.all(table, table in allowed_tables)
+        && sql.functions.size() == 0
+    - name: table_read
+      expr: |
+        sql.verb == 'select'
+        && (!require_explicit_columns || !('*' in sql.projections))
+        && sql.tables.size() == 1
+        && sql.tables.all(table, table in allowed_tables)
+        && sql.functions.all(fn, fn == 'cast')
+  virtualTools:
+    - name: postgres_list_tables
+      description: List tables and views visible to the configured read-only role in an approved schema.
+      annotations: &read_only {readOnlyHint: true}
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          schema: &schema {type: string, enum: [public], default: public}
+          limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+      pipeline:
+        - id: request
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              {
+                query: "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name LIMIT \(.limit)",
+                parameters: [.schema]
+              }
+        - id: result
+          kind: sql
+          spec: &catalog_query
+            backend_ref: postgres
+            sql_acl_ref: catalog_read
+            allowed_tables: [information_schema.tables, information_schema.columns]
+            query: $request.query
+            parameters: $request.parameters
+            timeout: 10s
+            maxResponseBytes: 262144
+        - &return_rows
+          id: done
+          kind: return
+          spec: {from: $result, expr: '.rows'}
+
+    - name: postgres_describe_table
+      description: Inspect column order, data types, nullability, and defaults for a visible table or view.
+      annotations: *read_only
+      inputSchema:
+        type: object
+        required: [table]
+        additionalProperties: false
+        properties:
+          schema: *schema
+          table: &identifier {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+      pipeline:
+        - id: request
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              {
+                query: "SELECT ordinal_position, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+                parameters: [.schema, .table]
+              }
+        - id: result
+          kind: sql
+          spec: *catalog_query
+        - *return_rows
+
+    - name: postgres_select_rows
+      description: Read rows from an approved table or view with optional column selection, a text equality filter, and sorted pagination.
+      annotations: *read_only
+      inputSchema:
+        type: object
+        required: [table]
+        additionalProperties: false
+        properties:
+          schema: *schema
+          table: *identifier
+          columns:
+            type: array
+            items: *identifier
+            uniqueItems: true
+            maxItems: 32
+            default: []
+            description: Visible columns to return. Omit for all columns.
+          filter:
+            type: object
+            required: [column, value]
+            additionalProperties: false
+            properties:
+              column: *identifier
+              value: {type: string, maxLength: 1024, description: Match the column's PostgreSQL text representation.}
+          sort:
+            type: object
+            required: [column, direction]
+            additionalProperties: false
+            properties:
+              column: *identifier
+              direction: {type: string, enum: [asc, desc]}
+            description: Use a unique ordering column for stable pagination.
+          limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+          offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        allOf:
+          - if: {required: [offset], properties: {offset: {minimum: 1}}}
+            then: {required: [sort]}
+      pipeline:
+        - id: request
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              def ident: "\"" + . + "\"";
+              (.columns | if length == 0 then "*" else map(ident) | join(", ") end) as $projection
+              | ((.schema | ident) + "." + (.table | ident)) as $table
+              | (if .filter then " WHERE (" + (.filter.column | ident) + ")::text = $1" else "" end) as $filter
+              | (if .sort then " ORDER BY " + (.sort.column | ident) + " " + (.sort.direction | ascii_upcase) else "" end) as $sort
+              | {
+                  query: "SELECT \($projection) FROM \($table)\($filter)\($sort) LIMIT \(.limit) OFFSET \(.offset)",
+                  parameters: (if .filter then [.filter.value] else [] end)
+                }
+        - id: result
+          kind: sql
+          spec:
+            backend_ref: postgres
+            sql_acl_ref: table_read
+            # The database role controls which objects and columns in the schema can be read.
+            allowed_tables: [public.*]
+            # This tool deliberately supports selecting every column visible to the read-only role.
+            require_explicit_columns: false
+            query: $request.query
+            parameters: $request.parameters
+            timeout: 10s
+            maxResponseBytes: 262144
+        - *return_rows

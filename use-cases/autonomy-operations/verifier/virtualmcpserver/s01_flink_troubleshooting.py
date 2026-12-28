@@ -330,14 +330,14 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             resource = yaml.safe_load(file.read_text())
             spec = resource["spec"]
             spec["deployment"] = "k8s_envoy"
-            spec["backends"]["relay-bridge"]["endpoint"] = f"http://{self.bridge_host}:8080/"
+            next(backend for backend in spec["backends"] if backend["name"] == "relay-bridge")["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] == "gcp_log_download"]
                 spec["virtualTools"][0]["inputSchema"]["properties"]["namespace"]["enum"] = [self.release.mock_namespace]
                 spec["virtualTools"][0]["pipeline"][-1]["spec"].pop("expr", None)
                 for step in spec["virtualTools"][0]["pipeline"]:
                     if step["kind"] == "command":
-                        step["spec"]["args"] = [arg.replace("YOUR_GCP_PROJECT", "troubleshooting-fixture") for arg in step["spec"]["args"]]
+                        step["spec"]["invoke"]["args"] = [arg.replace("YOUR_GCP_PROJECT", "troubleshooting-fixture") for arg in step["spec"]["invoke"]["args"]]
             else:
                 selected = {"k8s_flink_deployment_list", "k8s_flink_deployment_apply", "k8s_flink_deployment_delete"}
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] in selected]
@@ -351,8 +351,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
                     if tool["name"].endswith("_list"):
                         command = tool["pipeline"][1]["spec"]
-                        command["backend"] = "flink-lifecycle"
-                        command.pop("env", None)
+                        command["backend_ref"] = "flink-lifecycle"
+                        command["invoke"].pop("env", None)
             self.release.apply(resource)
             resource_name = resource["metadata"]["name"]
             self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{resource_name}", "--timeout=220s")

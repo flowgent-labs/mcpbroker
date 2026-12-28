@@ -8,7 +8,7 @@ import DataState from '../../shared/DataState'
 type Item = Record<string, unknown>
 const size = 25
 const definitions: Partial<Record<Page, { path: string; columns: string[]; filter?: 'server' | 'filter' | 'status' }>> = {
-  'native-tools': { path: '/catalog/native-tools', columns: ['server', 'name', 'backend', 'operation_id', 'enabled'], filter: 'filter' },
+  'native-tools': { path: '/catalog/native-tools', columns: ['server', 'name', 'backend_ref', 'operation_id', 'enabled'], filter: 'filter' },
   'virtual-tools': { path: '/catalog/virtual-tools', columns: ['server', 'namespace', 'name', 'description', 'enabled'], filter: 'filter' },
   backends: { path: '/catalog/backends', columns: ['server', 'name', 'kind', 'endpoint', 'transport', 'status'], filter: 'filter' },
   workloads: { path: '/deployments/workloads', columns: ['server', 'workload_name', 'deployer', 'namespace', 'status', 'endpoint', 'started_at'], filter: 'server' },

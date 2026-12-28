@@ -14,11 +14,14 @@ use axum::{
     routing::any,
     Json, Router,
 };
-use mcpbroker_common::{config::Config, model::Manifest};
+use mcpbroker_common::{
+    config::Config,
+    model::{BackendAuth, Manifest, UpstreamAuth},
+};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-const NAME: &str = "clickhouse_select_top_platdev";
+const NAME: &str = "clickhouse_select_top";
 const SESSION: &str = "clickhouse-session";
 const PROTOCOL: &str = "2025-03-26";
 const SELECT: &str =
@@ -54,14 +57,17 @@ async fn verify_clickhouse_proxy() {
         "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
-    let backend = manifest.spec.backends.get_mut("clickhouse-mcp").unwrap();
+    let backend = manifest
+        .spec
+        .backends
+        .iter_mut()
+        .find(|backend| backend.name == "clickhouse-mcp")
+        .unwrap();
     backend.endpoint = format!("http://{address}/mcp");
     backend.transport = Some("local".into());
-    backend
-        .auth
-        .get_or_insert_with(Default::default)
-        .static_auth
-        .web_token_file = Some(token.to_string_lossy().into_owned());
+    let mut auth = UpstreamAuth::default();
+    auth.static_auth.web_token_file = Some(token.to_string_lossy().into_owned());
+    backend.auth = Some(BackendAuth::Http(auth));
     let tool = manifest
         .spec
         .virtual_tools
@@ -110,18 +116,22 @@ async fn verify_clickhouse_proxy() {
         .await
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6, "{listed}");
+    assert_eq!(tools.len(), 3, "{listed}");
     let top = tools.iter().find(|tool| tool["name"] == NAME).unwrap();
     assert_eq!(top["inputSchema"]["additionalProperties"], false);
-    for args in [
+    for extra in [
         json!({"query":"SELECT 1"}),
         json!({"limit":201}),
         json!({"limit":"10"}),
         json!({"columns": ["unknown_column"]}),
         json!({"columns": ["status", "status"]}),
-        json!({"database": "etl_uat"}),
+        json!({"database": "forbidden"}),
         json!({"table_name": "job_runs; SELECT 1"}),
     ] {
+        let mut args = target();
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
             .send()
             .await
@@ -151,13 +161,15 @@ async fn verify_clickhouse_proxy() {
         (15, "HTTP 307", true),
         (16, "custom rows", false),
     ] {
-        let args = if limit == 0 {
-            json!({})
-        } else if limit == 16 {
-            json!({"limit": limit, "columns": ["status", "job_name"], "order_by": "job_name", "order_direction": "asc"})
-        } else {
-            json!({"limit":limit})
-        };
+        let mut args = target();
+        if limit != 0 {
+            args["limit"] = json!(limit);
+        }
+        if limit == 16 {
+            args["columns"] = json!(["status", "job_name"]);
+            args["order_by"] = json!("job_name");
+            args["order_direction"] = json!("asc");
+        }
         let reply: Value = request("tools/call", json!({"name":NAME,"arguments":args}))
             .send()
             .await
@@ -175,6 +187,10 @@ async fn verify_clickhouse_proxy() {
     assert_eq!(counters.closed.load(Ordering::Relaxed), 8);
     broker.abort();
     remote.abort();
+}
+
+fn target() -> Value {
+    json!({"database":"etl_dev","table_name":"job_runs"})
 }
 
 async fn clickhouse(State(counters): State<Arc<Counters>>, request: Request) -> Response {
