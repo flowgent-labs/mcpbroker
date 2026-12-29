@@ -436,11 +436,17 @@ impl Manifest {
             );
         }
         let relay = self.spec.transport_relay(backend)?;
-        ensure!(
-            !database || relay.is_none(),
-            "database drivers require direct transport"
-        );
         let connect = relay.is_some_and(|(_, peer)| peer.uses_connect());
+        if let (Some(dialect), Some(_)) = (dialect, relay) {
+            ensure!(
+                dialect != super::database::DatabaseDialect::BigQuery && !connect,
+                "database relay requires a native TCP dialect and FILE transport"
+            );
+            ensure!(
+                backend.via.is_empty(),
+                "database FILE relay uses one bridge/server pair"
+            );
+        }
         ensure!(
             backend.relay_protocol.is_none() || backend.kind == BackendKind::Relay,
             "relay_protocol is reserved for relay backends"

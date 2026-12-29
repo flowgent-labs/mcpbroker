@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 use anyhow::Result;
 use futures::TryStreamExt;
@@ -8,12 +8,16 @@ use sqlx::{
     ConnectOptions, PgPool,
 };
 
-use super::{credential, Database, DatabaseError, Rows};
+use super::{credential, driver_address, Database, DatabaseError, Rows};
 
 pub(super) struct Postgres(PgPool);
 
 impl Postgres {
-    pub(super) fn new(database: &Database, secrets: &Secrets) -> Result<Self> {
+    pub(super) fn new(
+        database: &Database,
+        secrets: &Secrets,
+        local: Option<SocketAddr>,
+    ) -> Result<Self> {
         let backend = &database.backend;
         let settings = &database.settings;
         let endpoint = &settings.endpoint;
@@ -25,19 +29,16 @@ impl Postgres {
             .as_deref()
             .ok_or(DatabaseError::Authentication)?;
         let password = credential(backend, secrets)?.unwrap_or_default();
-        let ssl_mode = if database.dialect.tls_enabled(endpoint, backend.tls.as_ref()) {
-            PgSslMode::VerifyFull
-        } else {
-            PgSslMode::Disable
-        };
+        let ssl_mode =
+            if local.is_none() && database.dialect.tls_enabled(endpoint, backend.tls.as_ref()) {
+                PgSslMode::VerifyFull
+            } else {
+                PgSslMode::Disable
+            };
+        let (host, port) = driver_address(endpoint, 5432, local)?;
         let mut options = PgConnectOptions::new_without_pgpass()
-            .host(
-                endpoint
-                    .host_str()
-                    .ok_or(DatabaseError::Connection)?
-                    .trim_matches(['[', ']']),
-            )
-            .port(endpoint.port().unwrap_or(5432))
+            .host(&host)
+            .port(port)
             .username(username)
             .password(&password)
             .database(database.name())
@@ -47,7 +48,7 @@ impl Postgres {
                 ("default_transaction_read_only", "on"),
             ])
             .disable_statement_logging();
-        if let Some(tls) = &backend.tls {
+        if let Some(tls) = backend.tls.as_ref().filter(|_| local.is_none()) {
             if !tls.ca_cert.is_empty() {
                 options = options.ssl_root_cert_from_pem(tls.ca_cert.as_bytes().to_vec());
             }

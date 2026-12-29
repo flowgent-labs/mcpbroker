@@ -564,8 +564,8 @@ relayer:
         allow: ["Bash(kubectl version --client)"]
         deny: []
     sample:
-      kind: upstream
-      url: https://example.org/mcp
+      kind: api
+      endpoint: https://example.org/mcp
       secret_ref: UPSTREAM_FIXTURE_TOKEN
     west:
       kind: relay
@@ -598,7 +598,7 @@ logging:
     assert!(matches!(&relay.backends["command-exec"],
         RelayBackend::Command(command) if command.permissions.as_ref().unwrap().deny == Some(Vec::new())));
     assert!(matches!(&relay.backends["sample"],
-        RelayBackend::Upstream(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
+        RelayBackend::Api(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
     assert!(matches!(&relay.backends["west"],
         RelayBackend::Relay(peer) if peer.timeout.unwrap().as_secs() == 45));
     assert_eq!(config.logging.level, "INFO");

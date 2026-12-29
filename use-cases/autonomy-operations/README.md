@@ -141,3 +141,24 @@ python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario
 Scenario `35` runs ClickHouse over its native socket and verifies SQL ACL denial, row counts, and a sanitized authentication failure. Build with `cargo build --locked --features db-clickhouse` and run the same command with `--scenario 35`. Its fixture image is `registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6`.
 
 Scenario `36` installs the standalone BigQuery mock in an isolated namespace. The Broker's BigQuery SDK submits a query, polls the pending job, and reads all 40 rows over paginated v2 responses. The verifier separately checks that a rejected SQL query causes zero upstream calls. Build with `cargo build --locked --features db-bigquery` and run the same command with `--scenario 36`. [BigQuery wire contract and fixture](deploy/mock-gcp-bigquery-service/README.md)
+
+### ClickHouse over FILE Relay
+
+Scenario `37` runs the Broker and Relay Bridge in a pod with egress denied. The Bridge exchanges request and response records with the host Relay Server through a directory shared with the VM. The host Relay Server calls official ClickHouse MCP, which queries a real ClickHouse instance. The verifier checks the freshly seeded result and confirms that both mailbox logs grew during the call.
+
+Use the ClickHouse image from scenario `35`, `ghcr.io/clickhouse/mcp-clickhouse:0.7`, and a locally available MCPBroker runtime image. Set `MCP_BROKER_E2E_IMAGE` to select the runtime image and `MCP_BROKER_BINARY` to select the host Relay executable when needed.
+
+```sh
+python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 37 --no-build --skip-clean
+```
+
+### Native databases over FILE Relay
+
+Scenario `38` runs the canonical PostgreSQL, MongoDB, and native ClickHouse manifests in an egress-isolated pod. The shared volume carries the native driver streams to a host Relay Server that connects to the three live databases. The verifier checks database results, access rules, and the Relay connection records for all three drivers.
+
+Preload the database images from scenarios `34` and `35`. Build the runtime image and host broker with `db-clickhouse` enabled.
+
+```sh
+make build-image MCPBROKER_CARGO_FEATURES=db-clickhouse
+make e2e-k8s E2E_K8S_SCENARIOS=38
+```

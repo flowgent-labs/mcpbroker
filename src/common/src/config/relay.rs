@@ -101,9 +101,9 @@ impl RelayConfig {
         for (name, backend) in &self.backends {
             validate_namespace(name, separator.as_str())?;
             match backend {
-                RelayBackend::Upstream(backend) => {
-                    let endpoint = url(&backend.url)
-                        .with_context(|| format!("relayer.backends.{name}.url"))?;
+                RelayBackend::Api(backend) => {
+                    let endpoint = url(&backend.endpoint)
+                        .with_context(|| format!("relayer.backends.{name}.endpoint"))?;
                     if let Some(tls) = &backend.tls {
                         tls.validate(&endpoint)?;
                     }
@@ -128,6 +128,24 @@ impl RelayConfig {
                         peer.timeout.is_none_or(|timeout| !timeout.is_zero()),
                         "relayer.backends.{name}.timeout must be positive"
                     );
+                }
+                RelayBackend::Database(target) => {
+                    ensure!(
+                        cfg!(unix),
+                        "database FILE relay requires Unix filesystem support"
+                    );
+                    ensure!(
+                        self.transport.kind == TransportKind::File,
+                        "TCP backends require FILE relay"
+                    );
+                    ensure!(
+                        self.transport.file.mbox_vm_path.is_some()
+                            && self.transport.file.mbox_host_path.is_some(),
+                        "TCP backends require a shared FILE mailbox"
+                    );
+                    target
+                        .authority()
+                        .with_context(|| format!("relayer.backends.{name}.endpoint"))?;
                 }
                 RelayBackend::Command(backend) => {
                     ensure!(
@@ -224,15 +242,45 @@ impl Default for BridgeConfig {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RelayBackend {
-    Upstream(UpstreamBackend),
+    Api(ApiBackend),
     Relay(RelayPeer),
+    Database(DatabaseBackend),
     Command(CommandConfig),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct UpstreamBackend {
-    pub url: String,
+pub struct DatabaseBackend {
+    pub endpoint: String,
+}
+
+impl DatabaseBackend {
+    pub fn authority(&self) -> Result<(String, u16)> {
+        let endpoint = reqwest::Url::parse(&self.endpoint)?;
+        let host = endpoint
+            .host_str()
+            .context("TCP endpoint requires a host")?;
+        let port = endpoint
+            .port()
+            .filter(|port| *port != 0)
+            .context("TCP endpoint requires a port")?;
+        ensure!(
+            endpoint.scheme() == "tcp"
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && matches!(endpoint.path(), "" | "/")
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "TCP endpoint must be tcp://host:port"
+        );
+        Ok((host.trim_matches(['[', ']']).into(), port))
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiBackend {
+    pub endpoint: String,
     #[serde(default = "authorization")]
     pub auth_header: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -250,8 +298,8 @@ pub struct RelayPeer {
     pub timeout: Option<Duration>,
 }
 
-pub struct RelayUpstream {
-    pub url: String,
+pub struct RelayApi {
+    pub endpoint: String,
     pub auth_header: String,
     pub secret_ref: String,
     pub strip_meta: Option<bool>,
@@ -260,10 +308,10 @@ pub struct RelayUpstream {
     pub auth: Option<UpstreamAuth>,
 }
 
-impl From<&UpstreamBackend> for RelayUpstream {
-    fn from(settings: &UpstreamBackend) -> Self {
+impl From<&ApiBackend> for RelayApi {
+    fn from(settings: &ApiBackend) -> Self {
         Self {
-            url: settings.url.clone(),
+            endpoint: settings.endpoint.clone(),
             auth_header: settings.auth_header.clone(),
             secret_ref: settings.secret_ref.clone(),
             strip_meta: settings.strip_meta,
@@ -274,10 +322,10 @@ impl From<&UpstreamBackend> for RelayUpstream {
     }
 }
 
-impl From<&RelayPeer> for RelayUpstream {
+impl From<&RelayPeer> for RelayApi {
     fn from(settings: &RelayPeer) -> Self {
         Self {
-            url: settings.endpoint.clone(),
+            endpoint: settings.endpoint.clone(),
             auth_header: authorization(),
             secret_ref: String::new(),
             strip_meta: None,

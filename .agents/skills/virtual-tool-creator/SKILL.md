@@ -73,7 +73,10 @@ use a dedicated host rule, kubeconfig and namespace allowlist.
 ClickHouse, PostgreSQL, and MongoDB use explicit `_platdev`, `_platsit` and `_platuat` tool
 and backend names. The SIT and UAT variants reference the development schemas and pipeline
 steps through YAML anchors. Set each endpoint and the corresponding read-only credentials.
-ClickHouse Relay upstream registrations must match the three API backend names. Match the
+For native queries over FILE, use `transport: relay-bridge`. Register the same
+backend names under `relayer.backends` with `kind: database` and `tcp://host:port`
+endpoints matching the native database host and port. Keep database credentials in the
+Broker. ClickHouse MCP Relay registrations use `kind: api` and match the three API backend names. Match the
 PostgreSQL schema enum with its SQL table allowlist and use the MongoDB collection ACL and
 database grants to define the allowed data. Use bounded names for tables and collections
 discovered at runtime.
@@ -90,7 +93,7 @@ namespace, SQL and collection scope.
 
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
 - MCP forwarding with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
-- Direct database queries [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
+- Native database queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-native-query.v1.virtualmcpserver.yaml), [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
 - Command-backed diagnostics and artifacts [Cloud Logging](resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml), [Cloud Storage](resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml), [BigQuery](resources/manifests/virtualmcpserver/gcp-bq-query.v1.virtualmcpserver.yaml), [Cloud SQL PostgreSQL](resources/manifests/virtualmcpserver/gcp-pg-query.v1.virtualmcpserver.yaml)
 - Scoped resource diagnostics and manifest input [Kubernetes](resources/manifests/virtualmcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml), [Flink](resources/manifests/virtualmcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml)
 - Native binary and multipart transfers [File transfer](resources/manifests/virtualmcpserver/native-file-transfer.v1.virtualmcpserver.yaml)

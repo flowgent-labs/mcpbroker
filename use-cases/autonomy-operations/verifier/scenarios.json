@@ -212,5 +212,19 @@
     "verifier": "verifier.virtualmcpserver.s36_native_bigquery.E2ES36NativeBigQueryVerifier",
     "deployer": "kubernetes",
     "default": false
+  },
+  {
+    "id": "file-relay-clickhouse-query",
+    "number": "37",
+    "verifier": "verifier.virtualmcpserver.s37_file_relay_clickhouse.E2ES37FileRelayClickHouseVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "file-relay-native-database-queries",
+    "number": "38",
+    "verifier": "verifier.virtualmcpserver.s38_file_relay_native_databases.E2ES38FileRelayNativeDatabasesVerifier",
+    "deployer": "kubernetes",
+    "default": false
   }
 ]

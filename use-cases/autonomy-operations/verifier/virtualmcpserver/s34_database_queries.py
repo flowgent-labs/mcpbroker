@@ -53,7 +53,7 @@ class E2ES34DatabaseQueriesVerifier(BaseVerifier):
                      "template": {"metadata": {"labels": labels}, "spec": {"containers": [container]}}},
         }
         self.release.apply(secret, deployment)
-        self.release.cmd("rollout", "status", f"deployment/{name}", "--timeout=120s", timeout=125)
+        self.release.cmd("rollout", "status", f"deployment/{name}", "--timeout=240s", timeout=245)
 
     def init(self, context):
         self.step("Seed PostgreSQL tables and a read-only login", self.seed_postgres)
@@ -115,17 +115,40 @@ for (const stage of ["sit", "uat"]) {
             ["kubectl", "--context", Kubernetes.context, "-n", self.release.namespace,
              "port-forward", f"deployment/{name}", f"{forward}:{remote}"], forward,
         ))
-        source = self.catalog / f"{name}-query.v1.virtualmcpserver.yaml"
-        manifest = yaml.safe_load(source.read_text())
+        manifest, credentials = self.manifest_fixture(name, scheme, forward)
+        manifest["spec"]["backends"] = [backend for backend in manifest["spec"]["backends"] if backend["kind"] == "database"]
+        for backend in manifest["spec"]["backends"]:
+            backend.pop("transport", None)
+        env = {**os.environ, **credentials}
+        manifest_file = self.release.work / f"{name}-query.v1.virtualmcpserver.yaml"
+        manifest_file.write_text(yaml.safe_dump(manifest, sort_keys=False))
+        port = Host.available_port()
+        config = self.release.work / f"{name}-broker.json"
+        config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{port}"}}}))
+        log = self.release.stack.enter_context((self.release.work / f"{name}-broker.log").open("w+"))
+        try:
+            self.release.stack.enter_context(Host.service(
+                [self.binary, "-c", config, "broker", "--manifest", manifest_file],
+                port, env=env, cwd=self.release.work, log=log,
+            ))
+        except (AssertionError, TimeoutError) as error:
+            log.seek(0)
+            raise RuntimeError(f"{name} broker did not start: {log.read()}") from error
+        return f"http://127.0.0.1:{port}/mcp"
+
+    def manifest_fixture(self, name, scheme, forward):
+        manifest = yaml.safe_load((self.catalog / f"{name}-query.v1.virtualmcpserver.yaml").read_text())
         spec = manifest["spec"]
-        env = dict(os.environ)
+        credentials = {}
         for backend in spec["backends"]:
+            if backend["kind"] != "database":
+                continue
             environment = backend["name"].rsplit("_", 1)[-1]
             backend["endpoint"] = f"{scheme}://127.0.0.1:{forward}"
             backend["tls"]["enabled"] = False
             if environment != "platdev":
                 backend["database"] = f"operations_{environment}"
-            env[backend["auth"]["password_env"]] = self.passwords[name]
+            credentials[backend["auth"]["password_env"]] = self.passwords[name]
         if name == "postgres":
             spec["virtualTools"].append({
                 "name": "postgres_result_fixture",
@@ -150,21 +173,7 @@ for (const stage of ["sit", "uat"]) {
         if name == "mongo":
             policy = spec["sql_acls"][0]
             policy["expr"] = f"({policy['expr']}) && (mongo.limit <= 2 || 'version_id' in mongo.filter_fields)"
-        manifest_file = self.release.work / source.name
-        manifest_file.write_text(yaml.safe_dump(manifest, sort_keys=False))
-        port = Host.available_port()
-        config = self.release.work / f"{name}-broker.json"
-        config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{port}"}}}))
-        log = self.release.stack.enter_context((self.release.work / f"{name}-broker.log").open("w+"))
-        try:
-            self.release.stack.enter_context(Host.service(
-                [self.binary, "-c", config, "broker", "--manifest", manifest_file],
-                port, env=env, cwd=self.release.work, log=log,
-            ))
-        except (AssertionError, TimeoutError) as error:
-            log.seek(0)
-            raise RuntimeError(f"{name} broker did not start: {log.read()}") from error
-        return f"http://127.0.0.1:{port}/mcp"
+        return manifest, credentials
 
     def execute(self, context):
         self.step("Discover live PostgreSQL tables and columns", self.verify_postgres_catalog)

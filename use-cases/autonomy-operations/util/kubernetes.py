@@ -104,8 +104,8 @@ class ScenarioRelease:
         finally:
             archive.unlink(missing_ok=True)
 
-    def start_forward(self, resource, remote, health="/healthz", namespace=None):
-        local = Host.available_port()
+    def start_forward(self, resource, remote, health="/healthz", namespace=None, *, local_port=None):
+        local = local_port if local_port is not None else Host.available_port()
         url = f"http://127.0.0.1:{local}"
         args = ["kubectl", "--context", Kubernetes.context, "-n", namespace or self.namespace, "port-forward", resource,
                 f"{local}:{remote}", "--pod-running-timeout=90s"]

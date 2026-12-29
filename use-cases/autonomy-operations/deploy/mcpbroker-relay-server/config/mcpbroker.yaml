@@ -7,43 +7,43 @@ relayer:
       mbox_host_path: /workspace/.cache
   backends:
     sonarqube-mcp:
-      kind: upstream
-      url: http://sonarqube-mcp:8081/mcp
+      kind: api
+      endpoint: http://sonarqube-mcp:8081/mcp
     gcp-logging-mcp:
-      kind: upstream
-      url: http://gcp-logging-mcp:8081/mcp
+      kind: api
+      endpoint: http://gcp-logging-mcp:8081/mcp
     k8s-flink-diagnosis-mcp:
-      kind: upstream
-      url: http://k8s-flink-diagnosis-mcp:8081/mcp
+      kind: api
+      endpoint: http://k8s-flink-diagnosis-mcp:8081/mcp
     gcp-bq-query-mcp:
-      kind: upstream
-      url: http://gcp-bq-query-mcp:8081/mcp
+      kind: api
+      endpoint: http://gcp-bq-query-mcp:8081/mcp
     gcp-pg-query-mcp:
-      kind: upstream
-      url: http://gcp-pg-query-mcp:8081/mcp
+      kind: api
+      endpoint: http://gcp-pg-query-mcp:8081/mcp
     gcp-storage-mcp:
-      kind: upstream
-      url: http://gcp-storage-mcp:8081/mcp
+      kind: api
+      endpoint: http://gcp-storage-mcp:8081/mcp
     k8s-basic-diagnosis-mcp:
-      kind: upstream
-      url: http://k8s-basic-diagnosis-mcp:8081/mcp
+      kind: api
+      endpoint: http://k8s-basic-diagnosis-mcp:8081/mcp
     sonatype-iq-mcp:
-      kind: upstream
-      url: http://sonatype-iq-mcp:8081/mcp
+      kind: api
+      endpoint: http://sonatype-iq-mcp:8081/mcp
     sonatype-nexus-mcp:
-      kind: upstream
-      url: http://sonatype-nexus-mcp:8081/mcp
+      kind: api
+      endpoint: http://sonatype-nexus-mcp:8081/mcp
     clickhouse-mcp_platdev:
-      kind: upstream
-      url: http://mock-business-customer-api-service:8080/clickhouse/platdev/mcp
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platdev/mcp
       strip_meta: false
     clickhouse-mcp_platsit:
-      kind: upstream
-      url: http://mock-business-customer-api-service:8080/clickhouse/platsit/mcp
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platsit/mcp
       strip_meta: false
     clickhouse-mcp_platuat:
-      kind: upstream
-      url: http://mock-business-customer-api-service:8080/clickhouse/platuat/mcp
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platuat/mcp
       strip_meta: false
     cloud-command:
       kind: command

@@ -322,6 +322,12 @@ jobs:
             "$MCPBROKER_E2E_POSTGRES_IMAGE" "$MCPBROKER_E2E_MONGO_IMAGE" "$MCPBROKER_E2E_CLICKHOUSE_IMAGE"; do
             docker pull "$image"
           done
+      - name: Prepare the native database verifier image
+        run: |
+          docker build --pull=false --target runtime \
+            --build-arg MCPBROKER_CARGO_FEATURES=db-clickhouse \
+            --tag mcpbroker-native-db:e2e --file deploy/docker/Dockerfile .
+          echo "MCPBROKER_E2E_NATIVE_DB_IMAGE=mcpbroker-native-db:e2e" >> "$GITHUB_ENV"
       - name: Run every Kubernetes verifier
         run: bash .github/scripts/e2e.sh kubernetes
       - uses: actions/upload-artifact@v4

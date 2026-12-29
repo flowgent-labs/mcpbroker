@@ -206,9 +206,9 @@ broker:
                     "MCPBROKER__RELAYER__BACKENDS__WEST__ENDPOINT",
                     "https://relay.example.org/mcp",
                 ),
-                ("MCPBROKER__RELAYER__BACKENDS__SONAR__KIND", "upstream"),
+                ("MCPBROKER__RELAYER__BACKENDS__SONAR__KIND", "api"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__SONAR__URL",
+                    "MCPBROKER__RELAYER__BACKENDS__SONAR__ENDPOINT",
                     "https://sonar.example.org/mcp",
                 ),
                 ("MCPBROKER__RELAYER__BACKENDS__SONAR__SECRET_REF", "123"),
@@ -244,7 +244,7 @@ broker:
         assert!(config.relayer.backends.contains_key("west"));
         assert!(matches!(
             &config.relayer.backends["sonar"],
-            super::super::RelayBackend::Upstream(backend) if backend.secret_ref == "123"
+            super::super::RelayBackend::Api(backend) if backend.secret_ref == "123"
         ));
     }
 
@@ -278,7 +278,7 @@ broker:
             ("relayer: {transport: {type: file}}", "expected `FILE` or `CONNECT`"),
             ("relayer: {transport: {file: {encrypt_key: old}}}", "encrypt_key"),
             ("relayer: {transport: {file: {inbox_root_on_host: .}}}", "inbox_root_on_host"),
-            ("relayer: {backends: {x: {kind: upstream, url: 'http://example.org', permissions: {}}}}", "permissions"),
+            ("relayer: {backends: {x: {kind: api, endpoint: 'http://example.org', permissions: {}}}}", "permissions"),
             ("relayer: {backends: {x: {kind: relay, endpoint: 'https://example.org', auth_header: Authorization}}}", "auth_header"),
             ("relayer: {backends: {x: {kind: command, url: 'https://example.org'}}}", "url"),
         ] {

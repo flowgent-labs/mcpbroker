@@ -1,4 +1,4 @@
-use std::{io::Write, time::Duration};
+use std::{io::Write, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result};
 use bson::{doc, Bson, Document};
@@ -19,7 +19,7 @@ use mongodb::{
 };
 use tempfile::NamedTempFile;
 
-use super::{credential, Database, DatabaseError, Rows};
+use super::{credential, driver_address, Database, DatabaseError, Rows};
 
 pub(super) struct Mongo {
     database: mongodb::Database,
@@ -27,18 +27,19 @@ pub(super) struct Mongo {
 }
 
 impl Mongo {
-    pub(super) fn new(database: &Database, secrets: &Secrets) -> Result<Self> {
+    pub(super) fn new(
+        database: &Database,
+        secrets: &Secrets,
+        local: Option<SocketAddr>,
+    ) -> Result<Self> {
         let backend = &database.backend;
         let settings = &database.settings;
         let endpoint = &settings.endpoint;
-        let host = endpoint
-            .host_str()
-            .ok_or(DatabaseError::Connection)?
-            .trim_matches(['[', ']']);
+        let (host, port) = driver_address(endpoint, 27017, local)?;
         let mut options = ClientOptions::builder()
             .hosts(vec![ServerAddress::Tcp {
-                host: host.to_owned(),
-                port: Some(endpoint.port().unwrap_or(27017)),
+                host,
+                port: Some(port),
             }])
             .direct_connection(true)
             .connect_timeout(settings.connect_timeout)
@@ -60,7 +61,7 @@ impl Mongo {
             options.credential = Some(login);
         }
         let mut tls_files = Vec::new();
-        if database.dialect.tls_enabled(endpoint, backend.tls.as_ref()) {
+        if local.is_none() && database.dialect.tls_enabled(endpoint, backend.tls.as_ref()) {
             let mut tls = TlsOptions::default();
             if let Some(config) = &backend.tls {
                 if !config.ca_cert.is_empty() {

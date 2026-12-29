@@ -115,8 +115,8 @@ relayer:
   backends:
     # Enable forwarding by adding a named backend.
     # sonarqube:
-    #   kind: upstream
-    #   url: https://sonarqube.example.com/mcp
+    #   kind: api
+    #   endpoint: https://sonarqube.example.com/mcp
     #   auth_header: Authorization
     #   secret_ref: SONAR_TOKEN
     #   strip_meta: false  # Preserve all original protocol metadata.

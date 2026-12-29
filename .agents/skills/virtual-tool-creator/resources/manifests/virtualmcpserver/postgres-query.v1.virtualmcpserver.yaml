@@ -6,10 +6,15 @@ metadata:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
   backends:
+    - name: relay-bridge
+      kind: relay
+      endpoint: http://127.0.0.1:8080/
+      relay_protocol: FILE
     - &postgres_backend
       name: &postgres_platdev postgres_platdev
       kind: database
       dialect: postgres
+      transport: relay-bridge
       endpoint: postgresql://postgres.platdev.internal:5432
       database: operations
       tls: {enabled: true, verify: true}

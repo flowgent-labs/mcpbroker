@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use mcpbroker_common::{
-    config::{CommandConfig, RelayBackend, RelayConfig, RelayPeer, RelayUpstream, Secrets},
+    config::{CommandConfig, RelayApi, RelayBackend, RelayConfig, RelayPeer, Secrets},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
         url, validate_namespace, NamespaceSeparator,
@@ -46,16 +46,17 @@ impl Dispatch {
         }
         for (name, backend) in &config.backends {
             let (target, delegated) = match backend {
-                RelayBackend::Upstream(target) => (RelayUpstream::from(target), false),
-                RelayBackend::Relay(peer) => (RelayUpstream::from(peer), false),
+                RelayBackend::Database(_) => continue,
+                RelayBackend::Api(target) => (RelayApi::from(target), false),
+                RelayBackend::Relay(peer) => (RelayApi::from(peer), false),
                 RelayBackend::Command(command) => {
                     if let Some(endpoint) = &command.endpoint {
                         let target = match config.backends.get(endpoint) {
-                            Some(RelayBackend::Relay(peer)) => RelayUpstream::from(peer),
+                            Some(RelayBackend::Relay(peer)) => RelayApi::from(peer),
                             Some(_) => {
                                 anyhow::bail!("command endpoint must refer to a relay backend")
                             }
-                            None => RelayUpstream::from(&RelayPeer {
+                            None => RelayApi::from(&RelayPeer {
                                 endpoint: endpoint.clone(),
                                 timeout: None,
                             }),
@@ -67,7 +68,7 @@ impl Dispatch {
                     }
                 }
             };
-            let endpoint = url(&target.url)?;
+            let endpoint = url(&target.endpoint)?;
             if endpoint.scheme() == "https" {
                 origins.insert(format!(
                     "{}:{}",

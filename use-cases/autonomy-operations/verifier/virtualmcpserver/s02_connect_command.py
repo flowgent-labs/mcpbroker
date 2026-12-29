@@ -91,7 +91,7 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
                 "relayer": {
                     "transport": {"type": "CONNECT", "connect": {"listen": f"127.0.0.1:{self.relay_port}"}},
                     "backends": {
-                        "tls-ingress": {"kind": "upstream", "url": terminal, "strip_meta": False},
+                        "tls-ingress": {"kind": "api", "endpoint": terminal, "strip_meta": False},
                         "command-exec": {"kind": "command", "rules": {
                             "echo": {"program": "/bin/echo", "argv": [["troubleshooting-connect-ok"]]},
                         }},

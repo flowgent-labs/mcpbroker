@@ -83,5 +83,18 @@ mcpbroker-controller = { path = "src/controller" }
 mcpbroker-relay = { path = "src/relay" }
 mcpbroker-runtime = { path = "src/broker", default-features = false }
 
+# Dependency overrides for an approved enterprise source. Enable only the
+# entries needed, then update Cargo.lock before building with --locked.
+# For a version from the same registry, pin a workspace dependency above with
+# version = "=x.y.z" or run cargo update -p CRATE --precise x.y.z.
+#
+# [patch.crates-io]
+# redis = { path = "../approved-crates/redis-1.2.2" }
+# sqlx = { git = "https://git.example.com/rust/sqlx.git", tag = "v0.8.6" }
+# mongodb = { registry = "enterprise", version = "=3.4.1" }
+#
+# [patch."https://github.com/wl4g/authguard.git"]
+# authguard-sdk-rust = { path = "../authguard/src/sdk/rust" }
+
 [profile.dev]
 debug = 0

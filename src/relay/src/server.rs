@@ -14,17 +14,27 @@ use mcpbroker_common::{
         metrics::{self, Metrics},
         trace,
     },
-    config::{RelayConfig, Secrets, TransportKind},
-    model::{rpc::JsonRpcRequest, NamespaceSeparator},
+    config::{DatabaseBackend, RelayBackend, RelayConfig, Secrets, TransportKind},
+    model::{
+        rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+        NamespaceSeparator,
+    },
     route::server::serve,
     utils::shutdown::shutdown,
 };
-use tokio::task::JoinHandle;
+use serde_json::{json, Value};
+use tokio::{
+    net::TcpStream,
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
 use tracing::Instrument as _;
+use uuid::Uuid;
 
 use crate::{
     dispatch::Dispatch,
-    transport::{self, direct, TransportProvider, Workspace},
+    transport::{self, direct, file_queue::StreamMailbox, TransportProvider, Workspace},
+    TCP_OPEN,
 };
 
 pub async fn run(
@@ -104,6 +114,16 @@ async fn start_worker(
 ) -> Result<JoinHandle<()>> {
     let transport = factory.open(workspace).await?;
     let dispatcher = Dispatch::new(config, workspace, secrets, separator)?;
+    let targets = config
+        .backends
+        .iter()
+        .filter_map(|(name, backend)| match backend {
+            RelayBackend::Database(target) => {
+                Some(target.authority().map(|address| (name.clone(), address)))
+            }
+            _ => None,
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let interval = factory.interval();
     let monitor = crate::monitor::queue(
         transport.clone(),
@@ -113,7 +133,9 @@ async fn start_worker(
     );
     Ok(tokio::spawn(async move {
         let _monitor = monitor;
+        let mut connections = JoinSet::new();
         loop {
+            while connections.try_join_next().is_some() {}
             match transport.poll().await {
                 Ok(deliveries) => {
                     for mut delivery in deliveries {
@@ -127,7 +149,22 @@ async fn start_worker(
                         if let Ok(request) = &mut delivery.request {
                             trace::parent(&span, &request.take_relay_trace());
                         }
-                        let response = dispatcher.handle(&delivery.request).instrument(span).await;
+                        let response = async {
+                            match &delivery.request {
+                                Ok(request) if request.method == TCP_OPEN => {
+                                    open_tcp(
+                                        request,
+                                        transport.streams(),
+                                        &targets,
+                                        &mut connections,
+                                    )
+                                    .await
+                                }
+                                _ => dispatcher.handle(&delivery.request).await,
+                            }
+                        }
+                        .instrument(span)
+                        .await;
                         while let Err(error) =
                             transport.complete(&delivery, response.as_ref()).await
                         {
@@ -141,6 +178,35 @@ async fn start_worker(
             tokio::time::sleep(interval).await;
         }
     }))
+}
+
+async fn open_tcp(
+    request: &JsonRpcRequest,
+    streams: Option<&StreamMailbox>,
+    targets: &BTreeMap<String, (String, u16)>,
+    connections: &mut JoinSet<()>,
+) -> Option<JsonRpcResponse> {
+    let id = request.id.clone()?;
+    let result = async {
+        let mailbox = streams.ok_or_else(|| RpcError::new(-32000, "TCP mailbox not configured"))?;
+        let target = request.params["backend_ref"].as_str().and_then(|name| targets.get(name))
+            .ok_or_else(|| RpcError::new(-32602, "unknown TCP backend"))?;
+        let endpoint = request.params["endpoint"].as_str()
+            .and_then(|endpoint| (DatabaseBackend { endpoint: endpoint.into() }).authority().ok())
+            .filter(|(host, port)| host.eq_ignore_ascii_case(&target.0) && *port == target.1)
+            .ok_or_else(|| RpcError::new(-32602, "TCP endpoint does not match the configured backend"))?;
+        let session_id = request.params["session"].as_str().and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| RpcError::new(-32602, "invalid TCP session"))?;
+        let session = mailbox.claim(session_id).await
+            .map_err(|_| RpcError::new(-32000, "TCP session unavailable"))?;
+        let socket = timeout(std::time::Duration::from_secs(5), TcpStream::connect((endpoint.0.as_str(), endpoint.1)))
+            .await.ok().and_then(Result::ok)
+            .ok_or_else(|| RpcError::new(-32000, "TCP destination unavailable"))?;
+        tracing::info!(backend_ref = %request.params["backend_ref"].as_str().unwrap_or_default(), "FILE relay TCP connection opened");
+        connections.spawn(session.transfer(socket));
+        Ok::<Value, RpcError>(json!({}))
+    }.await;
+    Some(JsonRpcResponse::new(id, result))
 }
 
 async fn run_connect(

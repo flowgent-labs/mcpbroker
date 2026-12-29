@@ -2,11 +2,14 @@ use std::{
     fs,
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+
+use super::encryption::MailboxEncryption;
 
 const KEY_NAME: &str = "relay.queue-key";
 const KEY_DIR: &str = ".git/objects/k";
@@ -20,6 +23,67 @@ pub(super) fn configured_key(configured: &str) -> Option<String> {
     } else {
         Some(configured.to_owned())
     }
+}
+
+pub(super) async fn encryption(
+    configured: &str,
+    project: &Path,
+    mailbox_key: Option<String>,
+) -> Result<Option<Arc<MailboxEncryption>>> {
+    let key = match mailbox_key {
+        Some(key) => key,
+        None => legacy_key(configured, project).await?,
+    };
+    if key.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        tokio::task::spawn_blocking(move || Arc::new(MailboxEncryption::new(&key))).await?,
+    ))
+}
+
+async fn legacy_key(configured: &str, project: &Path) -> Result<String> {
+    if let Some(key) = std::env::var("MCP_RELAY_QUEUE_KEY")
+        .ok()
+        .filter(|key| !key.is_empty())
+    {
+        return Ok(key);
+    }
+    if !configured.is_empty() {
+        return Ok(configured.into());
+    }
+    if !project.join(".git").exists() {
+        return Ok(String::new());
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::process::Command::new("git")
+            .env_clear()
+            .envs(std::env::vars_os().filter(|(name, _)| {
+                !name
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("GIT_")
+            }))
+            .args(["config", "--local", "--get", "remote.origin.url"])
+            .current_dir(project)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    if output.status.success() {
+        return Ok(String::from_utf8(output.stdout)?
+            .trim_end_matches(['\r', '\n'])
+            .into());
+    }
+    if output.status.code() == Some(1) && output.stderr.is_empty() {
+        return Ok(String::new());
+    }
+    bail!("read the project Git origin or configure an explicit relay queue key")
+}
+
+pub(super) fn existing(mailbox: &Path) -> Result<Option<String>> {
+    read_key(&key_dir(mailbox, false)?)
 }
 
 pub(super) fn provision(

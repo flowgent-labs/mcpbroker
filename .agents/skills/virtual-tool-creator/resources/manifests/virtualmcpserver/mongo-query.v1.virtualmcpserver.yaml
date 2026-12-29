@@ -6,10 +6,15 @@ metadata:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
   backends:
+    - name: relay-bridge
+      kind: relay
+      endpoint: http://127.0.0.1:8080/
+      relay_protocol: FILE
     - &mongo_backend
       name: &mongo_platdev mongo_platdev
       kind: database
       dialect: mongodb
+      transport: relay-bridge
       endpoint: mongodb://mongo.platdev.internal:27017
       database: operations
       tls: {enabled: true, verify: true}

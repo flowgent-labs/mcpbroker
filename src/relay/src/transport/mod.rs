@@ -20,6 +20,11 @@ pub struct Delivery {
 
 #[async_trait]
 pub trait RelayTransport: Send + Sync {
+    #[doc(hidden)]
+    fn streams(&self) -> Option<&file_queue::StreamMailbox> {
+        None
+    }
+
     async fn send(&self, request: JsonRpcRequest) -> Result<Option<JsonRpcResponse>>;
     async fn poll(&self) -> Result<Vec<Delivery>>;
     async fn complete(&self, delivery: &Delivery, response: Option<&JsonRpcResponse>)

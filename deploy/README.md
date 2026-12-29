@@ -24,6 +24,24 @@ focused scenario with `make e2e-k8s E2E_K8S_SCENARIOS=34`. A full Kubernetes run
 runtime image. `make e2e-images` builds the runtime and Docker fixture images. Use
 `E2E_DOCKER_ARGS=--skip-image-build` to reuse images in a Docker E2E run.
 
+### Build with a local AuthGuard repository
+
+For a disconnected build, point the workspace's `authguard-sdk-rust` dependency in `Cargo.toml` at the local SDK.
+
+```toml
+authguard-sdk-rust = { path = "../authguard/src/sdk/rust" }
+```
+
+Cargo compiles the SDK from source as part of MCPBroker. Use a populated Cargo home or vendor directory for the remaining Rust crates. When the shared Cargo home is read-only, select a writable one. `make build` also needs access to the locked npm packages.
+
+```sh
+export CARGO_HOME="$HOME/.cargo"
+cargo update --offline -p authguard-sdk-rust
+CARGO_NET_OFFLINE=true make build-rust
+```
+
+Use the `[patch]` examples in `Cargo.toml` for crates obtained from an approved checkout, Git fork, or alternate registry. For a version available from the existing source, use `cargo update -p CRATE --precise VERSION`, or an exact `=VERSION` requirement for a workspace dependency. The selected version must meet the requirements of its dependents. Review and retain the resulting `Cargo.lock` before using `make build-rust` or `make build`.
+
 ## Framework configuration
 
 The [shared configuration](../etc/mcpbroker.yaml) keeps HTTP settings in `server.api` and `server.broker`, with shared TLS in `server.tls`. Each role has independent message limits, timeout, trusted proxies, worker count, concurrency limit and shutdown timeout. Use `MCPBROKER__SERVER__API__BIND` or `MCPBROKER__SERVER__BROKER__BIND` to override a listener.
@@ -83,11 +101,39 @@ A call, SQL, or command step selects a backend through `spec.backend_ref`. On an
 
 The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The Broker authenticates to the relay using the relay backend's `endpoint`, `tls` and `auth`. For file-queue and other JSON-RPC routing, configure target TLS and authentication on the connection owner in `relayer.backends`. A remote command's manifest `file_max_bytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
 
+PostgreSQL, MongoDB, and native ClickHouse backends support `transport: relay-bridge` with `relay_protocol: FILE`. The Broker runs the database driver and validates the pipeline ACL. On the host Relay Server, register a backend with the same name and exact host and port.
+
+```yaml
+relayer:
+  transport:
+    type: FILE
+    file:
+      mbox_vm_path: /workspace/mailbox
+      mbox_host_path: /srv/broker/mailbox
+  backends:
+    postgres_platdev:
+      kind: database
+      endpoint: tcp://postgres.platdev.internal:5432
+```
+
+The Broker negotiates database TLS with the configured database hostname and credentials. The host Relay opens the approved TCP socket. The shared `tcp-streams/` directory carries the native driver bytes. Each direction has one bounded slot per connection and supplies backpressure until the receiver consumes it. The authenticated TCP payload contains a sequence number, a data or EOF marker, and up to 128 KiB of data. Closing a stream releases its slots. A restarted Bridge opens fresh streams. The host and VM Relay processes need access to the shared mailbox directory and its files.
+
+For ClickHouse MCP over HTTP, configure a `kind: call` step with a `kind: api` backend. Register the same backend name and its MCP `endpoint` under the host Relay Server's `relayer.backends`. [ClickHouse MCP E2E](../use-cases/autonomy-operations/verifier/virtualmcpserver/s37_file_relay_clickhouse.py)
+
 For CONNECT, set `relayer.transport.type: CONNECT` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. The final server allows CONNECT only to HTTPS origins listed in `relayer.backends`. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [CONNECT scenario](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
 
 Relay backends default to `relay_protocol: FILE` for the file queue. For CONNECT, set `transport` to the relay backend with `relay_protocol: CONNECT`. The upstream or command backend's `endpoint` supplies the approved HTTPS target. Its `tls` and `auth` apply to the target connection. Certificate verification is required. `ca_cert` and `client_cert` accept PEM data, and `client_key` accepts PEM or an approved environment variable name. When given, `server_name` must match the endpoint host. HTTPS CONNECT uses system TLS trust on both hops. Use an HTTP CONNECT listener for custom target TLS. [CONNECT command verifier](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
 
-Mailbox mode writes `app.log` and `app.out`, with byte offsets in `app.idx` and `app.out.idx`. In mailbox mode the key from `relayer.transport.file.secret_ref` takes precedence over `MCP_RELAY_QUEUE_KEY`. With neither set, the host provisions `.git/objects/k/relay.queue-key` under the root mailbox and reuses an existing key from the previous workspace location. The proxy waits for this file. Configure both peers to resolve the same key when the VM can mount only a child workspace. Stop both peers and archive the queue files before changing the key or upgrading a plaintext mailbox. New mailbox records use the source relay's authenticated v2 encoding and can read v1 records with the same key.
+FILE Relay uses binary records for both RPC and TCP. Every record starts with the four-byte magic `MBQ1`, a one-byte type, and a 32-bit big-endian payload length. Mailbox payloads are authenticated and encrypted. The RPC request and response files are `app.log` and `app.out`, with byte offsets in `app.idx` and `app.out.idx`. To upgrade an existing textual queue, drain pending requests, stop both peers, and archive the old logs and offsets together.
+
+In mailbox mode the key from `relayer.transport.file.secret_ref` takes precedence over `MCP_RELAY_QUEUE_KEY`. With neither set, the host provisions `.git/objects/k/relay.queue-key` under the root mailbox. The Bridge waits for this file. Use the same key on both peers when the VM mounts only a child workspace.
+
+To inspect a live request or response queue, run the relay console with the same key configuration. It prints one JSON record per line. Add `--no-follow` to read the requested tail and exit.
+
+```sh
+mcpbroker console relay --tail 99 /path/to/.cache/app.log
+mcpbroker -c /path/to/relay.yaml console relay --tail 99 /path/to/.cache/app.out
+```
 
 Artifacts are published under the selected mailbox’s `artifacts/` directory. When updating an older file queue deployment, configure the matching VM and host mailbox paths on both peers.
 

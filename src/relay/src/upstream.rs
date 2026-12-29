@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use mcpbroker_common::{
     auth::upstream::Credentials,
-    config::{RelayUpstream, Secrets},
+    config::{RelayApi, Secrets},
     model::{
         rpc::{id_key, JsonRpcRequest, JsonRpcResponse, RpcError},
         url,
@@ -44,7 +44,7 @@ struct RelaySession {
 }
 
 impl Upstreams {
-    pub fn new(targets: &BTreeMap<String, RelayUpstream>, secrets: &Secrets) -> Result<Self> {
+    pub fn new(targets: &BTreeMap<String, RelayApi>, secrets: &Secrets) -> Result<Self> {
         let timeout = Duration::from_secs(30);
         let client = reqwest::Client::builder()
             .timeout(timeout)
@@ -103,7 +103,7 @@ impl Upstreams {
 }
 
 impl Route {
-    fn new(config: &RelayUpstream, secrets: &Secrets) -> Result<Self> {
+    fn new(config: &RelayApi, secrets: &Secrets) -> Result<Self> {
         let name = header::HeaderName::from_bytes(config.auth_header.as_bytes())?;
         ensure!(
             !matches!(
@@ -124,7 +124,7 @@ impl Route {
             })
             .transpose()?;
         Ok(Self {
-            url: url(&config.url)?,
+            url: url(&config.endpoint)?,
             authorization,
             credentials: config.auth.clone().map(Credentials::new),
             tls_client: config
