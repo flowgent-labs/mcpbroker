@@ -22,6 +22,7 @@ pub(super) struct ImportRequest {
     description: String,
     openapi: String,
     endpoint: Option<String>,
+    secret_ref: Option<String>,
     #[serde(default)]
     upstream_auth: UpstreamAuth,
     auth: Option<AuthConfig>,
@@ -80,13 +81,16 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
         },
         spec: ManifestSpec {
             deployment: request.deployment,
+            secret_ref: request.secret_ref,
             auth: request.auth,
             performance: request.performance,
             backends: vec![Backend {
                 name: backend.clone(),
                 endpoint: imported.endpoint,
                 openapi: Some(schema),
-                transport: Some("local".into()),
+                tunnel: Some(mcpbroker_common::model::BackendTunnel::Reference(
+                    "local".into(),
+                )),
                 auth: Some(BackendAuth::Http(request.upstream_auth)),
                 ..Backend::default()
             }],
@@ -118,6 +122,10 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
         "local command backends are disabled"
     );
     if let Some(allowed_hosts) = &cfg.allowed_upstream_hosts {
+        let approved = |name: &str| {
+            manifest.spec.secret_ref.is_some()
+                || cfg.deploy.workload_env.iter().any(|entry| entry == name)
+        };
         let check = |endpoint: &reqwest::Url| -> Result<()> {
             ensure!(
                 endpoint.host_str().is_some_and(|host| allowed_hosts
@@ -139,10 +147,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
                     "managed manifests require an environment reference for the TLS client key",
                 )?;
                 ensure!(
-                    cfg.deploy
-                        .workload_env
-                        .iter()
-                        .any(|allowed| allowed == name),
+                    approved(name),
                     "credential environment variable {name} is not approved"
                 );
             }
@@ -153,19 +158,31 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
                     .and_then(|auth| auth.credential_ref())
                 {
                     ensure!(
-                        cfg.deploy
-                            .workload_env
-                            .iter()
-                            .any(|allowed| allowed == reference),
+                        approved(reference),
                         "database credential environment variable {reference} is not approved"
                     );
                 }
+            } else if backend.kind == BackendKind::Relay {
+                let relay = backend.relay_tunnel()?;
+                if relay.tls.mode == mcpbroker_common::model::TunnelTlsMode::Psk {
+                    ensure!(
+                        approved(&relay.tls.psk_secret_env),
+                        "relay PSK credential reference is not approved"
+                    );
+                }
+                ensure!(
+                    relay.tls.client_key_env.is_empty() || approved(&relay.tls.client_key_env),
+                    "relay client key environment variable is not approved"
+                );
+                upstreams.push((backend.relay_upstream()?, relay.file_socket()?.is_none()));
             } else if !backend.endpoint.is_empty() {
-                upstreams.push(backend.upstream()?);
+                upstreams.push((backend.upstream()?, true));
             }
         }
-        for upstream in &upstreams {
-            check(&url(&upstream.endpoint)?)?;
+        for (upstream, network) in &upstreams {
+            if *network {
+                check(&url(&upstream.endpoint)?)?;
+            }
             let auth = &upstream.auth;
             if auth.oidc.enabled {
                 check(&url(&auth.oidc.discovery_url)?)?;
@@ -187,7 +204,7 @@ pub(super) fn validate(config: &Config, manifest: &Manifest) -> Result<()> {
             .flatten()
             {
                 ensure!(
-                    cfg.deploy.workload_env.contains(env),
+                    approved(env),
                     "credential environment variable {env} is not approved"
                 );
             }
@@ -214,9 +231,9 @@ mod tests {
             .unwrap()
         };
         let upstream =
-            manifest("    - {name: example, kind: api, endpoint: 'https://example.org/'}\n");
+            manifest("    - {name: example, kind: api, api: {endpoint: 'https://example.org/'}}\n");
         let command = manifest(
-            "    - {name: direct-exec, kind: command, transport: local, permissions: {allow: []}}\n",
+            "    - {name: direct-exec, kind: command, tunnelRef: local, permissions: {allow: []}}\n",
         );
         let mut config = Config::default();
         config.broker.allow_local_commands = false;

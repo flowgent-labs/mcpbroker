@@ -28,6 +28,7 @@ services:
     command: ["--inside-compose"]
     environment:
       BROKER_API: http://127.0.0.1:8081/api
+      IN_CN_GFW: ${IN_CN_GFW:?resolve the E2E image catalog}
     volumes:
       - ../../:/suite/use-cases
       - ../../../.agents/skills/virtual-tool-creator/resources:/suite/.agents/skills/virtual-tool-creator/resources:ro

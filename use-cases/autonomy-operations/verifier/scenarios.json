@@ -226,5 +226,12 @@
     "verifier": "verifier.virtualmcpserver.s38_file_relay_native_databases.E2ES38FileRelayNativeDatabasesVerifier",
     "deployer": "kubernetes",
     "default": false
+  },
+  {
+    "id": "vms-secret-delivery",
+    "number": "39",
+    "verifier": "verifier.virtualmcpserver.s39_vms_secrets.E2ES39VmsSecretsVerifier",
+    "deployer": "kubernetes",
+    "default": false
   }
 ]

@@ -12,6 +12,7 @@ import Wizard from './features/servers/Wizard'
 import ServersPage from './features/servers/ServersPage'
 import { useServers } from './features/servers/useServers'
 import ManifestPage from './features/servers/ManifestPage'
+import SecretsPage from './features/servers/SecretsPage'
 import Collections from './features/operations/Collections'
 import Dashboard from './features/observability/Dashboard'
 import MetricsPage from './features/observability/MetricsPage'
@@ -21,6 +22,7 @@ type Route = Page | 'create' | 'access' | 'profile' | 'detail'
 const routes: Record<Exclude<Route, 'detail'>, string> = {
   dashboard: '/', servers: '/servers', create: '/servers/create', access: '/access-management', profile: '/profile',
   'native-tools': '/console/native-tools', 'virtual-tools': '/console/virtual-tools', backends: '/console/backends',
+  secrets: '/console/secrets',
   workloads: '/console/workloads', history: '/console/deploy-history', transports: '/console/transports',
   queue: '/console/queue', nodes: '/console/relay-nodes', traces: '/console/traces', metrics: '/console/metrics', alerts: '/console/alerts',
 }
@@ -146,6 +148,7 @@ export default function App() {
           onClose={() => navigate('servers')} onCreated={() => { navigate('servers'); void servers.refresh() }} />
         : route === 'detail' ? <ManifestPage key={path} name={path.slice('/servers/'.length)} request={request} onBack={() => navigate('servers')} />
         : route === 'servers' ? <ServersPage model={servers} locale={locale} onCreate={() => navigate('create')} onOpen={openServer} />
+        : route === 'secrets' ? <SecretsPage request={request} locale={locale} />
         : route === 'dashboard' ? <Dashboard request={request} locale={locale} />
         : route === 'traces' ? <TracesPage request={request} />
         : route === 'metrics' || route === 'queue' ? <MetricsPage key={route} request={request} queueOnly={route === 'queue'} />

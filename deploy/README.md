@@ -17,6 +17,8 @@ Run `make help` from the repository root. The pinned Rust toolchain includes Cli
 | `make package-chart VERSION=0.5.0` | Package and verify the Helm chart under `dist/`. |
 | `make release VERSION=0.5.0` | Build and verify local image and chart artifacts. Publishing uses the GitHub release workflow. |
 
+Cargo generates the FILE Relay Rust bindings during `make build`, `make build-rust`, and container builds. The compiler comes from the locked Cargo dependencies, and Cargo regenerates the bindings when the schema changes. [Protobuf schema](../src/relay/proto/transport.proto)
+
 Use `MCPBROKER_CARGO_FEATURES=db-clickhouse,db-bigquery` with the Rust or image build to opt into both drivers.
 The [E2E runner](../use-cases/autonomy-operations/README.md#run-verification) is available through
 `make e2e-k8s` and `make e2e-docker`. After preparing the Colima Gateway and fixture images, run a
@@ -54,7 +56,11 @@ Configure the public certificate in `server.tls.certificate_base64` and referenc
 
 Each runtime `secret_ref` names an environment variable. Supply credentials through the process environment or `--env-file`. Helm selects the role bundle source through `secrets.provider`, mounts the bundle at `/var/secret/mcpbroker/env`, and passes that file at startup.
 
-`storage.provider` selects `SQLite` or `Postgres`, and `cache.provider` selects `Memory` or `Redis`. SQLite defaults to `/opt/mcpbroker/.sqlite/mcpbroker.db`. To keep using an existing database, set `storage.sqlite.url` to the file path inside the current mount. PostgreSQL uses `storage.postgres.username` and `storage.postgres.secret_ref`. Redis mode uses a Redis Cluster and caches public OIDC discovery metadata and JWKS. `cache.memory.ttl` sets the broker's OIDC metadata lifetime with either backend. The other Memory settings control local cache capacity and eviction. Supply the selected cache's credentials in each managed workload's environment.
+Create a named VMS Secret in the console and select it with `spec.secretRef`. Configure `broker.master_key` on the management API as a Base64-encoded 32-byte key, for example through the role bundle as `BROKER__MASTER_KEY`. The API encrypts each stored value with AES-GCM. During deployment reconciliation it materializes a single dotenv file. Set `broker.secret_mount_dir` to the mount directory. The Broker reads `<secretRef>.env` from that directory, which defaults to `/run/secrets/mcpbroker/broker`.
+
+Kubernetes projects the file from a workload Secret with a single key and a read-only `subPath` mount. Docker bind-mounts a read-only copy from `broker.deploy.state_dir`, which must be visible to the Docker daemon. Host mode uses the resolved path directly. The Broker processes the dotenv values as credentials and configuration overrides. Use uppercase segments such as `BROKER__ALLOWED_ORIGINS__0` for an array entry.
+
+`storage.provider` selects `SQLite` or `Postgres`, and `cache.provider` selects `Memory` or `Redis`. Initialize an empty database with the current migration baseline. SQLite defaults to `/opt/mcpbroker/.sqlite/mcpbroker.db`, and `storage.sqlite.url` selects a different path. PostgreSQL uses `storage.postgres.username` and `storage.postgres.secret_ref`. Redis mode uses a Redis Cluster and caches public OIDC discovery metadata and JWKS. `cache.memory.ttl` sets the broker's OIDC metadata lifetime with either backend. The other Memory settings control local cache capacity and eviction. Supply the selected cache's credentials in each managed workload's environment.
 
 The `MCPBROKER__` prefix and double underscores address nested configuration keys, for example `MCPBROKER__STORAGE__POSTGRES__MAX_CONNECTIONS=20`.
 
@@ -97,17 +103,33 @@ mcpbroker -c etc/mcpbroker.yaml relay --server
 
 Both roles accept the same YAML with a `relayer` section. Place upstreams, relay peers and command policies under `relayer.backends`. A backend accepts the fields defined for its kind. Each command backend requires an explicit execution policy to grant host commands.
 
-A call, SQL, or command step selects a backend through `spec.backend_ref`. On an API backend, `endpoint` is the target URL and `transport` is either `local` or the name of a `kind: relay` backend such as `relay-bridge`. Omitting API transport selects a direct connection. Commands require an explicit transport. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
+A call, SQL, or command step selects a backend through `spec.backendRef`. On an API backend, `api.endpoint` is the target URL and `tunnelRef` is either `local` or the name of a `kind: relay` backend such as `relay-bridge`. Omitting the API tunnel selects a direct connection. Commands require an explicit tunnel. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
 
-The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The Broker authenticates to the relay using the relay backend's `endpoint`, `tls` and `auth`. For file-queue and other JSON-RPC routing, configure target TLS and authentication on the connection owner in `relayer.backends`. A remote command's manifest `file_max_bytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
+The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The relay backend declares `tunnel.type`, `tunnel.endpoint`, and `tls`. Its `auth` supplies Relay credentials. For file-queue and other JSON-RPC routing, configure target TLS and authentication on the connection owner in `relayer.backends`. A remote command's manifest `fileMaxBytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
 
-PostgreSQL, MongoDB, and native ClickHouse backends support `transport: relay-bridge` with `relay_protocol: FILE`. The Broker runs the database driver and validates the pipeline ACL. On the host Relay Server, register a backend with the same name and exact host and port.
+Each FILE tunnel selects its Bridge through its own endpoint. A `file://` URI selects the Bridge socket `bridge.sock` in the mailbox directory shared by the Broker and Bridge on the same OS. The mailbox defaults to `file:///var/run/mcpbroker/relay/file_q`. Use the Bridge's HTTP(S) URL when the Broker reaches it over the network. Configure the VM and host mailbox paths on that Bridge and its Relay Server.
+
+```yaml
+backends:
+  - name: relay-bridge
+    kind: relay
+    tunnel:
+      type: FILE
+      endpoint: file:///workspace/mailbox
+      tls:
+        mode: PSK
+        psk_secret_ref: relay-file-psk
+```
+
+PostgreSQL, MongoDB, and native ClickHouse backends support `tunnelRef: relay-bridge` with `tunnel.type: FILE`. The Broker runs the database driver and validates the pipeline ACL. On the host Relay Server, register a backend with the same name and exact host and port.
 
 ```yaml
 relayer:
   transport:
     type: FILE
     file:
+      mode: PSK
+      psk_secret_ref: relay-file-psk
       mbox_vm_path: /workspace/mailbox
       mbox_host_path: /srv/broker/mailbox
   backends:
@@ -122,11 +144,9 @@ For ClickHouse MCP over HTTP, configure a `kind: call` step with a `kind: api` b
 
 For CONNECT, set `relayer.transport.type: CONNECT` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. The final server allows CONNECT only to HTTPS origins listed in `relayer.backends`. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [CONNECT scenario](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
 
-Relay backends default to `relay_protocol: FILE` for the file queue. For CONNECT, set `transport` to the relay backend with `relay_protocol: CONNECT`. The upstream or command backend's `endpoint` supplies the approved HTTPS target. Its `tls` and `auth` apply to the target connection. Certificate verification is required. `ca_cert` and `client_cert` accept PEM data, and `client_key` accepts PEM or an approved environment variable name. When given, `server_name` must match the endpoint host. HTTPS CONNECT uses system TLS trust on both hops. Use an HTTP CONNECT listener for custom target TLS. [CONNECT command verifier](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
+A CONNECT tunnel uses an `https://` proxy endpoint with mode `TLS` or `MTLS`. The Broker verifies the proxy with `tls.caCert` and `tls.certVerify: true`. For `MTLS`, it loads the certificate file at `tls.clientCert` and resolves the PEM private key through `tls.clientKeyEnv`. Configure the Relay's TLS listener or terminating gateway to require a client certificate for mutual authentication. Mode `NONE` uses an `http://` proxy endpoint in development. The target backend's URL, `tls`, and `auth` still control the HTTPS connection inside the tunnel.
 
-FILE Relay uses binary records for both RPC and TCP. Every record starts with the four-byte magic `MBQ1`, a one-byte type, and a 32-bit big-endian payload length. Mailbox payloads are authenticated and encrypted. The RPC request and response files are `app.log` and `app.out`, with byte offsets in `app.idx` and `app.out.idx`. To upgrade an existing textual queue, drain pending requests, stop both peers, and archive the old logs and offsets together.
-
-In mailbox mode the key from `relayer.transport.file.secret_ref` takes precedence over `MCP_RELAY_QUEUE_KEY`. With neither set, the host provisions `.git/objects/k/relay.queue-key` under the root mailbox. The Bridge waits for this file. Use the same key on both peers when the VM mounts only a child workspace.
+After the HTTP CONNECT handshake, MCPBroker peers stream the same length-delimited Protobuf TCP frames used by FILE. FILE stores its RPC and TCP frames on the shared volume. Mode `PSK` protects FILE records with AES-GCM. For a VMS, set `tls.pskSecretEnv: RELAY_PSK` and add `RELAY_PSK` to the named console Secret selected by `spec.secretRef`. The Broker and Bridge confirm they have the same key without sending the key itself. Configure the matching value on the Relay Bridge and Server through `relayer.transport.file.psk_secret_ref`. A Kubernetes Relay can read the `key` entry at `/var/run/secrets/mcpbroker/<secret-name>/key`. With mode `NONE`, both peers read and write plaintext Protobuf. Start with an empty mailbox when changing the format or key. [Protobuf schema](../src/relay/proto/transport.proto)
 
 To inspect a live request or response queue, run the relay console with the same key configuration. It prints one JSON record per line. Add `--no-follow` to read the requested tail and exit.
 
@@ -163,7 +183,7 @@ The [troubleshooting catalog](../use-cases/autonomy-operations/#mcp-server-catal
 
 ### Remote MCP tool wrappers
 
-Use a `proxy` pipeline step to call a tool on a named upstream backend. Set `transport: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `strip_meta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
+Use a `call` pipeline step to call a tool on a named upstream backend. Set `tunnelRef: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `api.stripMeta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
 
 ### Native tool file transfer
 
@@ -187,7 +207,7 @@ VALUES (
     'httpbin-sql',
     'migration',
     1,
-    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":[{"name":"httpbin","kind":"api","endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}],"nativeTools":[{"backend_ref":"httpbin"}]}}'
+    '{"apiVersion":"mcpbroker.io/v1","kind":"VirtualMCPServer","metadata":{"name":"httpbin-sql","annotations":{"mcpbroker.io/description":"HTTPBin UUID generation"}},"spec":{"deployment":"host","backends":[{"name":"httpbin","kind":"api","api":{"endpoint":"https://httpbin.org","openapi":{"openapi":"3.0.3","info":{"title":"HTTPBin","version":"1.0.0"},"paths":{"/uuid":{"get":{"operationId":"getUuid","responses":{"200":{"description":"Generated UUID"}}}}}}}}],"nativeTools":[{"backendRef":"httpbin"}]}}'
 )
 ON CONFLICT (name_key) DO UPDATE SET
     desired_generation = excluded.desired_generation,

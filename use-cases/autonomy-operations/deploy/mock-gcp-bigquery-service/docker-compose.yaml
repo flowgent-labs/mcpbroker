@@ -1,5 +1,8 @@
 services:
   mock-gcp-bigquery-service:
     profiles: [live-troubleshooting]
-    image: mcpbroker-mock-gcp-bigquery-service:local
-    build: .
+    image: ${MCPBROKER_E2E_MOCK_GCP_BIGQUERY_SERVICE_IMAGE:?resolve the E2E image catalog}
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${MCPBROKER_E2E_PYTHON_IMAGE:?resolve the E2E image catalog}

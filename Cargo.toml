@@ -9,7 +9,6 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-aes = "0.8"
 aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
@@ -17,18 +16,17 @@ authguard-sdk-rust = { git = "https://github.com/wl4g/authguard.git", rev = "5d1
 axum = "0.8"
 base64 = "0.22"
 bollard = "0.18"
-cbc = "0.1"
 cel-interpreter = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 clickhouse = { package = "clickhouse-native-rs", version = "=2.24.1", default-features = false, features = ["tokio_io", "tls-rustls"] }
 dotenvy = "0.15"
+config = { version = "0.15", default-features = false }
 fs2 = "0.4"
 futures = "0.3"
 google-cloud-auth = { version = "1.20", default-features = false }
 google-cloud-bigquery = "0.21"
 hex = "0.4"
-hmac = "0.12"
 hashlink = "0.10"
 humantime-serde = "1"
 http-body-util = "0.1"
@@ -51,6 +49,7 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = ["
 opentelemetry_sdk = "0.32"
 percent-encoding = "2"
 polyglot-sql = { version = "=0.14.4", default-features = false, features = ["generate", "semantic"] }
+prost = "0.14"
 redis = { version = "=1.2.2", default-features = false, features = ["cluster-async", "tokio-rustls-comp"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart", "http2"] }
@@ -63,7 +62,6 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "any", "sqlite", "derive"] }
 tar = "0.4"
-subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

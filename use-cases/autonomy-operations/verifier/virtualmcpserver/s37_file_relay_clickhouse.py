@@ -6,7 +6,7 @@ from pathlib import Path
 from secrets import token_hex
 from uuid import uuid4
 
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.host import Host
 from util.kubernetes import ScenarioRelease
 
@@ -16,10 +16,9 @@ class E2ES37FileRelayClickHouseVerifier(BaseVerifier):
         self.release = ScenarioRelease(context.root, context.timeout)
         self.release.namespace = f"mcpbroker-file-ch-{uuid4().hex[:8]}"
         self.release.open()
-        self.broker_image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
-        clickhouse_image = os.getenv("MCPBROKER_E2E_CLICKHOUSE_IMAGE",
-                                    "registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6")
-        mcp_image = "ghcr.io/clickhouse/mcp-clickhouse:0.7"
+        self.broker_image = E2EImagesDefinitions.reference("mcpbroker")
+        clickhouse_image = E2EImagesDefinitions.reference("clickhouse-native")
+        mcp_image = E2EImagesDefinitions.reference("clickhouse-mcp")
         for image in (clickhouse_image, mcp_image, self.broker_image):
             self.release.upload_image(image)
         self.run_id = token_hex(12)
@@ -48,7 +47,9 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
         ) + "/mcp"
         self.mailbox = self.release.work / "mailbox"
         self.mailbox.mkdir(mode=0o700)
-        vm_mailbox = {"mbox_vm_path": "/workspace/mailbox", "poll_interval": "25ms"}
+        psk = token_hex(32)
+        vm_mailbox = {"mbox_vm_path": "/workspace/mailbox", "poll_interval": "25ms",
+                      "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
         server = self.release.work / "server.json"
         server_port = Host.available_port()
         server.write_text(json.dumps({
@@ -61,14 +62,15 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
         binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         env = {name: value for name, value in os.environ.items()
                if not name.startswith("MCPBROKER__") and name != "MCP_RELAY_QUEUE_KEY"}
+        env["relay-file-psk"] = psk
         log = self.release.stack.enter_context((context.evidence / "file-relay-server.log").open("w"))
         self.release.stack.enter_context(Host.service(
             [binary, "-c", server, "relay", "--server"], server_port, env=env, cwd=self.release.work, log=log,
         ))
-        self._deploy_broker(vm_mailbox)
+        self._deploy_broker(vm_mailbox, psk)
         self.endpoint = self.release.start_forward("deployment/file-relay-broker", 8080) + "/mcp"
 
-    def _deploy_broker(self, vm_mailbox):
+    def _deploy_broker(self, vm_mailbox, psk):
         name = "file-relay-broker"
         labels = {"app": name}
         config = {
@@ -80,10 +82,13 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
             "manifest.json": {
                 "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
                 "spec": {
+                    "secretRef": "file-relay-credentials",
                     "backends": [
-                        {"name": "bridge", "kind": "relay", "relay_protocol": "FILE", "endpoint": "http://127.0.0.1:8081/"},
-                        {"name": "warehouse", "kind": "api", "transport": "bridge",
-                         "endpoint": "http://clickhouse-mcp.invalid/mcp"},
+                        {"name": "bridge", "kind": "relay",
+                         "tunnel": {"type": "FILE", "endpoint": "file:///workspace/mailbox"},
+                         "tls": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}},
+                        {"name": "warehouse", "kind": "api", "api": {"endpoint": "http://clickhouse-mcp.invalid/mcp"},
+                         "tunnelRef": "bridge"},
                     ],
                     "virtualTools": [{"name": "read_failed_jobs", "pipeline": [
                         {"id": "query", "kind": "jq", "spec": {"from": "$input", "expr": json.dumps(
@@ -91,7 +96,7 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
                             "WHERE status = 'failed' ORDER BY version_id DESC LIMIT 100"
                         )}},
                         {"id": "result", "kind": "call", "spec": {
-                            "backend_ref": "warehouse", "tool": "run_query", "vars": {"query": "$query"}, "timeout": "25s",
+                            "backendRef": "warehouse", "tool": "run_query", "vars": {"query": "$query"}, "timeout": "25s",
                         }},
                         {"id": "done", "kind": "return", "spec": {"from": "$result"}},
                     ]}],
@@ -103,9 +108,14 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
             ("broker", 8080, ["broker", "--manifest", "/etc/fixture/manifest.json"]),
             ("bridge", 8081, ["relay", "--bridge"]),
         ):
-            mounts = [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True}]
+            mounts = [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True},
+                      {"name": "mailbox", "mountPath": "/workspace/mailbox", "readOnly": role == "broker"}]
             if role == "bridge":
-                mounts.append({"name": "mailbox", "mountPath": "/workspace/mailbox"})
+                mounts.append({"name": "relay-psk", "mountPath": "/var/run/secrets/mcpbroker/relay-file-psk",
+                               "readOnly": True})
+            else:
+                mounts.append({"name": "credentials", "mountPath": "/run/secrets/mcpbroker/broker/file-relay-credentials.env",
+                               "subPath": "credentials.env", "readOnly": True})
             containers.append({
                 "name": role, "image": self.broker_image, "imagePullPolicy": "Never",
                 "args": ["-c", f"/etc/fixture/{role}.json", *args], "volumeMounts": mounts,
@@ -114,6 +124,10 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
         self.release.apply(
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
              "data": {key: json.dumps(value) for key, value in config.items()}},
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
+             "stringData": {"key": psk}},
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "file-relay-credentials"},
+             "stringData": {"credentials.env": f"RELAY_PSK={psk}\n"}},
             {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name},
              "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Egress"]}},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
@@ -122,6 +136,9 @@ GRANT SELECT ON relay_fixture.job_runs TO report_reader;
                  "securityContext": {"runAsUser": os.getuid(), "runAsGroup": os.getgid()},
                  "containers": containers,
                  "volumes": [{"name": "config", "configMap": {"name": name}},
+                             {"name": "relay-psk", "secret": {"secretName": "relay-file-psk"}},
+                             {"name": "credentials", "secret": {"secretName": "file-relay-credentials",
+                                 "items": [{"key": "credentials.env", "path": "credentials.env"}]}},
                              {"name": "mailbox", "hostPath": {"path": str(self.mailbox), "type": "Directory"}}],
              }}}},
         )

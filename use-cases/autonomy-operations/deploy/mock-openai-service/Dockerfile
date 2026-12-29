@@ -1,4 +1,4 @@
-ARG PYTHON_IMAGE=python:3.12.12-slim-bookworm
+ARG PYTHON_IMAGE
 FROM ${PYTHON_IMAGE}
 WORKDIR /service
 COPY source/server.py source/mock-resps.json ./

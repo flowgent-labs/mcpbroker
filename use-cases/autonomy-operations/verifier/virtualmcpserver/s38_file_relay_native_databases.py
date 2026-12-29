@@ -10,7 +10,7 @@ from secrets import token_hex
 
 import yaml
 
-from util.context import Mcp
+from verifier.context import E2EImagesDefinitions, Mcp
 from util.host import Host
 from util.kubernetes import Kubernetes
 from verifier.virtualmcpserver.s34_database_queries import E2ES34DatabaseQueriesVerifier
@@ -20,15 +20,15 @@ class E2ES38FileRelayNativeDatabasesVerifier(E2ES34DatabaseQueriesVerifier):
     def deploy(self, context):
         super().deploy(context)
         self.passwords["clickhouse"] = token_hex(18)
-        self.start_database("clickhouse", os.getenv("MCPBROKER_E2E_CLICKHOUSE_IMAGE",
-                            "registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6"), 9000,
+        self.start_database("clickhouse", E2EImagesDefinitions.reference("clickhouse-native"), 9000,
                             {"CLICKHOUSE_USER": "fixture_admin", "CLICKHOUSE_DB": "operations",
                              "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}, "CLICKHOUSE_PASSWORD")
         self.image = os.getenv("MCPBROKER_E2E_NATIVE_DB_IMAGE",
-                              os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local"))
+                              E2EImagesDefinitions.reference("mcpbroker"))
         self.release.upload_image(self.image)
 
     def init(self, context):
+        self.relay_psk = token_hex(32)
         self.seed_postgres()
         self.seed_mongo()
         self.seed_clickhouse()
@@ -48,11 +48,12 @@ class E2ES38FileRelayNativeDatabasesVerifier(E2ES34DatabaseQueriesVerifier):
                 if backend["kind"] == "database":
                     targets[backend["name"]] = {"kind": "database", "endpoint": f"tcp://127.0.0.1:{forward}"}
                 else:
-                    backend["endpoint"] = "http://127.0.0.1:8080/"
+                    backend["tunnel"]["endpoint"] = "http://127.0.0.1:8080/"
 
         self.mailbox = self.release.work / "mailbox"
         self.mailbox.mkdir(mode=0o700)
-        vm_file = {"mbox_vm_path": "/workspace/mailbox", "poll_interval": "15ms"}
+        vm_file = {"mbox_vm_path": "/workspace/mailbox", "poll_interval": "15ms",
+                   "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
         self.start_host_relay(targets, vm_file, context)
         self.deploy_brokers(manifests, credentials, vm_file)
 
@@ -71,12 +72,13 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
         credentials = {}
         for backend in manifest["spec"]["backends"]:
             if backend["kind"] == "database":
-                backend["endpoint"] = f"tcp://127.0.0.1:{port}"
-                credentials[backend["auth"]["password_env"]] = self.passwords["clickhouse"]
+                backend["database"]["endpoint"] = f"tcp://127.0.0.1:{port}"
+                credentials[backend["auth"]["passwordRef"]] = self.passwords["clickhouse"]
         return manifest, credentials
 
     def start_host_relay(self, targets, vm_file, context):
         config = self.release.work / "tcp-relay.json"
+        self.relay_config = config
         port = Host.available_port()
         config.write_text(json.dumps({
             "logging": {"mode": "JSON", "level": "info,mcpbroker_relay::transport::file_queue::stream=debug"},
@@ -89,6 +91,7 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
         log = self.release.stack.enter_context(self.server_log.open("w"))
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("MCPBROKER__") and key != "MCP_RELAY_QUEUE_KEY"}
+        env["relay-file-psk"] = self.relay_psk
         self.release.stack.enter_context(Host.service(
             [self.binary, "-c", config, "relay", "--server"], port, env=env, log=log, cwd=self.release.work,
         ))
@@ -105,7 +108,9 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
             return {"name": role, "image": self.image, "imagePullPolicy": "Never", "args": args,
                     "readinessProbe": {"httpGet": {"path": "/healthz", "port": port}, "periodSeconds": 1}}
         bridge = container("bridge", ["-c", "/etc/fixture/bridge.json", "relay", "--bridge"], 8080)
-        bridge["volumeMounts"] = [*mounts, {"name": "mailbox", "mountPath": "/workspace/mailbox"}]
+        bridge["volumeMounts"] = [*mounts, {"name": "mailbox", "mountPath": "/workspace/mailbox"},
+                                  {"name": "relay-psk", "mountPath": "/var/run/secrets/mcpbroker/relay-file-psk",
+                                   "readOnly": True}]
         containers = [bridge]
         ports = {}
         for port, (dialect, manifest) in enumerate(manifests.items(), 8081):
@@ -114,15 +119,21 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
                 "server": {"broker": {"bind": f"0.0.0.0:{port}"}},
                 "logging": {"level": "info,mcpbroker_runtime::pipeline::database::relay=debug"},
             })
+            manifest["spec"]["secretRef"] = name
             config[f"{dialect}-manifest.json"] = json.dumps(manifest)
             broker = container(dialect, ["-c", f"/etc/fixture/{dialect}.json", "broker", "--manifest",
                                           f"/etc/fixture/{dialect}-manifest.json"], port)
-            broker["volumeMounts"] = mounts
-            broker["envFrom"] = [{"secretRef": {"name": name}}]
+            broker["volumeMounts"] = [*mounts, {
+                "name": "credentials", "mountPath": f"/run/secrets/mcpbroker/broker/{name}.env",
+                "subPath": "credentials.env", "readOnly": True,
+            }]
             containers.append(broker)
+        dotenv = "".join(f"{key}={value}\n" for key, value in {**credentials, "RELAY_PSK": self.relay_psk}.items())
         self.release.apply(
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": config},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name}, "stringData": credentials},
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name}, "stringData": {"credentials.env": dotenv}},
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
+             "stringData": {"key": self.relay_psk}},
             {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name},
              "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Egress"]}},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
@@ -131,7 +142,10 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
                  "securityContext": {"runAsUser": os.getuid(), "runAsGroup": os.getgid()},
                  "containers": containers,
                  "volumes": [{"name": "config", "configMap": {"name": name}},
-                             {"name": "mailbox", "hostPath": {"path": str(self.mailbox), "type": "Directory"}}],
+                             {"name": "mailbox", "hostPath": {"path": str(self.mailbox), "type": "Directory"}},
+                             {"name": "relay-psk", "secret": {"secretName": "relay-file-psk"}},
+                             {"name": "credentials", "secret": {"secretName": name,
+                                 "items": [{"key": "credentials.env", "path": "credentials.env"}]}}],
              }}}},
         )
         self.release.cmd("rollout", "status", f"deployment/{name}", "--timeout=240s", timeout=245)
@@ -160,12 +174,10 @@ GRANT SELECT ON operations.job_runs TO mcp_reader;
     def verify_queue(self):
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("MCPBROKER__") and key != "MCP_RELAY_QUEUE_KEY"}
-        command = [self.binary, "console", "relay"]
+        env["relay-file-psk"] = self.relay_psk
+        command = [self.binary, "-c", self.relay_config, "console", "relay"]
         requests = self.mailbox / "app.log"
         responses = self.mailbox / "app.out"
-        for path in (requests, responses):
-            with path.open("rb") as queue:
-                assert queue.read(4) == b"MBQ1", path
         decoded = subprocess.run([*command, "--tail", "1", "--no-follow", responses],
                                  cwd=self.release.work, env=env, check=True, capture_output=True, text=True)
         assert json.loads(decoded.stdout)["jsonrpc"] == "2.0", decoded.stdout

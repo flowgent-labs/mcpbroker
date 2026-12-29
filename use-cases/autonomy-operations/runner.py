@@ -15,7 +15,7 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from util.context import BaseVerifier, Context
+from verifier.context import BaseVerifier, VerificationContext
 from util.docker import Docker
 from util.kubernetes import KubernetesCleaner, ScenarioRelease
 from util.report import RunReport
@@ -60,6 +60,7 @@ class Runner:
                 raise ValueError(f"Scenario {item['number']} must use an s{item['number']}_ verifier module")
             registered.add(source)
         files = {path.relative_to(self.case) for path in (self.case / "verifier").rglob("*.py") if path.name != "__init__.py"}
+        files.discard(Path("verifier/context.py"))
         if files != registered:
             raise ValueError(f"Verifier files must match the catalog. Unexpected: {sorted(files - registered)}. "
                              f"Missing: {sorted(registered - files)}")
@@ -95,7 +96,7 @@ class Runner:
             verifier_type = getattr(importlib.import_module(module), name)
             if not issubclass(verifier_type, BaseVerifier):
                 raise TypeError(f"{name} must extend BaseVerifier")
-            context = Context(self.case, scenario.get("server"), evidence, timeout=args.timeout,
+            context = VerificationContext(self.case, scenario.get("server"), evidence, timeout=args.timeout,
                               round_number=number, build_images=not args.skip_image_build)
             verifier = verifier_type(context)
             result["steps"] = verifier.steps

@@ -497,11 +497,7 @@ impl ControlPlane {
         }
         self.record_workload(desired, "provisioning", None, None)
             .await?;
-        let started = self
-            .deployers
-            .select(desired.spec.deployment)
-            .start(desired, &self.config)
-            .await;
+        let started = self.start_workload(desired).await;
         match started {
             Ok(endpoint) => {
                 self.store

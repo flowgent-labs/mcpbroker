@@ -19,8 +19,8 @@ use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::handler::{
-    console_settings, create, delete, details, list, operations, preview, resources, telemetry,
-    ControlPlane,
+    console_settings, create, delete, details, list, operations, preview, resources, secrets,
+    telemetry, ControlPlane,
 };
 
 pub(super) fn routes(
@@ -38,6 +38,7 @@ pub(super) fn routes(
     )?;
     let router = Router::new()
         .route("/servers", get(list).post(create))
+        .route("/secrets", get(secrets::list).post(secrets::create))
         .route("/servers/{name}", get(details).delete(delete))
         .route(
             "/servers/{name}/manifest",

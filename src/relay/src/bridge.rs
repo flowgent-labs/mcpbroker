@@ -5,7 +5,7 @@ use axum::{
     body::to_bytes,
     extract::{Path, Request, State},
     http::{header, StatusCode},
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -16,8 +16,12 @@ use mcpbroker_common::{
         metrics::{self, Metrics},
         trace,
     },
-    config::{RelayConfig, Secrets, TransportKind},
-    model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+    config::{FileQueueConfig, RelayConfig, Secrets, TransportKind},
+    model::{
+        rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+        FilePsk, TunnelTlsMode, DEFAULT_FILE_TUNNEL_ENDPOINT, FILE_TUNNEL_ENDPOINT_HEADER,
+        FILE_TUNNEL_MODE_HEADER, FILE_TUNNEL_PSK_HEADER,
+    },
     route::server::serve,
 };
 use tracing::Instrument as _;
@@ -53,7 +57,10 @@ pub async fn run(config: &RelayConfig, secrets: &Secrets, metrics: Arc<Metrics>)
             .layer(middleware::from_fn_with_state(metrics, metrics::record));
         return serve(router, config.bridge.listen).await;
     }
-    let proxy = transport::provider(config, secrets)?.proxy().await?;
+    let file = &config.transport.file;
+    let provider = transport::provider(config, secrets)?;
+    let psk = provider.psk_confirmation()?;
+    let proxy = provider.proxy().await?;
     if let Some(streams) = proxy.streams() {
         streams.prepare().await?;
     }
@@ -65,8 +72,124 @@ pub async fn run(config: &RelayConfig, secrets: &Secrets, metrics: Arc<Metrics>)
         .route("/mcp/tcp/{backend}", post(tcp_request))
         .route("/healthz", get(|| async { "ok" }))
         .with_state((proxy, metrics.clone()))
+        .layer(middleware::from_fn_with_state(
+            (file.clone(), psk),
+            file_tunnel,
+        ))
         .layer(middleware::from_fn_with_state(metrics, metrics::record));
+    #[cfg(unix)]
+    if let Some(path) = &config.transport.file.mbox_vm_path {
+        let unix = UnixBridgeListener::bind(path.join(mcpbroker_common::model::FILE_BRIDGE_SOCKET))
+            .await?;
+        tokio::try_join!(serve(router.clone(), config.bridge.listen), async {
+            axum::serve(unix, router).await?;
+            Ok::<(), anyhow::Error>(())
+        })?;
+        return Ok(());
+    }
     serve(router, config.bridge.listen).await
+}
+
+async fn file_tunnel(
+    State((config, psk)): State<(FileQueueConfig, Option<FilePsk>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let expected_endpoint = config
+        .mbox_vm_path
+        .as_deref()
+        .and_then(|path| reqwest::Url::from_file_path(path).ok());
+    let endpoint = expected_endpoint
+        .as_ref()
+        .map_or(DEFAULT_FILE_TUNNEL_ENDPOINT, reqwest::Url::as_str);
+    if headers.contains_key(FILE_TUNNEL_ENDPOINT_HEADER)
+        || headers.contains_key(FILE_TUNNEL_MODE_HEADER)
+    {
+        let key_matches = match config.mode {
+            TunnelTlsMode::Psk => psk.as_ref().is_some_and(|key| {
+                headers
+                    .get(FILE_TUNNEL_PSK_HEADER)
+                    .is_some_and(|value| key.confirms(value))
+            }),
+            _ => !headers.contains_key(FILE_TUNNEL_PSK_HEADER),
+        };
+        if headers
+            .get(FILE_TUNNEL_ENDPOINT_HEADER)
+            .is_some_and(|value| value != endpoint)
+            || headers
+                .get(FILE_TUNNEL_MODE_HEADER)
+                .is_none_or(|value| value != config.mode.as_str())
+            || !key_matches
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                "FILE tunnel does not match the Bridge configuration",
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
+}
+
+#[cfg(unix)]
+struct UnixBridgeListener {
+    listener: tokio::net::UnixListener,
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl UnixBridgeListener {
+    async fn bind(path: std::path::PathBuf) -> Result<Self> {
+        use std::{io::ErrorKind, os::unix::fs::FileTypeExt};
+
+        match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => {
+                anyhow::ensure!(
+                    metadata.file_type().is_socket(),
+                    "FILE Bridge socket path is occupied"
+                );
+                match tokio::net::UnixStream::connect(&path).await {
+                    Ok(_) => anyhow::bail!("FILE Bridge socket already has a listener"),
+                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                        tokio::fs::remove_file(&path).await?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let listener = tokio::net::UnixListener::bind(&path).context("bind FILE Bridge socket")?;
+        Ok(Self { listener, path })
+    }
+}
+
+#[cfg(unix)]
+impl axum::serve::Listener for UnixBridgeListener {
+    type Io = tokio::net::UnixStream;
+    type Addr = tokio::net::unix::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.listener.accept().await {
+                Ok(connection) => return connection,
+                Err(error) => tracing::warn!(%error, "accept FILE Bridge socket"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixBridgeListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 async fn tcp_request(

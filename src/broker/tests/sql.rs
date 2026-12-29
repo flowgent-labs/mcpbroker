@@ -36,7 +36,7 @@ kind: VirtualMCPServer
 metadata: {name: clickhouse-test}
 spec:
   backends:
-    - {name: warehouse, kind: database, dialect: clickhouse, host: localhost}
+    - {name: warehouse, kind: database, database: {dialect: clickhouse, host: localhost}}
 "#;
         let error = Manifest::parse(manifest).err().unwrap();
         assert!(format!("{error:#}").contains("requires Cargo feature db-clickhouse"));
@@ -54,22 +54,23 @@ spec:
   backends:
     - name: database
       kind: database
-      dialect: postgres
-      host: localhost
-      port: 5432
-      database: warehouse
+      database:
+        dialect: postgres
+        database: warehouse
+        host: localhost
+        port: 5432
+        maxConnections: 3
+        connectTimeout: 2s
+        idleTimeout: 30s
       auth: {mode: password, username: reader, secretRef: FIXTURE_PASSWORD}
-      max_connections: 3
-      connect_timeout: 2s
-      idle_timeout: 30s
-  sql_acls:
+  sqlAcls:
     - {name: readonly, expr: "sql.verb == 'select'"}
   virtualTools:
     - name: query
       pipeline:
         - id: rows
           kind: sql
-          spec: {backend_ref: database, sql_acl: readonly, query: 'SELECT 1'}
+          spec: {backendRef: database, sqlAclRef: readonly, query: 'SELECT 1'}
         - id: done
           kind: return
           spec: {from: '$rows'}
@@ -77,16 +78,21 @@ spec:
     Manifest::parse(manifest).unwrap();
     for (before, after, expected) in [
         (
-            "      dialect: postgres
+            "        dialect: postgres
 ",
             "",
-            "requires dialect",
+            "missing field `dialect`",
         ),
-        ("sql_acl: readonly", "sql_acl_ref: missing", "unknown ACL"),
+        ("sqlAclRef: readonly", "sqlAclRef: missing", "unknown ACL"),
         (
-            "sql_acl: readonly",
-            "sql_acl: readonly, sql_acl_ref: readonly",
-            "duplicate field",
+            "sqlAclRef: readonly",
+            "sqlAclRef: readonly, sqlAclRef: readonly",
+            "duplicate entry",
+        ),
+        (
+            "sqlAclRef: readonly",
+            "sql_acl_ref: readonly",
+            "unknown field",
         ),
         ("sql.verb == 'select'", "sql.verb ???", "invalid ACL"),
         (
@@ -95,13 +101,13 @@ spec:
             "sql requires a query string",
         ),
         (
-            "max_connections: 3",
-            "max_connections: 0",
+            "maxConnections: 3",
+            "maxConnections: 0",
             "max_connections must be positive",
         ),
         (
-            "connect_timeout: 2s",
-            "connect_timeout: 0s",
+            "connectTimeout: 2s",
+            "connectTimeout: 0s",
             "connect_timeout must be positive",
         ),
     ] {

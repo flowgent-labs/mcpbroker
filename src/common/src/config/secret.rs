@@ -8,6 +8,15 @@ pub struct Secrets {
 }
 
 impl Secrets {
+    pub(super) fn overlay(&self, entries: &BTreeMap<String, String>) -> Self {
+        let mut environment = self
+            .environment
+            .clone()
+            .unwrap_or_else(|| std::env::vars().collect());
+        environment.extend(entries.clone());
+        Self::from_environment(environment)
+    }
+
     pub fn from_environment(environment: BTreeMap<String, String>) -> Self {
         Self {
             environment: Some(environment),

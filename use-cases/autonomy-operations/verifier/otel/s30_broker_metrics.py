@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from time import sleep
 
-from util.context import BaseVerifier, Http, Mcp
+from verifier.context import BaseVerifier, Http, Mcp
 from util.prometheus import Prometheus
 
 

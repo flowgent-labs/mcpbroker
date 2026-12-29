@@ -27,7 +27,7 @@ The backend's `transport` selects `local` or a named channel such as `relay-brid
 
 The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. ClickHouse tools take an explicit database and table, such as `etl_dev.job_runs`.
 
-Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json`.
+Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json` and an `image` selected from the shared catalog.
 
 ## Run verification
 
@@ -38,7 +38,16 @@ python3 use-cases/autonomy-operations/runner.py --scenario clickhouse-settlement
 python3 use-cases/autonomy-operations/runner.py --rounds 3 --skip-image-build --cleanup-after-run
 ```
 
-Use `docker compose -f deploy/docker-compose.yaml up -d` in this directory to start the stack separately. The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
+To start the Compose stack separately, resolve the image catalog from this directory.
+
+```sh
+image_env=$(mktemp)
+python3 verifier/context.py --compose-env > "$image_env"
+MCPBROKER_E2E_RELAY_PSK=$(openssl rand -hex 32) \
+  docker compose --env-file "$image_env" -f deploy/docker-compose.yaml up -d
+```
+
+The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
 
 ### Reports and evidence
 
@@ -85,7 +94,7 @@ Kubernetes runs use fixed, test-owned namespaces so the workloads are easy to fi
 | `e2e-mcpbroker-mock` | Cloud Logging, Cloud Storage and OpenAI fixtures, real ClickHouse and ClickHouse MCP, Flink Operator and the OpenCode repair Job. |
 | `e2e-mcpbroker-gateway` | Dedicated Envoy Gateway installation when the test suite supplies the GatewayClass. An existing externally managed class can also be selected. |
 
-Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Their Relay backends explicitly select `relay_protocol: FILE`, the file-queue default. Scenario 02 selects `CONNECT` in its own manifest. Native tool groups reference OpenAPI files under the catalog's `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
+Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Their Relay backends explicitly select `tunnel.type: FILE`, the file-queue default. Scenario 02 selects `CONNECT` in its own manifest. Native tool groups reference OpenAPI files under the catalog's `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
 
 Scenario 01 deploys V1 first and confirms the parsing failure. It checks that invalid Base64 repair requests leave V1 unchanged. OpenCode then examines the source and logs, writes the V2 source, requests a build and an upload, and applies the reviewed V2 manifest through real `kubectl`. It verifies recovery before deleting the fixture resource. [FlinkDeployment fixture](deploy/mcpbroker-relay-server/config/flink-deployment.yaml)
 

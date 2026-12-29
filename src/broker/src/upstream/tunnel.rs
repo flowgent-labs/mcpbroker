@@ -1,74 +1,87 @@
 use std::time::Duration;
 
-use anyhow::{ensure, Result};
-use mcpbroker_common::model::{url, Backend, BackendTls};
-use reqwest::{header, Client, Proxy};
+use anyhow::Result;
+use mcpbroker_common::model::{url, Backend, BackendTls, RelayTunnel};
+use mcpbroker_relay::ConnectProxy;
+use reqwest::{header, Client, Proxy, Url};
+use tokio::sync::OnceCell;
 
 use super::Credentials;
 
 pub(crate) struct Tunnel {
-    endpoint: String,
-    tls: Option<BackendTls>,
+    relay: RelayTunnel,
+    destination: Url,
+    destination_tls: Option<BackendTls>,
+    secrets: mcpbroker_common::config::Secrets,
     proxy_auth: Credentials,
     auth_client: Client,
-    unauthenticated: Option<Client>,
+    proxy: OnceCell<ConnectProxy>,
+    unauthenticated: Option<OnceCell<Client>>,
 }
 
 impl Tunnel {
-    pub(crate) fn new(relay: &Backend, target_tls: Option<&BackendTls>) -> Result<Self> {
+    pub(crate) fn new(
+        relay: &Backend,
+        destination: &Backend,
+        secrets: &mcpbroker_common::config::Secrets,
+    ) -> Result<Self> {
         let auth = relay.http_auth().cloned().unwrap_or_default();
-        let proxy_tls = relay.tls.as_ref();
-        if url(&relay.endpoint)?.scheme() == "https" {
-            ensure!(
-                !proxy_tls.is_some_and(BackendTls::customized)
-                    && !target_tls.is_some_and(BackendTls::customized),
-                "HTTPS CONNECT requires system TLS trust on both hops; use an HTTP CONNECT listener for custom target TLS"
-            );
-        }
-        let auth_builder = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10));
-        let auth_client = match proxy_tls {
-            Some(tls) => tls.configure(auth_builder)?,
-            None => auth_builder,
-        }
-        .build()?;
-        let unauthenticated = (!auth.configured())
-            .then(|| client(&relay.endpoint, target_tls, header::HeaderMap::new()))
-            .transpose()?;
         Ok(Self {
-            endpoint: relay.endpoint.clone(),
-            tls: target_tls.cloned(),
-            proxy_auth: Credentials::new(auth),
-            auth_client,
-            unauthenticated,
+            relay: relay.relay_tunnel()?.clone(),
+            destination: url(&destination.endpoint)?,
+            destination_tls: destination.tls.clone(),
+            secrets: secrets.clone(),
+            unauthenticated: (!auth.configured()).then(OnceCell::new),
+            proxy_auth: Credentials::with_secrets(auth, secrets),
+            auth_client: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .build()?,
+            proxy: OnceCell::new(),
         })
     }
 
     pub(crate) async fn client(&self) -> Result<Client> {
-        if let Some(client) = &self.unauthenticated {
-            return Ok(client.clone());
+        let proxy = self
+            .proxy
+            .get_or_try_init(|| {
+                ConnectProxy::start(
+                    &self.relay,
+                    &self.destination,
+                    Duration::from_secs(10),
+                    &self.secrets,
+                )
+            })
+            .await?;
+        let endpoint = format!("http://{}", proxy.address());
+        if let Some(cell) = &self.unauthenticated {
+            return Ok(cell
+                .get_or_try_init(|| async {
+                    self.client_with_headers(&endpoint, header::HeaderMap::new())
+                })
+                .await?
+                .clone());
         }
         let mut headers = self.proxy_auth.headers(&self.auth_client).await?;
         if let Some(authorization) = headers.remove(header::AUTHORIZATION) {
             headers.insert(header::PROXY_AUTHORIZATION, authorization);
         }
-        client(&self.endpoint, self.tls.as_ref(), headers)
+        self.client_with_headers(&endpoint, headers)
     }
-}
 
-fn client(endpoint: &str, tls: Option<&BackendTls>, headers: header::HeaderMap) -> Result<Client> {
-    let builder = Client::builder()
-        .no_proxy()
-        .https_only(true)
-        .tls_built_in_native_certs(true)
-        .proxy(Proxy::https(endpoint)?.headers(headers))
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    Ok(match tls {
-        Some(tls) => tls.configure(builder)?,
-        None => builder,
+    fn client_with_headers(&self, endpoint: &str, headers: header::HeaderMap) -> Result<Client> {
+        let builder = Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .tls_built_in_native_certs(true)
+            .proxy(Proxy::https(endpoint)?.headers(headers))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none());
+        Ok(match &self.destination_tls {
+            Some(tls) => tls.configure_with_secrets(builder, &self.secrets)?,
+            None => builder,
+        }
+        .build()?)
     }
-    .build()?)
 }

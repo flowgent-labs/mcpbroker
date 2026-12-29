@@ -7,44 +7,74 @@ metadata:
   annotations:
     mcpbroker.io/description: Read workload state, pod logs, events and Gateway API resources.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tls:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - name: command-exec
       kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # fileMaxBytes: 1048576
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
   virtualTools:
     - name: k8s_basic_deployment_list
       description: List Deployments in an approved namespace.
-      annotations: &id002
+      annotations: &id001
         readOnlyHint: true
-      inputSchema: &id006
+      inputSchema: &id002
         type: object
         properties:
-          namespace: &id007
+          namespace: &id005
             type: string
             maxLength: 63
             pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
-            enum: &id001
+            enum:
               - &default_namespace workloads
               - flink
             default: *default_namespace
@@ -60,10 +90,14 @@ spec:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            # stdinBase64: ""
+            # parse: json
+            # outputMode: inline
+            # via: []  # Extra FILE Relay hops.
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: &id004
+              env: &id003
                 KUBE_LOG_LEVEL: '1'
               args:
                 - --namespace={{.input.namespace}}
@@ -74,23 +108,23 @@ spec:
                 - -o
                 - wide
             timeout: 20s
-        - &id005
+        - &id004
           id: done
           kind: return
           spec:
             from: $result
     - name: k8s_basic_pod_list
       description: List Pods in an approved namespace.
-      annotations: *id002
-      inputSchema: *id006
+      annotations: *id001
+      inputSchema: *id002
       pipeline:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -100,10 +134,10 @@ spec:
                 - -o
                 - wide
             timeout: 20s
-        - *id005
+        - *id004
     - name: k8s_basic_pod_logs
       description: Read container logs from a named Pod or a Pod selected by Deployment.
-      annotations: *id002
+      annotations: *id001
       inputSchema:
         type: object
         oneOf:
@@ -112,13 +146,13 @@ spec:
           - required:
               - deployment
         properties:
-          namespace: *id007
+          namespace: *id005
           kube_context: *read_context
-          pod: &id008
+          pod: &id006
             type: string
             maxLength: 253
             pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$
-          deployment: *id008
+          deployment: *id006
           container:
             type: string
             default: ''
@@ -180,10 +214,10 @@ spec:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -198,19 +232,19 @@ spec:
                 - --limit-bytes={{.log_window.limit_bytes}}
                 - --timestamps={{.log_window.timestamps}}
             timeout: 20s
-        - *id005
+        - *id004
     - name: k8s_basic_event_list
       description: List events in an approved namespace in creation order.
-      annotations: *id002
-      inputSchema: *id006
+      annotations: *id001
+      inputSchema: *id002
       pipeline:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -219,19 +253,19 @@ spec:
                 - events
                 - --sort-by=.metadata.creationTimestamp
             timeout: 20s
-        - *id005
+        - *id004
     - name: k8s_basic_gateway_list
       description: List Gateway API Gateways in an approved namespace.
-      annotations: *id002
-      inputSchema: *id006
+      annotations: *id001
+      inputSchema: *id002
       pipeline:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -241,19 +275,19 @@ spec:
                 - -o
                 - wide
             timeout: 20s
-        - *id005
+        - *id004
     - name: k8s_basic_httproute_list
       description: List Gateway API HTTPRoutes in an approved namespace.
-      annotations: *id002
-      inputSchema: *id006
+      annotations: *id001
+      inputSchema: *id002
       pipeline:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -263,4 +297,4 @@ spec:
                 - -o
                 - wide
             timeout: 20s
-        - *id005
+        - *id004

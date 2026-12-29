@@ -1,5 +1,6 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
+use ::config::Source as _;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -52,7 +53,6 @@ impl Config {
         scope: Scope,
         environment: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self> {
-        let defaults = serde_yaml::to_value(Self::default())?;
         let mut yaml: Value = serde_yaml::from_str(source)?;
         if scope == Scope::Relay {
             if let Some(bridge) = yaml
@@ -65,39 +65,33 @@ impl Config {
                         .is_none(),
                     "configure only relayer.bridge or the standalone bridge section"
                 );
-                insert_override(&mut yaml, &["relayer".into(), "bridge".into()], bridge)?;
+                insert_override(&mut yaml, &Value::Null, &["relayer", "bridge"], bridge)?;
             }
         }
-        let mut overrides: Vec<_> = environment
-            .into_iter()
-            .filter(|(key, _)| key.starts_with(ENV_PREFIX))
-            .collect();
-        overrides.sort_by(|(left, _), (right, _)| left.cmp(right));
-        for (key, raw) in overrides {
-            let name = key.trim_start_matches(ENV_PREFIX);
-            let path: Vec<_> = name.split("__").map(str::to_ascii_lowercase).collect();
-            ensure!(
-                !path.iter().any(String::is_empty),
-                "invalid configuration override {key}"
-            );
-            let typed = path
-                .iter()
-                .try_fold(&yaml, |node, part| node.get(part.as_str()))
-                .or_else(|| {
-                    path.iter()
-                        .try_fold(&defaults, |node, part| node.get(part.as_str()))
-                });
-            let value = if path.last().is_some_and(|leaf| leaf == "secret_ref")
-                || typed.is_some_and(Value::is_string)
-                || raw.is_empty()
-            {
-                Value::String(raw)
-            } else {
-                serde_yaml::from_str(&raw).with_context(|| format!("invalid override {key}"))?
-            };
-            insert_override(&mut yaml, &path, value).with_context(|| format!("override {key}"))?;
-        }
+        let environment = environment.into_iter().collect::<BTreeMap<_, _>>();
+        apply_environment(&mut yaml, &environment)?;
+        let mut config = Self::from_yaml(yaml)?;
+        config.secrets = Secrets::from_environment(environment);
+        Ok(config)
+    }
+
+    pub fn load_secret_file(self, path: &Path) -> Result<Self> {
+        let entries = dotenvy::from_path_iter(path)
+            .map_err(|_| anyhow::anyhow!("open VMS secret file {}", path.display()))?
+            .collect::<std::result::Result<BTreeMap<_, _>, _>>()
+            .map_err(|_| anyhow::anyhow!("invalid dotenv in VMS secret file {}", path.display()))?;
+        let mut yaml = serde_yaml::to_value(&self)?;
+        apply_environment(&mut yaml, &entries)
+            .map_err(|_| anyhow::anyhow!("invalid configuration override in VMS secret file"))?;
+        let mut config = Self::from_yaml(yaml)
+            .map_err(|_| anyhow::anyhow!("invalid configuration in VMS secret file"))?;
+        config.secrets = self.secrets.overlay(&entries);
+        Ok(config)
+    }
+
+    fn from_yaml(yaml: Value) -> Result<Self> {
         let config: Self = serde_yaml::from_value(yaml)?;
+        crate::storage::validate_master_key(&config.broker.master_key)?;
         if config.broker.authguard_integration.enabled {
             ensure!(
                 config.broker.controller.api_required_scope.is_none(),
@@ -128,26 +122,99 @@ impl Config {
     }
 }
 
-fn insert_override(root: &mut Value, path: &[String], value: Value) -> Result<()> {
-    let (leaf, parents) = path.split_last().context("override path is empty")?;
-    let mut node = root;
-    for name in parents {
-        if node.is_null() {
-            *node = Value::Mapping(serde_yaml::Mapping::new());
+fn apply_environment(yaml: &mut Value, environment: &BTreeMap<String, String>) -> Result<()> {
+    let defaults = serde_yaml::to_value(Config::default())?;
+    let mut source = ::config::Map::new();
+    for (name, value) in environment {
+        if name.split_once("__").is_some_and(|(section, _)| {
+            matches!(
+                section,
+                "BROKER" | "SERVER" | "MGMT" | "LOGGING" | "CACHE" | "STORAGE" | "RELAYER"
+            )
+        }) {
+            source.insert(format!("{ENV_PREFIX}{name}"), value.clone());
         }
-        node = node
-            .as_mapping_mut()
-            .context("expected a mapping")?
-            .entry(Value::String(name.clone()))
-            .or_insert(Value::Null);
     }
-    if node.is_null() {
-        *node = Value::Mapping(serde_yaml::Mapping::new());
+    for (name, value) in environment
+        .iter()
+        .filter(|(name, _)| name.starts_with(ENV_PREFIX))
+    {
+        source.insert(name.clone(), value.clone());
     }
-    node.as_mapping_mut()
-        .context("expected a mapping")?
-        .insert(Value::String(leaf.clone()), value);
+    let values = ::config::Environment::with_prefix("MCPBROKER")
+        .separator("__")
+        .source(Some(source))
+        .collect()?;
+    for (name, raw) in values.into_iter().collect::<BTreeMap<_, _>>() {
+        let path = name.split('.').collect::<Vec<_>>();
+        ensure!(
+            !path.iter().any(|part| part.is_empty()),
+            "invalid configuration override {name}"
+        );
+        let typed = path
+            .iter()
+            .try_fold(&*yaml, |node, part| lookup(node, part))
+            .or_else(|| {
+                path.iter()
+                    .try_fold(&defaults, |node, part| lookup(node, part))
+            });
+        let raw = raw.into_string()?;
+        let value = if matches!(path.last(), Some(&"secret_ref" | &"master_key"))
+            || typed.is_some_and(Value::is_string)
+            || raw.is_empty()
+        {
+            Value::String(raw)
+        } else {
+            serde_yaml::from_str(&raw).with_context(|| format!("invalid override {name}"))?
+        };
+        insert_override(yaml, &defaults, &path, value)
+            .with_context(|| format!("override {name}"))?;
+    }
     Ok(())
+}
+
+fn lookup<'a>(node: &'a Value, part: &str) -> Option<&'a Value> {
+    if node.is_sequence() {
+        node.get(part.parse::<usize>().ok()?)
+    } else {
+        node.get(part)
+    }
+}
+
+fn insert_override(root: &mut Value, defaults: &Value, path: &[&str], value: Value) -> Result<()> {
+    let Some((part, rest)) = path.split_first() else {
+        *root = value;
+        return Ok(());
+    };
+    let child = if root.is_sequence() || (root.is_null() && part.parse::<usize>().is_ok()) {
+        let index = part.parse::<usize>().context("expected an array index")?;
+        ensure!(index < 4096, "configuration array index exceeds the limit");
+        if root.is_null() {
+            *root = defaults
+                .as_sequence()
+                .cloned()
+                .map_or_else(|| Value::Sequence(Vec::new()), Value::Sequence);
+        }
+        let sequence = root.as_sequence_mut().context("expected an array")?;
+        if sequence.len() <= index {
+            sequence.resize(index + 1, Value::Null);
+        }
+        &mut sequence[index]
+    } else {
+        if root.is_null() {
+            *root = Value::Mapping(serde_yaml::Mapping::new());
+        }
+        root.as_mapping_mut()
+            .context("expected a mapping")?
+            .entry(Value::String((*part).into()))
+            .or_insert(Value::Null)
+    };
+    insert_override(
+        child,
+        lookup(defaults, part).unwrap_or(&Value::Null),
+        rest,
+        value,
+    )
 }
 
 #[cfg(test)]

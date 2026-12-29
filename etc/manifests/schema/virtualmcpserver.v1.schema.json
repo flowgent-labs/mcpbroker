@@ -52,6 +52,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "secretRef": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
         "description": {
           "type": "string"
         },
@@ -82,7 +83,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "read_timeout_seconds": {
+            "readTimeoutSeconds": {
               "anyOf": [
                 {
                   "type": "integer",
@@ -93,7 +94,7 @@
                 }
               ]
             },
-            "write_timeout_seconds": {
+            "writeTimeoutSeconds": {
               "anyOf": [
                 {
                   "type": "integer",
@@ -104,7 +105,7 @@
                 }
               ]
             },
-            "idle_timeout_seconds": {
+            "idleTimeoutSeconds": {
               "anyOf": [
                 {
                   "type": "integer",
@@ -115,7 +116,7 @@
                 }
               ]
             },
-            "max_concurrency": {
+            "maxConcurrency": {
               "anyOf": [
                 {
                   "type": "integer",
@@ -145,14 +146,14 @@
           "type": "array",
           "items": {"$ref": "#/$defs/backend"}
         },
-        "sql_acls": {
+        "sqlAcls": {
           "type": "array",
           "items": {"$ref": "#/$defs/acl"}
         },
         "middleware": {
           "type": "object",
           "properties": {
-            "http_client_pool": {
+            "httpClientPool": {
               "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/httpPool"
@@ -173,8 +174,8 @@
   "$defs": {
     "backend": {
       "type": "object",
-      "required": ["name", "kind"],
       "additionalProperties": false,
+      "required": ["name", "kind"],
       "properties": {
         "name": {
           "type": "string",
@@ -183,135 +184,313 @@
           "not": {"pattern": "__|_$|relay-proxy$|^local$"}
         },
         "kind": {"enum": ["api", "database", "command", "relay"]},
-        "dialect": {"type": "string", "minLength": 1},
-        "database": {"type": "string", "minLength": 1},
-        "endpoint": {"type": "string", "pattern": "^(https?|postgres(ql)?|mongodb|tcps?)://"},
-        "host": {"type": "string", "minLength": 1},
-        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-        "max_connections": {"type": "integer", "minimum": 1},
-        "connect_timeout": {"type": "string", "minLength": 1},
-        "idle_timeout": {"type": "string", "minLength": 1},
-        "openapi_path": {"type": "string", "minLength": 1},
-        "openapi": {"type": "object"},
-        "transport": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]+$",
-          "not": {"pattern": "__|_$|relay-proxy$"}
-        },
+        "api": {"$ref": "#/$defs/apiBackend"},
+        "database": {"$ref": "#/$defs/databaseBackend"},
+        "tunnel": {"$ref": "#/$defs/relayTunnel"},
+        "tunnelRef": {"$ref": "#/$defs/tunnelRef"},
         "tls": {"$ref": "#/$defs/backendTls"},
-        "strip_meta": {"type": "boolean"},
         "auth": {"type": "object"},
-        "enable_mcp_session_forward": {"type": "boolean"},
-        "relay_protocol": {"enum": ["FILE", "CONNECT"]},
+        "endpoint": {"type": "string", "pattern": "^https://"},
         "via": {"type": "array", "maxItems": 4, "uniqueItems": true, "items": {"type": "string"}},
         "timeout": {"type": "string"},
-        "file_max_bytes": {"type": "integer", "minimum": 1},
+        "fileMaxBytes": {"type": "integer", "minimum": 1},
         "permissions": {"$ref": "#/$defs/backendPermissions"}
       },
       "allOf": [
         {
-          "if": {"anyOf": [{"required": ["openapi"]}, {"required": ["openapi_path"]}]},
-          "then": {
-            "properties": {"kind": {"const": "api"}},
-            "not": {"required": ["openapi", "openapi_path"]}
-          }
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "api"}}},
+          "then": {"required": ["api"]},
+          "else": {"not": {"anyOf": [{"required": ["api"]}]}}
         },
         {
-          "if": {"properties": {"kind": {"const": "relay"}}},
-          "then": {
-            "required": ["endpoint"],
-            "properties": {"relay_protocol": {"default": "FILE"}},
-            "not": {"anyOf": [{"required": ["transport"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}, {"required": ["via"]}, {"required": ["strip_meta"]}]}
-          }
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "database"}}},
+          "then": {"required": ["database"]},
+          "else": {"not": {"anyOf": [{"required": ["database"]}]}}
         },
         {
-          "if": {"properties": {"kind": {"const": "api"}}},
-          "then": {
-            "required": ["endpoint"],
-            "not": {"anyOf": [{"required": ["relay_protocol"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}]}
-          }
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "relay"}}},
+          "then": {"required": ["tunnel"]},
+          "else": {"not": {"anyOf": [{"required": ["tunnel"]}]}}
         },
         {
-          "if": {"properties": {"kind": {"const": "database"}}},
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "relay"}}},
           "then": {
-            "required": ["dialect"],
-            "properties": {"auth": {"$ref": "#/$defs/databaseAuth"}},
-            "not": {"anyOf": [{"required": ["enable_mcp_session_forward"]}, {"required": ["relay_protocol"]}, {"required": ["strip_meta"]}, {"required": ["permissions"]}, {"required": ["file_max_bytes"]}]}
+            "required": ["tls"],
+            "properties": {"tls": {"required": ["mode"]}},
+            "not": {"anyOf": [{"required": ["tunnelRef"]}, {"required": ["via"]}]},
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "tunnel": {"required": ["type"], "properties": {"type": {"pattern": "^(?:[fF][iI][lL][eE])$"}}}
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "tls": {
+                      "properties": {"mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[pP][sS][kK])$"}}
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "tunnel": {
+                      "required": ["endpoint"],
+                      "properties": {"endpoint": {"type": "string", "pattern": "^https?://"}}
+                    },
+                    "tls": {
+                      "properties": {
+                        "mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[tT][lL][sS]|[mM][tT][lL][sS])$"}
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {"tls": {"required": ["mode"], "properties": {"mode": {"pattern": "^(?:[pP][sS][kK])$"}}}}
+                },
+                "then": {
+                  "properties": {
+                    "tls": {
+                      "required": ["pskSecretEnv"],
+                      "properties": {"pskSecretEnv": {"type": "string", "minLength": 1}}
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tls": {
+                      "required": ["mode"],
+                      "properties": {"mode": {"pattern": "^(?:[tT][lL][sS]|[mM][tT][lL][sS])$"}}
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "tls": {"required": ["caCert"], "properties": {"caCert": {"type": "string", "minLength": 1}}}
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tls": {"required": ["mode"], "properties": {"mode": {"pattern": "^(?:[mM][tT][lL][sS])$"}}}
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "tls": {
+                      "required": ["clientCert", "clientKeyEnv"],
+                      "properties": {
+                        "clientCert": {"type": "string", "minLength": 1},
+                        "clientKeyEnv": {"type": "string", "minLength": 1}
+                      }
+                    }
+                  }
+                }
+              }
+            ]
           },
-          "else": {"not": {"anyOf": [
-            {"required": ["dialect"]}, {"required": ["database"]}, {"required": ["host"]},
-            {"required": ["port"]}, {"required": ["max_connections"]},
-            {"required": ["connect_timeout"]}, {"required": ["idle_timeout"]}
-          ]}}
-        },
-        {
-          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"enum": ["postgres", "postgresql"]}}, "required": ["dialect"]},
-          "then": {"required": ["database", "auth"], "properties": {"endpoint": {"pattern": "^postgres(ql)?://"}}}
-        },
-        {
-          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"enum": ["mongo", "mongodb"]}}, "required": ["dialect"]},
-          "then": {"required": ["database"], "properties": {"endpoint": {"pattern": "^mongodb://"}}}
-        },
-        {
-          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"const": "clickhouse"}}, "required": ["dialect"]},
-          "then": {"properties": {"endpoint": {"pattern": "^tcps?://"}}}
-        },
-        {
-          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"const": "bigquery"}}, "required": ["dialect"]},
-          "then": {
-            "required": ["database"],
-            "properties": {"endpoint": {"pattern": "^https?://"}},
-            "not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}
+          "else": {
+            "properties": {
+              "tls": {
+                "not": {"anyOf": [{"required": ["pskSecretEnv"]}]},
+                "properties": {
+                  "mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[tT][lL][sS]|[mM][tT][lL][sS])$"}
+                }
+              }
+            }
           }
         },
         {
-          "if": {"properties": {"kind": {"const": "database"}, "dialect": {"not": {"const": "bigquery"}}}, "required": ["dialect"]},
-          "then": {"oneOf": [
-            {"required": ["endpoint"], "not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}},
-            {"required": ["host"], "not": {"required": ["endpoint"]}}
-          ]}
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "database"}}},
+          "then": {"properties": {"auth": {"$ref": "#/$defs/databaseAuth"}}},
+          "else": {"properties": {"auth": {"$ref": "#/$defs/httpBackendAuth"}}}
         },
         {
-          "if": {"properties": {"kind": {"const": "command"}}},
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "command"}}},
           "then": {
-            "required": ["transport"],
-            "not": {"anyOf": [{"required": ["relay_protocol"]}, {"required": ["strip_meta"]}]},
-            "if": {"properties": {"transport": {"const": "local"}}},
+            "required": ["tunnelRef"],
+            "if": {"required": ["tunnelRef"], "properties": {"tunnelRef": {"const": "local"}}},
             "then": {
               "required": ["permissions"],
-              "not": {"anyOf": [{"required": ["auth"]}, {"required": ["tls"]}, {"required": ["endpoint"]}, {"required": ["via"]}]}
+              "not": {
+                "anyOf": [
+                  {"required": ["auth"]},
+                  {"required": ["tls"]},
+                  {"required": ["endpoint"]},
+                  {"required": ["via"]}
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [{"required": ["endpoint"]}, {"required": ["permissions"]}, {"required": ["fileMaxBytes"]}]
             }
           }
         }
       ]
     },
+    "apiBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpoint"],
+      "properties": {
+        "endpoint": {"type": "string", "pattern": "^https?://"},
+        "stripMeta": {"type": "boolean"},
+        "method": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "pattern": "^/($|[^/])"},
+        "openapiPath": {"type": "string", "minLength": 1},
+        "openapi": {"type": "object"},
+        "enableMcpSessionForward": {"type": "boolean"}
+      },
+      "not": {"required": ["openapi", "openapiPath"]}
+    },
+    "databaseBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dialect"],
+      "properties": {
+        "dialect": {"type": "string", "minLength": 1},
+        "endpoint": {"type": "string", "pattern": "^(https?|postgres(ql)?|mongodb|tcps?)://"},
+        "database": {"type": "string", "minLength": 1},
+        "host": {"type": "string", "minLength": 1},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "maxConnections": {"type": "integer", "minimum": 1},
+        "connectTimeout": {"type": "string", "minLength": 1},
+        "idleTimeout": {"type": "string", "minLength": 1},
+        "schema": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[pP][oO][sS][tT][gG][rR][eE][sS])$"}}
+          },
+          "then": {
+            "properties": {"endpoint": {"type": "string", "pattern": "^postgres(ql)?://"}},
+            "required": ["database"]
+          }
+        },
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[pP][oO][sS][tT][gG][rR][eE][sS][qQ][lL])$"}}
+          },
+          "then": {
+            "properties": {"endpoint": {"type": "string", "pattern": "^postgres(ql)?://"}},
+            "required": ["database"]
+          }
+        },
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[mM][oO][nN][gG][oO][dD][bB])$"}}
+          },
+          "then": {
+            "properties": {"endpoint": {"type": "string", "pattern": "^mongodb://"}},
+            "required": ["database"]
+          }
+        },
+        {
+          "if": {"required": ["dialect"], "properties": {"dialect": {"pattern": "^(?:[mM][oO][nN][gG][oO])$"}}},
+          "then": {
+            "properties": {"endpoint": {"type": "string", "pattern": "^mongodb://"}},
+            "required": ["database"]
+          }
+        },
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[cC][lL][iI][cC][kK][hH][oO][uU][sS][eE])$"}}
+          },
+          "then": {"properties": {"endpoint": {"type": "string", "pattern": "^tcps?://"}}}
+        },
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[bB][iI][gG][qQ][uU][eE][rR][yY])$"}}
+          },
+          "then": {"properties": {"endpoint": {"type": "string", "pattern": "^https?://"}}, "required": ["database"]}
+        },
+        {
+          "if": {
+            "required": ["dialect"],
+            "properties": {"dialect": {"pattern": "^(?:[bB][iI][gG][qQ][uU][eE][rR][yY])$"}}
+          },
+          "then": {"not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}},
+          "else": {
+            "oneOf": [
+              {"required": ["endpoint"], "not": {"anyOf": [{"required": ["host"]}, {"required": ["port"]}]}},
+              {"required": ["host"], "not": {"anyOf": [{"required": ["endpoint"]}]}}
+            ]
+          }
+        }
+      ]
+    },
+    "relayTunnel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "pattern": "^(?:[fF][iI][lL][eE]|[cC][oO][nN][nN][eE][cC][tT])$"},
+        "endpoint": {"type": "string", "pattern": "^(file:///|https?://)"}
+      }
+    },
     "backendTls": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "verify": {"const": true, "default": true},
-        "ca_cert": {"type": "string"},
-        "client_cert": {"type": "string"},
-        "client_key": {"type": "string"},
-        "server_name": {"type": "string"}
+        "mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[pP][sS][kK]|[tT][lL][sS]|[mM][tT][lL][sS])$"},
+        "pskSecretEnv": {"type": "string", "maxLength": 128, "pattern": "^[A-Z_][A-Z0-9_]*$"},
+        "caCert": {"type": "string"},
+        "clientCert": {"type": "string"},
+        "clientKeyEnv": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "serverName": {"type": "string"},
+        "certVerify": {"type": "boolean", "const": true}
       },
-      "allOf": [
-        {
-          "if": {"required": ["client_cert"], "properties": {"client_cert": {"minLength": 1}}},
-          "then": {"required": ["client_key"], "properties": {"client_key": {"minLength": 1}}}
+      "dependentRequired": {"clientCert": ["clientKeyEnv"], "clientKeyEnv": ["clientCert"]}
+    },
+    "httpBackendAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "discoveryUrl": {"type": "string"},
+            "clientId": {"type": "string"},
+            "clientSecretEnv": {"type": ["string", "null"]},
+            "clientSecretFile": {"type": ["string", "null"]},
+            "scopes": {"type": "string"}
+          }
         },
-        {
-          "if": {"required": ["client_key"], "properties": {"client_key": {"minLength": 1}}},
-          "then": {"required": ["client_cert"], "properties": {"client_cert": {"minLength": 1}}}
+        "static": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tokenEnv": {"type": "string"},
+            "header": {"type": "string"}
+          }
         }
-      ]
+      }
+    },
+    "tunnelRef": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "not": {"pattern": "__|_$|relay-proxy$"}
     },
     "backendPermissions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "prefix_envs": {"type": "array", "items": {"type": "string"}},
+        "prefixEnvs": {"type": "array", "items": {"type": "string"}},
         "allow": {"type": "array", "items": {"type": "string"}},
         "deny": {"type": "array", "items": {"type": "string"}}
       }
@@ -323,10 +502,10 @@
         "enabled": {
           "type": "boolean"
         },
-        "discovery_url": {
+        "discoveryUrl": {
           "type": "string"
         },
-        "client_id": {
+        "clientId": {
           "type": "string"
         },
         "scopes": {
@@ -335,13 +514,13 @@
         "audience": {
           "type": "string"
         },
-        "required_scope": {
+        "requiredScope": {
           "type": "string"
         },
-        "enable_client_token_claim_forward": {
+        "enableClientTokenClaimForward": {
           "type": "boolean"
         },
-        "additional_client_token_claim_forward": {
+        "additionalClientTokenClaimForward": {
           "type": "array",
           "items": {
             "type": "string"
@@ -356,21 +535,21 @@
       "properties": {
         "mode": {"enum": ["password", "scram", "mtls", "adc", "service_account", "anonymous"]},
         "username": {"type": "string", "minLength": 1},
-        "password_env": {"type": "string", "minLength": 1},
+        "passwordRef": {"type": "string", "minLength": 1},
         "secretRef": {"type": "string", "minLength": 1}
       },
       "allOf": [
         {
           "if": {"properties": {"mode": {"enum": ["password", "scram"]}}},
-          "then": {"required": ["username"], "oneOf": [{"required": ["password_env"]}, {"required": ["secretRef"]}]}
+          "then": {"required": ["username"], "oneOf": [{"required": ["passwordRef"]}, {"required": ["secretRef"]}]}
         },
         {
           "if": {"properties": {"mode": {"const": "service_account"}}},
-          "then": {"required": ["secretRef"], "not": {"anyOf": [{"required": ["username"]}, {"required": ["password_env"]}]}}
+          "then": {"required": ["secretRef"], "not": {"anyOf": [{"required": ["username"]}, {"required": ["passwordRef"]}]}}
         },
         {
           "if": {"properties": {"mode": {"enum": ["mtls", "adc", "anonymous"]}}},
-          "then": {"not": {"anyOf": [{"required": ["password_env"]}, {"required": ["secretRef"]}]}}
+          "then": {"not": {"anyOf": [{"required": ["passwordRef"]}, {"required": ["secretRef"]}]}}
         }
       ]
     },
@@ -385,11 +564,11 @@
     },
     "nativeToolGroup": {
       "type": "object",
-      "required": ["backend_ref"],
+      "required": ["backendRef"],
       "additionalProperties": false,
       "properties": {
-        "backend_ref": {"type": "string", "minLength": 1},
-        "openapi_path": {"type": "string", "minLength": 1},
+        "backendRef": {"type": "string", "minLength": 1},
+        "openapiPath": {"type": "string", "minLength": 1},
         "expose": {"$ref": "#/$defs/nativeToolExpose"}
       }
     },
@@ -466,13 +645,13 @@
       "allOf": [
         {
           "if": {"properties": {"kind": {"enum": ["call", "sql", "mongo", "command"]}}},
-          "then": {"properties": {"spec": {"required": ["backend_ref"]}}},
-          "else": {"properties": {"spec": {"not": {"required": ["backend_ref"]}}}}
+          "then": {"properties": {"spec": {"required": ["backendRef"]}}},
+          "else": {"properties": {"spec": {"not": {"required": ["backendRef"]}}}}
         },
         {
           "if": {"properties": {"kind": {"enum": ["sql", "mongo"]}}},
-          "then": {"properties": {"spec": {"oneOf": [{"required": ["sql_acl_ref"]}, {"required": ["sql_acl"]}]}}},
-          "else": {"properties": {"spec": {"not": {"anyOf": [{"required": ["sql_acl_ref"]}, {"required": ["sql_acl"]}]}}}}
+          "then": {"properties": {"spec": {"required": ["sqlAclRef"]}}},
+          "else": {"properties": {"spec": {"not": {"required": ["sqlAclRef"]}}}}
         },
         {
           "if": {"properties": {"kind": {"const": "sql"}}},
@@ -482,21 +661,21 @@
           }}},
           "else": {"properties": {"spec": {"not": {"anyOf": [
             {"required": ["parameters"]},
-            {"required": ["allowed_tables"]}, {"required": ["denied_tables"]},
-            {"required": ["allowed_columns"]}, {"required": ["denied_columns"]},
-            {"required": ["allowed_functions"]}, {"required": ["denied_functions"]},
-            {"required": ["require_explicit_columns"]}
+            {"required": ["allowedTables"]}, {"required": ["deniedTables"]},
+            {"required": ["allowedColumns"]}, {"required": ["deniedColumns"]},
+            {"required": ["allowedFunctions"]}, {"required": ["deniedFunctions"]},
+            {"required": ["requireExplicitColumns"]}
           ]}}}}
         },
         {
           "if": {"properties": {"kind": {"const": "mongo"}}},
           "then": {"properties": {"spec": {
-            "required": ["allowed_collections", "query"],
+            "required": ["allowedCollections", "query"],
             "properties": {
               "query": {"anyOf": [{"type": "string", "pattern": "^[$]"}, {"type": "object"}]}
             }
           }}},
-          "else": {"properties": {"spec": {"not": {"required": ["allowed_collections"]}}}}
+          "else": {"properties": {"spec": {"not": {"required": ["allowedCollections"]}}}}
         },
         {
           "if": {"properties": {"kind": {"const": "command"}}},
@@ -511,7 +690,7 @@
           "pattern": "^[^.]+$"
         },
         "kind": {"enum": ["call", "sql", "mongo", "command", "jq", "return"]},
-        "for_each": {"$ref": "#/$defs/forEach"},
+        "forEach": {"$ref": "#/$defs/forEach"},
         "require": {
           "anyOf": [
             {
@@ -563,17 +742,16 @@
               "type": "string"
             },
             "query": {"anyOf": [{"type": "string"}, {"type": "object", "additionalProperties": {}}]},
-            "sql_acl_ref": {"type": "string", "minLength": 1},
-            "sql_acl": {"type": "string", "minLength": 1, "description": "Alias for sql_acl_ref."},
+            "sqlAclRef": {"type": "string", "minLength": 1},
             "parameters": {"anyOf": [{"type": "string", "pattern": "^[$]"}, {"type": "array", "maxItems": 16}]},
-            "allowed_tables": {"type": "array", "items": {"type": "string"}},
-            "denied_tables": {"type": "array", "items": {"type": "string"}},
-            "allowed_columns": {"type": "array", "items": {"type": "string"}},
-            "denied_columns": {"type": "array", "items": {"type": "string"}},
-            "allowed_functions": {"type": "array", "items": {"type": "string"}},
-            "denied_functions": {"type": "array", "items": {"type": "string"}},
-            "require_explicit_columns": {"type": "boolean", "default": true},
-            "allowed_collections": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "allowedTables": {"type": "array", "items": {"type": "string"}},
+            "deniedTables": {"type": "array", "items": {"type": "string"}},
+            "allowedColumns": {"type": "array", "items": {"type": "string"}},
+            "deniedColumns": {"type": "array", "items": {"type": "string"}},
+            "allowedFunctions": {"type": "array", "items": {"type": "string"}},
+            "deniedFunctions": {"type": "array", "items": {"type": "string"}},
+            "requireExplicitColumns": {"type": "boolean", "default": true},
+            "allowedCollections": {"type": "array", "minItems": 1, "items": {"type": "string"}},
             "invoke": {"$ref": "#/$defs/commandInvoke"},
             "headers": {
               "type": "object",
@@ -592,7 +770,7 @@
               ]
             },
             "via": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
-            "backend_ref": {"type": "string", "minLength": 1},
+            "backendRef": {"type": "string", "minLength": 1},
             "maxResponseBytes": {
               "type": "integer",
               "minimum": 1,
@@ -603,7 +781,7 @@
               "maxLength": 87384,
               "description": "Single-line standard Base64 or a scalar template resolving to it. Decoded command stdin is limited to 64 KiB."
             },
-            "output_mode": {"enum": ["inline", "file"]},
+            "outputMode": {"enum": ["inline", "file"]},
             "output": {
               "if": {
                 "type": "object",
@@ -659,37 +837,37 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "max_idle_conns": {
+        "maxIdleConns": {
           "type": "integer",
           "minimum": 1
         },
-        "max_idle_conns_per_host": {
+        "maxIdleConnsPerHost": {
           "type": "integer",
           "minimum": 1
         },
-        "max_conns_per_host": {
+        "maxConnsPerHost": {
           "type": "integer",
           "minimum": 1
         },
-        "idle_conn_timeout": {
+        "idleConnTimeout": {
           "type": "string"
         },
-        "dial_timeout": {
+        "dialTimeout": {
           "type": "string"
         },
-        "keep_alive": {
+        "keepAlive": {
           "type": "string"
         },
-        "tls_handshake_timeout": {
+        "tlsHandshakeTimeout": {
           "type": "string"
         },
-        "response_header_timeout": {
+        "responseHeaderTimeout": {
           "type": "string"
         },
-        "request_timeout": {
+        "requestTimeout": {
           "type": "string"
         },
-        "force_http2": {
+        "forceHttp2": {
           "type": "boolean"
         }
       }
@@ -698,17 +876,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "max_retries": {
+        "maxRetries": {
           "type": "integer",
           "minimum": 0
         },
-        "initial_backoff": {
+        "initialBackoff": {
           "type": "string"
         },
-        "max_backoff": {
+        "maxBackoff": {
           "type": "string"
         },
-        "max_elapsed_time": {
+        "maxElapsedTime": {
           "type": "string"
         },
         "multiplier": {
@@ -726,14 +904,14 @@
             "type": "string"
           }
         },
-        "retry_on": {
+        "retryOn": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "network_errors": {
+            "networkErrors": {
               "type": "boolean"
             },
-            "status_codes": {
+            "statusCodes": {
               "type": "array",
               "items": {
                 "type": "integer",
@@ -743,7 +921,7 @@
             }
           }
         },
-        "respect_retry_after": {
+        "respectRetryAfter": {
           "type": "boolean"
         }
       }

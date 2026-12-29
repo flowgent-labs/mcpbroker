@@ -16,7 +16,7 @@ use super::{
         RELAY_NAMESPACE_SEPARATOR,
     },
     egress::HttpMiddleware,
-    pipeline::{validate_hops, validate_pipeline, VirtualTool},
+    pipeline::{validate_hops, validate_pipeline, Step, StepKind, VirtualTool},
     tool::{NativeTool, NativeToolExpose, NativeToolGroup},
     upstream::{url, Upstream},
 };
@@ -62,11 +62,15 @@ pub struct ManifestSpec {
     pub description: String,
     pub deployment: DeploymentMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "super::manifest_case")]
     pub auth: Option<AuthConfig>,
+    #[serde(with = "super::manifest_case")]
     pub performance: Performance,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<Backend>,
-    #[serde(rename = "sql_acls", skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sql_acls: Vec<Acl>,
     #[serde(rename = "nativeTools", skip_serializing_if = "Option::is_none")]
     pub native_tool_groups: Option<Vec<NativeToolGroup>>,
@@ -100,7 +104,7 @@ impl ManifestSpec {
         for backend in &self.backends {
             if backend.kind == BackendKind::Api
                 && self
-                    .transport_relay(backend)?
+                    .tunnel_relay(backend)?
                     .is_none_or(|(_, relay)| relay.uses_connect())
             {
                 result.insert(backend.name.clone(), backend.upstream()?);
@@ -109,7 +113,7 @@ impl ManifestSpec {
         Ok(result)
     }
 
-    pub fn transport_relay<'a>(
+    pub fn tunnel_relay<'a>(
         &'a self,
         backend: &'a Backend,
     ) -> Result<Option<(&'a str, &'a Backend)>> {
@@ -119,10 +123,10 @@ impl ManifestSpec {
         validate_backend_name(name)?;
         let relay = self
             .backend(name)
-            .with_context(|| format!("unknown relay transport {name}"))?;
+            .with_context(|| format!("unknown relay tunnel {name}"))?;
         ensure!(
             relay.kind == BackendKind::Relay,
-            "transport {name} must reference a relay backend"
+            "tunnel {name} must reference a relay backend"
         );
         Ok(Some((name, relay)))
     }
@@ -206,7 +210,11 @@ impl Manifest {
                 }
             }
         }
-        let manifest: Self = serde_json::from_value(data)?;
+        let mut manifest: Self = serde_json::from_value(data)?;
+        let backends = &manifest.spec.backends;
+        for tool in &mut manifest.spec.virtual_tools {
+            apply_http_defaults(backends, &mut tool.pipeline);
+        }
         manifest.validate()?;
         Ok(manifest)
     }
@@ -244,6 +252,9 @@ impl Manifest {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(name) = &self.spec.secret_ref {
+            validate_name(name).context("invalid spec.secretRef")?;
+        }
         ensure!(
             self.api_version == API_VERSION && self.kind == KIND,
             "expected {API_VERSION} {KIND}"
@@ -271,6 +282,15 @@ impl Manifest {
                 backend.openapi.is_none() || backend.openapi_path.is_none(),
                 "backend {name} must configure only one of openapi or openapi_path"
             );
+            if let Some(method) = &backend.method {
+                reqwest::Method::from_bytes(method.as_bytes()).context("invalid api.method")?;
+            }
+            if let Some(path) = &backend.path {
+                ensure!(
+                    path.starts_with('/') && !path.starts_with("//"),
+                    "api.path requires an origin-relative path"
+                );
+            }
             self.validate_backend(backend)
                 .with_context(|| format!("backend {name}"))?;
         }
@@ -435,7 +455,23 @@ impl Manifest {
                 "database backend cannot forward MCP sessions"
             );
         }
-        let relay = self.spec.transport_relay(backend)?;
+        let is_relay = backend.kind == BackendKind::Relay;
+        if is_relay {
+            backend.relay_tunnel()?.validate()?;
+            ensure!(
+                backend.endpoint.is_empty() && backend.tls.is_none() && backend.via.is_empty(),
+                "relay backends configure endpoint and TLS in tunnel"
+            );
+        } else {
+            ensure!(
+                backend
+                    .tunnel
+                    .as_ref()
+                    .is_none_or(|tunnel| matches!(tunnel, super::BackendTunnel::Reference(_))),
+                "command, API, and database tunnels must reference a relay backend"
+            );
+        }
+        let relay = self.spec.tunnel_relay(backend)?;
         let connect = relay.is_some_and(|(_, peer)| peer.uses_connect());
         if let (Some(dialect), Some(_)) = (dialect, relay) {
             ensure!(
@@ -447,10 +483,6 @@ impl Manifest {
                 "database FILE relay uses one bridge/server pair"
             );
         }
-        ensure!(
-            backend.relay_protocol.is_none() || backend.kind == BackendKind::Relay,
-            "relay_protocol is reserved for relay backends"
-        );
         if let Some(timeout) = &backend.timeout {
             ensure!(
                 !humantime::parse_duration(timeout)?.is_zero(),
@@ -466,21 +498,12 @@ impl Manifest {
                 || (backend.permissions.is_none() && backend.file_max_bytes.is_none()),
             "permissions and file_max_bytes require a command backend"
         );
-        if backend.kind == BackendKind::Relay {
-            ensure!(
-                backend.transport.is_none(),
-                "relay cannot specify transport"
-            );
-        }
         ensure!(
             backend.kind == BackendKind::Api || backend.strip_meta.is_none(),
             "strip_meta requires an API backend"
         );
         if backend.kind == BackendKind::Command {
-            ensure!(
-                backend.transport.is_some(),
-                "command backend requires transport"
-            );
+            ensure!(backend.tunnel.is_some(), "command backend requires tunnel");
             if relay.is_none() {
                 ensure!(
                     backend.endpoint.is_empty() && backend.auth.is_none() && backend.tls.is_none(),
@@ -511,7 +534,7 @@ impl Manifest {
         if database {
             return Ok(());
         }
-        let target = if backend.kind != BackendKind::Command || connect {
+        let target = if !is_relay && (backend.kind != BackendKind::Command || connect) {
             let endpoint = url(&backend.upstream()?.endpoint)?;
             ensure!(
                 !connect || endpoint.scheme() == "https",
@@ -519,22 +542,13 @@ impl Manifest {
             );
             Some(endpoint)
         } else {
-            relay.map(|(_, peer)| url(&peer.endpoint)).transpose()?
+            None
         };
         if let Some(tls) = &backend.tls {
             let endpoint = target
                 .as_ref()
                 .context("backend TLS requires an endpoint")?;
             tls.validate(endpoint)?;
-        }
-        if let Some((_, peer)) = relay.filter(|_| connect) {
-            if url(&peer.endpoint)?.scheme() == "https" {
-                ensure!(
-                    peer.tls.as_ref().is_none_or(|tls| !tls.customized())
-                        && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),
-                    "HTTPS CONNECT requires system TLS trust on both hops"
-                );
-            }
         }
         if let Some(auth) = backend.http_auth().filter(|auth| auth.oidc.enabled) {
             url(&auth.oidc.discovery_url)?;
@@ -551,5 +565,30 @@ impl Manifest {
             );
         }
         Ok(())
+    }
+}
+
+fn apply_http_defaults(backends: &[Backend], steps: &mut [Step]) {
+    for step in steps {
+        if step.kind == StepKind::Call {
+            let spec = &mut step.spec;
+            if let Some(backend) = backends.iter().find(|backend| {
+                backend.name == spec.backend_ref && backend.kind == BackendKind::Api
+            }) {
+                if spec.method.is_empty() && spec.tool.is_empty() && spec.args.is_null() {
+                    if let Some(method) = &backend.method {
+                        spec.method.clone_from(method);
+                    }
+                }
+                if !spec.method.is_empty() && spec.path.is_empty() {
+                    if let Some(path) = &backend.path {
+                        spec.path.clone_from(path);
+                    }
+                }
+            }
+        }
+        if let Some(iteration) = &mut step.for_each {
+            apply_http_defaults(backends, &mut iteration.before);
+        }
     }
 }

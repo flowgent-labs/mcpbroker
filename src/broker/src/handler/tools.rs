@@ -56,9 +56,9 @@ impl ToolService {
                 tool.tool.input_schema["additionalProperties"] = json!(false);
             }
         }
-        let http_client = HttpClient::new(&spec, http, config, separator, metrics)?;
+        let http_client = HttpClient::new(&spec, http, config, secrets, separator, metrics)?;
         let database = DatabaseClient::new(&spec, http, secrets)?;
-        let command = CommandClient::new(&spec, http, config, separator, artifacts)?;
+        let command = CommandClient::new(&spec, http, config, secrets, separator, artifacts)?;
         let separator = separator.as_str();
         for tool in &mut spec.virtual_tools {
             if let Some(namespace) = &tool.namespace {

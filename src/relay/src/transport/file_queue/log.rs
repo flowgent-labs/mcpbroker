@@ -13,11 +13,11 @@ use tokio::{
     sync::Mutex,
 };
 
-use super::{
-    encryption::MailboxEncryption,
-    frame::{self, Kind, HEADER_BYTES},
-    key, Side, StreamMailbox,
+use super::super::{
+    frame,
+    record::{record::Body, RpcRecord},
 };
+use super::{encryption::MailboxEncryption, key, Side, StreamMailbox};
 
 pub(super) const REQUEST: &str = "app.log";
 pub(super) const RESPONSE: &str = "app.out";
@@ -64,11 +64,6 @@ impl Files {
             dir.symlink_metadata()?.is_dir(),
             "queue directory must be a real directory"
         );
-        ensure!(
-            !["requests.jsonl", "responses.jsonl", "requests.offset", "responses.offset"]
-                .iter().any(|name| dir.join(name).exists()),
-            "stop both peers and archive the old JSONL queue files in {} before starting the binary relay", dir.display()
-        );
         for name in [REQUEST, RESPONSE, REQUEST_OFFSET, RESPONSE_OFFSET] {
             check_regular(&dir.join(name))?;
         }
@@ -94,10 +89,7 @@ impl Files {
             Err(error) => return Err(error.into()),
         };
         let files = Self {
-            streams: encryption
-                .as_ref()
-                .filter(|_| mailbox)
-                .map(|key| StreamMailbox::new(dir, key.clone())),
+            streams: mailbox.then(|| StreamMailbox::new(dir, encryption.clone())),
             input: Log::new(dir.join(input), input, encryption.clone()),
             output: Log::new(dir.join(output), output, encryption),
             state: Mutex::new(Cursor {
@@ -130,11 +122,7 @@ impl Files {
 
     pub(super) async fn append(&self, message: &impl serde::Serialize) -> Result<()> {
         let _guard = self.writer.lock().await;
-        let payload = serde_json::to_vec(message)?;
-        ensure!(
-            payload.len() <= MAX_RECORD,
-            "relay queue record exceeds its size limit"
-        );
+        let record = RpcRecord::from_rpc(message)?;
         check_regular(&self.output.path)?;
         let mut options = tokio::fs::OpenOptions::new();
         #[cfg(unix)]
@@ -145,12 +133,13 @@ impl Files {
             .open(&self.output.path)
             .await?;
         let offset = file.metadata().await?.len();
-        let payload = self.output.encode(offset, payload)?;
-        ensure!(
-            payload.len() <= MAX_RECORD,
-            "relay queue record exceeds its size limit"
-        );
-        file.write_all(&frame::encode(Kind::Rpc, &payload)?).await?;
+        let frame = frame::encode(
+            Body::Rpc(record),
+            self.output.encryption.as_deref(),
+            self.output.context(offset).as_bytes(),
+            MAX_RECORD,
+        )?;
+        file.write_all(&frame).await?;
         file.sync_data().await?;
         Ok(())
     }
@@ -179,21 +168,19 @@ impl Log {
     }
 
     fn context(&self, offset: u64) -> String {
-        format!("mcpbroker-rpc-v1/{}/{offset}", self.name)
+        format!("mcpbroker-file-rpc/{}/{offset}", self.name)
     }
 
-    fn encode(&self, offset: u64, payload: Vec<u8>) -> Result<Vec<u8>> {
-        match &self.encryption {
-            Some(key) => key.encode_binary(self.context(offset).as_bytes(), payload),
-            None => Ok(payload),
-        }
-    }
-
-    fn decode(&self, offset: u64, payload: Vec<u8>) -> Result<Vec<u8>> {
-        match &self.encryption {
-            Some(key) => key.decode_binary(self.context(offset).as_bytes(), &payload),
-            None => Ok(payload),
-        }
+    fn decode(&self, offset: u64, payload: &[u8]) -> Result<Vec<u8>> {
+        let Body::Rpc(record) = frame::decode(
+            payload,
+            self.encryption.as_deref(),
+            self.context(offset).as_bytes(),
+        )?
+        else {
+            bail!("expected an RPC relay record");
+        };
+        record.into_json()
     }
 
     pub(super) async fn open(&self) -> Result<Option<tokio::fs::File>> {
@@ -223,8 +210,8 @@ impl Log {
         let mut records = Vec::new();
         let mut batch_bytes: usize = 0;
         for _ in 0..count {
-            let size = match frame::read_header(&mut reader, Kind::Rpc, MAX_RECORD).await {
-                Ok(Some(size)) => size,
+            let (size, prefix) = match frame::read_length(&mut reader, MAX_RECORD).await {
+                Ok(Some(length)) => length,
                 Ok(None) => break,
                 Err(error) if records.is_empty() => return Err(error),
                 Err(_) => break,
@@ -238,7 +225,7 @@ impl Log {
                 Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
                 Err(error) => return Err(error.into()),
             }
-            let record = match self.decode(offset, bytes) {
+            let record = match self.decode(offset, &bytes) {
                 Ok(record) => record,
                 Err(error) if records.is_empty() => {
                     return Err(error).context("decode binary relay record");
@@ -246,7 +233,7 @@ impl Log {
                 Err(_) => break,
             };
             batch_bytes += size;
-            offset += (HEADER_BYTES + size) as u64;
+            offset += (prefix + size) as u64;
             records.push((offset, record));
         }
         Ok(records)
@@ -262,10 +249,10 @@ impl Log {
         let mut reader = BufReader::new(file);
         reader.seek(SeekFrom::Start(offset)).await?;
         while offset < limit {
-            let Some(size) = frame::read_header(&mut reader, Kind::Rpc, MAX_RECORD).await? else {
+            let Some((size, prefix)) = frame::read_length(&mut reader, MAX_RECORD).await? else {
                 break;
             };
-            let next = offset + (HEADER_BYTES + size) as u64;
+            let next = offset + (prefix + size) as u64;
             if next > limit {
                 break;
             }

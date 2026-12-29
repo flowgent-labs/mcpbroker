@@ -15,6 +15,7 @@ const TCP_OPEN: &str = "relay/tcp/open";
 
 pub use bridge::run as run_bridge_with_metrics;
 pub use server::run as run_server_with_metrics;
+pub use transport::direct::ConnectProxy;
 pub use transport::{file_queue::FileQueueTransport, Delivery, RelayTransport};
 
 pub async fn run_bridge(

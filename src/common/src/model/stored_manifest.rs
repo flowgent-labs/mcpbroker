@@ -26,6 +26,24 @@ pub(super) fn upgrade(data: &mut Value) {
         spec.insert("backends".into(), json!(named_backends(upstream)));
     }
 
+    if let Some(backends) = spec.get_mut("backends").and_then(Value::as_array_mut) {
+        for backend in backends.iter_mut().filter_map(Value::as_object_mut) {
+            upgrade_backend(backend);
+        }
+    }
+    for key in ["auth", "performance"] {
+        if let Some(value) = spec.get_mut(key) {
+            camel_config(value);
+        }
+    }
+
+    if let Some(middleware) = spec.get_mut("middleware").and_then(Value::as_object_mut) {
+        camel_fields(middleware);
+        for table in middleware.values_mut().filter_map(Value::as_object_mut) {
+            table.values_mut().for_each(camel_config);
+        }
+    }
+
     if spec
         .get("nativeTools")
         .and_then(Value::as_array)
@@ -43,6 +61,7 @@ pub(super) fn upgrade(data: &mut Value) {
     for key in ["nativeTools", "resolvedNativeTools"] {
         if let Some(tools) = spec.get_mut(key).and_then(Value::as_array_mut) {
             for tool in tools.iter_mut().filter_map(Value::as_object_mut) {
+                rename(tool, "backendRef", "backend_ref");
                 rename(tool, "backend", "backend_ref");
                 rename(tool, "upstream", "backend_ref");
                 if key == "resolvedNativeTools" {
@@ -54,6 +73,9 @@ pub(super) fn upgrade(data: &mut Value) {
                         operations.insert(name.to_owned(), backend_ref);
                     }
                 }
+                rename(tool, "backend_ref", "backendRef");
+                rename(tool, "openapi_path", "openapiPath");
+                rename(tool, "input_schema", "inputSchema");
             }
         }
     }
@@ -84,10 +106,12 @@ pub(super) fn upgrade(data: &mut Value) {
                 for step in pipeline {
                     upgrade_step(step, &operations);
                     upgrade_acl_refs(step, &acl_names);
+                    canonical_step(step);
                 }
             }
         }
     }
+    rename(spec, "sql_acls", "sqlAcls");
 }
 
 const LEGACY_ACLS: [(&str, &str, &str); 2] = [
@@ -167,9 +191,6 @@ fn named_backends(backends: Map<String, Value>) -> Vec<Value> {
             if backend["kind"] == "upstream" {
                 backend["kind"] = json!("api");
             }
-            if backend["relay_protocol"] == "connect" {
-                backend["relay_protocol"] = json!("CONNECT");
-            }
             backend
         })
         .collect()
@@ -189,7 +210,11 @@ fn upgrade_step(step: &mut Value, operations: &BTreeMap<String, Value>) {
         return;
     };
     match kind.as_str() {
-        "call" if !spec.contains_key("backend_ref") => {
+        "call"
+            if !["backend", "target", "backend_ref", "backendRef"]
+                .iter()
+                .any(|key| spec.contains_key(*key)) =>
+        {
             let name = spec.get("tool").and_then(Value::as_str).unwrap_or_default();
             let backend_ref = operations
                 .get(name)
@@ -247,6 +272,167 @@ fn upgrade_iteration(step: &Value, operations: &BTreeMap<String, Value>) -> Opti
     action["require"] = step["require"].clone();
     action["for_each"] = json!(iteration);
     Some(action)
+}
+
+fn upgrade_backend(backend: &mut Map<String, Value>) {
+    let options = match backend.get("kind").and_then(Value::as_str) {
+        Some("api") if !backend.contains_key("api") => Some((
+            "api",
+            &[
+                "endpoint",
+                "strip_meta",
+                "method",
+                "path",
+                "openapi_path",
+                "openapi",
+                "enable_mcp_session_forward",
+            ][..],
+        )),
+        Some("database") if backend.contains_key("dialect") => Some((
+            "database",
+            &[
+                "dialect",
+                "endpoint",
+                "database",
+                "schema",
+                "host",
+                "port",
+                "max_connections",
+                "connect_timeout",
+                "idle_timeout",
+            ][..],
+        )),
+        _ => None,
+    };
+    if let Some((kind, fields)) = options {
+        let mut options = Map::new();
+        for name in fields {
+            if let Some(value) = backend.remove(*name) {
+                options.insert(camel_key(name), value);
+            }
+        }
+        backend.insert(kind.into(), Value::Object(options));
+    }
+    if backend.get("tunnel").is_some_and(Value::is_string) {
+        rename(backend, "tunnel", "tunnelRef");
+    } else if let Some(tls) = backend
+        .get_mut("tunnel")
+        .and_then(Value::as_object_mut)
+        .and_then(|tunnel| tunnel.remove("tls"))
+    {
+        backend.entry("tls").or_insert(tls);
+    }
+    if let Some(tls) = backend.get_mut("tls").and_then(Value::as_object_mut) {
+        if let Some(Value::Bool(enabled)) = tls.remove("enabled") {
+            let mode = if !enabled {
+                "NONE"
+            } else if tls
+                .get("client_cert")
+                .and_then(Value::as_str)
+                .is_some_and(|cert| !cert.is_empty())
+            {
+                "MTLS"
+            } else {
+                "TLS"
+            };
+            tls.entry("mode").or_insert_with(|| json!(mode));
+        } else {
+            tls.remove("enabled");
+        }
+        rename(tls, "verify", "certVerify");
+        rename(tls, "client_key", "clientKeyEnv");
+        rename(tls, "clientKey", "clientKeyEnv");
+        rename(tls, "psk_secret_ref", "pskSecretEnv");
+        rename(tls, "pskSecretRef", "pskSecretEnv");
+        camel_fields(tls);
+    }
+    if let Some(auth) = backend.get_mut("auth").and_then(Value::as_object_mut) {
+        rename(auth, "password_env", "passwordRef");
+        rename(auth, "secret_ref", "secretRef");
+        if let Some(oidc) = auth.get_mut("oidc").and_then(Value::as_object_mut) {
+            rename(oidc, "clientSecretRef", "clientSecretEnv");
+            rename(oidc, "client_secret_env", "clientSecretEnv");
+            camel_fields(oidc);
+        }
+        let reference = auth.remove("env");
+        let header = auth.remove("header");
+        if auth.contains_key("static")
+            || reference.as_ref().is_some_and(|value| !value.is_null())
+            || header.is_some()
+        {
+            if let Some(credentials) = auth
+                .entry("static")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+            {
+                rename(credentials, "tokenRef", "tokenEnv");
+                rename(credentials, "web_token_env", "tokenEnv");
+                rename(credentials, "web_token_file", "tokenFile");
+                rename(credentials, "cookie_token_env", "cookieTokenRef");
+                camel_fields(credentials);
+                credentials.retain(|_, value| !value.is_null());
+                if let Some(value) = reference.filter(|value| !value.is_null()) {
+                    credentials.insert("tokenEnv".into(), value);
+                }
+                if let Some(value) = header.filter(|value| !value.is_null()) {
+                    credentials.insert("header".into(), value);
+                }
+            }
+        }
+    }
+    if let Some(permissions) = backend
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+    {
+        camel_fields(permissions);
+    }
+    rename(backend, "file_max_bytes", "fileMaxBytes");
+}
+
+fn canonical_step(step: &mut Value) {
+    let Some(step) = step.as_object_mut() else {
+        return;
+    };
+    rename(step, "for_each", "forEach");
+    if let Some(spec) = step.get_mut("spec").and_then(Value::as_object_mut) {
+        rename(spec, "sql_acl", "sqlAclRef");
+        camel_fields(spec);
+    }
+    if let Some(iteration) = step.get_mut("forEach").and_then(Value::as_object_mut) {
+        camel_fields(iteration);
+        if let Some(before) = iteration.get_mut("before").and_then(Value::as_array_mut) {
+            before.iter_mut().for_each(canonical_step);
+        }
+    }
+}
+
+fn camel_config(value: &mut Value) {
+    if let Value::Object(fields) = value {
+        camel_fields(fields);
+        fields.values_mut().for_each(camel_config);
+    }
+}
+
+fn camel_fields(fields: &mut Map<String, Value>) {
+    let renamed: Vec<_> = fields
+        .keys()
+        .filter(|key| key.contains('_'))
+        .map(|key| (key.clone(), camel_key(key)))
+        .collect();
+    for (old, new) in renamed {
+        rename(fields, &old, &new);
+    }
+}
+
+fn camel_key(key: &str) -> String {
+    let mut parts = key.split('_');
+    let mut name = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let mut chars = part.chars();
+        name.extend(chars.next().into_iter().flat_map(char::to_uppercase));
+        name.extend(chars);
+    }
+    name
 }
 
 fn rename(fields: &mut Map<String, Value>, old: &str, new: &str) {
@@ -335,7 +521,7 @@ mod tests {
                 "backends": {
                     "api": {"kind": "upstream", "endpoint": "https://example.test"},
                     "local-command": {
-                        "kind": "command", "transport": "local", "permissions": {"allow": ["Bash(echo *)"]}
+                        "kind": "command", "tunnel": "local", "permissions": {"allow": ["Bash(echo *)"]}
                     }
                 },
                 "virtualTools": [{
@@ -367,9 +553,9 @@ mod tests {
 
         let steps = &manifest["spec"]["virtualTools"][0]["pipeline"];
         assert_eq!(steps[0]["kind"], "call");
-        assert_eq!(steps[0]["spec"]["backend_ref"], "api");
-        assert_eq!(steps[0]["for_each"]["select"]["from"], "$response.body");
-        assert_eq!(steps[1]["spec"]["backend_ref"], "local-command");
+        assert_eq!(steps[0]["spec"]["backendRef"], "api");
+        assert_eq!(steps[0]["forEach"]["select"]["from"], "$response.body");
+        assert_eq!(steps[1]["spec"]["backendRef"], "local-command");
         assert_eq!(steps[1]["spec"]["invoke"]["args"], json!(["approved"]));
         assert_eq!(steps[1]["spec"]["parse"], "json");
     }

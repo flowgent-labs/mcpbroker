@@ -7,24 +7,42 @@ metadata:
   annotations:
     mcpbroker.io/description: Aggregate SonarQube issues and source snippets.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: sonarqube
       kind: api
-      endpoint: https://sonarqube.example.com
-      transport: local
+      api:
+        endpoint: https://sonarqube.example.com
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+      tunnelRef: local
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: https://idp.example.com/.well-known/openid-configuration
-          client_id: sonar
-          client_secret_env: SONAR_OIDC_SECRET
+          discoveryUrl: https://idp.example.com/.well-known/openid-configuration
+          clientId: sonar
+          clientSecretEnv: SONAR_OIDC_SECRET
           scopes: sonar.read
-        env: SONARQUBE_TOKEN
+        static:
+          tokenEnv: SONARQUBE_TOKEN
+          # header: Authorization  # Use Cookie for a cookie-only upstream.
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend_ref: sonarqube
-      openapi_path: ./openapi/sonarqube.yaml
+    - backendRef: sonarqube
+      openapiPath: ./openapi/sonarqube.yaml
       expose:
         excludes: [get_issues_search, get_sources_issue_snippets]
   virtualTools:
@@ -47,7 +65,7 @@ spec:
             pattern: '^[A-Za-z0-9_.:-]{1,400}$'
           branch:
             type: [string, 'null']
-            default: null
+            default:
             description: Optional Git branch label included in the report. The pull request selects the query scope.
             maxLength: 255
           pullRequest:
@@ -60,8 +78,7 @@ spec:
             default: ''
             maxLength: 1000
             pattern: '^[^,\x00-\x1f]*$'
-            description: Optional file path filter. Full SonarQube component key (e.g., "rengine:src/main/java/Foo.java")
-              or relative path under the selected project.
+            description: Optional file path filter. Full SonarQube component key (e.g., "rengine:src/main/java/Foo.java") or relative path under the selected project.
           limit:
             type: integer
             default: 500
@@ -114,7 +131,13 @@ spec:
         - id: issueSeed
           kind: call
           spec:
-            backend_ref: sonarqube
+            # timeout: 30s
+            # maxResponseBytes: 1048576
+            # headers:   # Optional HTTP headers.
+            # body:   # Optional request body.
+            # pool: default
+            # retry: default
+            backendRef: sonarqube
             method: GET
             path: /api/issues/search
             parse: json
@@ -140,7 +163,7 @@ spec:
             expr: |
               [range(1; ((((.total // 0) / $pageSize) | ceil) + 1))]
         - id: issuePages
-          for_each:
+          forEach:
             in: $issuePageNumbers
             as: page
             onMissing: skip
@@ -151,7 +174,7 @@ spec:
               from: $issuePage.body
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/issues/search
             parse: json
@@ -179,7 +202,7 @@ spec:
         - id: coverageSeed
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -204,7 +227,7 @@ spec:
             expr: |
               [range(1; (((((.paging.total // 0) / $pageSize) | ceil) + 1)))]
         - id: coveragePages
-          for_each:
+          forEach:
             in: $coveragePageNumbers
             as: page
             onMissing: skip
@@ -215,7 +238,7 @@ spec:
               from: $coveragePage.body
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -269,7 +292,7 @@ spec:
         - id: duplicateSeed
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -294,7 +317,7 @@ spec:
             expr: |
               [range(1; (((((.paging.total // 0) / $pageSize) | ceil) + 1)))]
         - id: duplicatePages
-          for_each:
+          forEach:
             in: $duplicatePageNumbers
             as: page
             onMissing: skip
@@ -305,7 +328,7 @@ spec:
               from: $duplicatePage.body
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/measures/component_tree
             parse: json
@@ -356,7 +379,7 @@ spec:
                 | select((((.newUncoveredLines // "0") | tonumber?) // 0) > 0 or (((.newUncoveredConditions // "0") | tonumber?) // 0) > 0)
               ]
         - id: uncoveredCoverage
-          for_each:
+          forEach:
             in: $uncoveredCoverageFiles
             as: file
             onMissing: skip
@@ -414,7 +437,7 @@ spec:
                 })
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             method: GET
             path: /api/sources/lines
             parse: json
@@ -424,7 +447,7 @@ spec:
               from: 1
               to: $opts.sourceLineLimit
         - id: enriched
-          for_each:
+          forEach:
             in: $rawIssues.issues
             as: issue
             onMissing: skip
@@ -466,7 +489,9 @@ spec:
                 }
           kind: call
           spec:
-            backend_ref: sonarqube
+            # timeout: 30s
+            # maxResponseBytes: 1048576
+            backendRef: sonarqube
             tool: get_sources_issue_snippets
             parse: json
             args:
@@ -555,7 +580,7 @@ spec:
           projectKey: *sonar_project
           branch:
             type: [string, 'null']
-            default: null
+            default:
             maxLength: 255
             description: Git branch name (e.g., main).
           component: *sonar_component
@@ -588,7 +613,7 @@ spec:
         - id: rawIssues
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             tool: get_issues_search
             parse: json
             args:
@@ -603,7 +628,7 @@ spec:
             nonEmpty: true
             message: No issues found for the given project and branch.
         - id: enriched
-          for_each:
+          forEach:
             in: $rawIssues.issues
             as: issue
             onMissing: skip
@@ -645,7 +670,7 @@ spec:
                 }
           kind: call
           spec:
-            backend_ref: sonarqube
+            backendRef: sonarqube
             tool: get_sources_issue_snippets
             parse: json
             args:

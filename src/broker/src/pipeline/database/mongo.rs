@@ -74,7 +74,7 @@ impl Mongo {
                         "{}\n{}",
                         config.client_cert,
                         config
-                            .client_key_pem()
+                            .client_key_pem(secrets)
                             .map_err(|_| DatabaseError::Authentication)?
                     ))?;
                     tls.cert_key_file_path = Some(file.path().to_owned());

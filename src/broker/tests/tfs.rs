@@ -58,10 +58,10 @@ async fn verify() {
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"native-files"},
         "spec":{
             "backends":[
-                {"name":"files","kind":"api","endpoint":endpoint,"openapi":files},
-                {"name":"private","kind":"api","endpoint":endpoint,"openapi":private,"enable_mcp_session_forward":false}
+                {"name":"files","kind":"api","api":{"endpoint":endpoint,"openapi":files}},
+                {"name":"private","kind":"api","api":{"endpoint":endpoint,"openapi":private,"enableMcpSessionForward":false}}
             ],
-            "nativeTools":[{"backend_ref":"files"},{"backend_ref":"private"}]
+            "nativeTools":[{"backendRef":"files"},{"backendRef":"private"}]
         }
     });
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();

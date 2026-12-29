@@ -16,6 +16,8 @@ CONTAINER_BUILD_FLAGS ?=
 HOST_ARCH := $(shell uname -m)
 CONTAINER_PLATFORM ?= linux/$(if $(filter x86_64,$(HOST_ARCH)),amd64,$(if $(filter aarch64,$(HOST_ARCH)),arm64,$(HOST_ARCH)))
 MIRROR_PULL ?= $(HOME)/mirror-pull.sh
+E2E_DIR := use-cases/autonomy-operations
+E2E_CONTEXT := $(E2E_DIR)/verifier/context.py
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 RELEASE_DIR ?= dist
@@ -27,18 +29,37 @@ MCPBROKER_E2E_DOCKER_CONTEXT ?= colima
 MCPBROKER_E2E_KUBE_CONTEXT ?= colima
 export MCPBROKER_E2E_DOCKER_CONTEXT MCPBROKER_E2E_KUBE_CONTEXT
 
-IN_CN_GFW ?= false
+# Detect once for image-consuming targets. Explicit settings take priority.
+IMAGE_SOURCE_GOALS := image-source image-prepare build-image build-runtime-image \
+	e2e e2e-k8s e2e-docker e2e-images e2e-cleanup release
+ifeq ($(origin IN_CN_GFW),undefined)
+ifneq ($(strip $(filter $(IMAGE_SOURCE_GOALS),$(MAKECMDGOALS))),)
+IN_CN_GFW := $(shell $(PYTHON) "$(E2E_CONTEXT)" --in-cn-gfw)
+else
+IN_CN_GFW := false
+endif
+endif
+ifneq ($(IN_CN_GFW),true)
+ifneq ($(IN_CN_GFW),false)
+$(error IN_CN_GFW must be true or false)
+endif
+endif
+export IN_CN_GFW
+
 MCPBROKER_IMAGE_SOURCE ?= $(if $(filter true,$(IN_CN_GFW)),aliyun,global)
 IMAGE_MIRROR := registry.cn-shenzhen.aliyuncs.com/wl4g/
 ifeq ($(MCPBROKER_IMAGE_SOURCE),aliyun)
-IMAGE_PREFIX := $(IMAGE_MIRROR)
-else ifneq ($(MCPBROKER_IMAGE_SOURCE),global)
+BUILD_IMAGE_REGION := domestic
+else ifeq ($(MCPBROKER_IMAGE_SOURCE),global)
+BUILD_IMAGE_REGION := overseas
+else
 $(error MCPBROKER_IMAGE_SOURCE must be aliyun or global)
 endif
 
-MCP_BROKER_RUST_IMAGE ?= $(IMAGE_PREFIX)rust:1.99.1-bookworm
-MCP_BROKER_NODE_IMAGE ?= $(IMAGE_PREFIX)node:22-bookworm-slim
-MCP_BROKER_RUNTIME_IMAGE ?= $(IMAGE_PREFIX)debian:bookworm-slim
+image_ref = $(shell $(PYTHON) "$(E2E_CONTEXT)" --region "$(BUILD_IMAGE_REGION)" $(1))
+MCP_BROKER_RUST_IMAGE ?= $(call image_ref,rust-builder)
+MCP_BROKER_NODE_IMAGE ?= $(call image_ref,node-builder)
+MCP_BROKER_RUNTIME_IMAGE ?= $(call image_ref,runtime-base)
 BUILD_PROXY := $(or $(HTTPS_PROXY),$(https_proxy),$(HTTP_PROXY),$(http_proxy))
 RUST_TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
@@ -58,7 +79,6 @@ CONTAINER_BUILD = $(DOCKER) build --pull=false --platform "$(CONTAINER_PLATFORM)
 	$(if $(BUILD_PROXY),--network=host --build-arg HTTPS_PROXY="$(BUILD_PROXY)" --build-arg HTTP_PROXY="$(BUILD_PROXY)")
 CARGO_FEATURE_ARG := $(if $(strip $(MCPBROKER_CARGO_FEATURES)),--features "$(MCPBROKER_CARGO_FEATURES)")
 
-E2E_DIR := use-cases/autonomy-operations
 E2E_VENV_DIR ?= .cache/e2e-venv
 E2E_PYTHON ?= $(E2E_VENV_DIR)/bin/python
 E2E_DEPLOYER ?= kubernetes
@@ -75,13 +95,13 @@ help:
 	@printf '%s\n' 'Build'
 	@printf '  %-18s %s\n' \
 		build              'Build the Rust workspace and Web console' \
-		build-rust         'Build the Rust workspace with locked dependencies' \
+		build-rust         'Build the locked Rust workspace and generate Protobuf bindings' \
 		build-web          'Install locked npm dependencies and build the console'
 	@printf '\n%s\n' 'Container images'
 	@printf '  %-18s %s\n' \
 		build-image        'Build the runtime image with the Web console bundled' \
-		image-source       'Show the selected build platform and base images' \
-		image-prepare      'Load missing base images through the mirror helper'
+		image-source       'Show IN_CN_GFW, image source, platform and base images' \
+		image-prepare      'Load missing base images from the selected source'
 	@printf '\n%s\n' 'Docker Compose'
 	@printf '  %-18s %s\n' \
 		docker-up          'Start the local stack in Colima' \
@@ -126,7 +146,8 @@ check-target:
 		fi
 
 image-source:
-	@printf '%s\n' "MCPBROKER_IMAGE_SOURCE=$(MCPBROKER_IMAGE_SOURCE)" \
+	@printf '%s\n' "IN_CN_GFW=$(IN_CN_GFW)" \
+		"MCPBROKER_IMAGE_SOURCE=$(MCPBROKER_IMAGE_SOURCE)" \
 		"CONTAINER_PLATFORM=$(CONTAINER_PLATFORM)" \
 		"RUST_IMAGE=$(MCP_BROKER_RUST_IMAGE)" "NODE_IMAGE=$(MCP_BROKER_NODE_IMAGE)" \
 		"RUNTIME_IMAGE=$(MCP_BROKER_RUNTIME_IMAGE)"
@@ -135,8 +156,12 @@ image-prepare:
 	@set -eu; \
 		for image in "$(MCP_BROKER_RUST_IMAGE)" "$(MCP_BROKER_NODE_IMAGE)" "$(MCP_BROKER_RUNTIME_IMAGE)"; do \
 			if ! $(DOCKER) image inspect --platform "$(CONTAINER_PLATFORM)" "$$image" >/dev/null 2>&1; then \
-				source=$${image#$(IMAGE_MIRROR)}; \
-				MIRROR_DOCKER_ONLY=true MIRROR_PLATFORM="$(CONTAINER_PLATFORM)" "$(MIRROR_PULL)" "$$source"; \
+				if [ "$${GITHUB_ACTIONS:-}" = true ]; then \
+					$(DOCKER) pull --platform "$(CONTAINER_PLATFORM)" "$$image"; \
+				else \
+					source=$${image#$(IMAGE_MIRROR)}; \
+					MIRROR_DOCKER_ONLY=true MIRROR_PLATFORM="$(CONTAINER_PLATFORM)" "$(MIRROR_PULL)" "$$source"; \
+				fi; \
 				$(DOCKER) image inspect --platform "$(CONTAINER_PLATFORM)" "$$image" >/dev/null; \
 			fi; \
 		done
@@ -231,6 +256,8 @@ e2e-images: build-runtime-image
 e2e-docker: e2e-python $(if $(filter --skip-image-build --no-build,$(E2E_DOCKER_ARGS)),,e2e-images)
 	E2E_PYTHON="$(E2E_PYTHON)" E2E_SCENARIOS="$(E2E_DOCKER_SCENARIOS)" \
 		MCP_BROKER_IMAGE="$(MCP_BROKER_IMAGE)" MCP_BROKER_FIXTURE_IMAGE="$(MCP_BROKER_FIXTURE_IMAGE)" \
+		MCP_BROKER_RUST_IMAGE="$(MCP_BROKER_RUST_IMAGE)" MCP_BROKER_NODE_IMAGE="$(MCP_BROKER_NODE_IMAGE)" \
+		MCP_BROKER_RUNTIME_IMAGE="$(MCP_BROKER_RUNTIME_IMAGE)" \
 		bash .github/scripts/e2e.sh docker $(E2E_DOCKER_ARGS)
 
 e2e-cleanup: e2e-python

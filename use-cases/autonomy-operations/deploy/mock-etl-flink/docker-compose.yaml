@@ -1,11 +1,18 @@
 services:
   mock-etl-flink:
     profiles: [live-troubleshooting-build]
-    image: mcpbroker-mock-etl-flink:local
-    build: .
+    image: ${MCPBROKER_E2E_MOCK_ETL_FLINK_IMAGE:?resolve the E2E image catalog}
+    build:
+      context: .
+      args: &flink-images
+        FLINK_IMAGE: ${MCPBROKER_E2E_FLINK_IMAGE:?resolve the E2E image catalog}
+        JDK_IMAGE: ${MCPBROKER_E2E_JDK_IMAGE:?resolve the E2E image catalog}
+        REPAIR_IMAGE: ${MCPBROKER_E2E_PYTHON_IMAGE:?resolve the E2E image catalog}
+        MAVEN_IMAGE: ${MCPBROKER_E2E_MAVEN_IMAGE:?resolve the E2E image catalog}
   mock-etl-flink-repair:
     profiles: [live-troubleshooting-build]
-    image: mcpbroker-mock-etl-flink-repair:local
+    image: ${MCPBROKER_E2E_MOCK_ETL_FLINK_REPAIR_IMAGE:?resolve the E2E image catalog}
     build:
       context: .
       target: repair
+      args: *flink-images

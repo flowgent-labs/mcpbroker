@@ -4,14 +4,14 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpMiddleware {
     pub http_client_pool: BTreeMap<String, PoolPolicy>,
     pub retry: BTreeMap<String, RetryPolicy>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PoolPolicy {
     pub max_idle_conns: usize,
     pub max_idle_conns_per_host: usize,
@@ -50,7 +50,7 @@ impl Default for PoolPolicy {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetryPolicy {
     pub max_retries: u32,
     #[serde(with = "humantime_serde")]
@@ -67,7 +67,7 @@ pub struct RetryPolicy {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetryOn {
     pub network_errors: bool,
     pub status_codes: Vec<u16>,

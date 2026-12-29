@@ -25,3 +25,26 @@ python3 use-cases/autonomy-operations/runner.py --deployer kubernetes
 ```
 
 The runner removes its Kubernetes workloads after each scenario. The GitOps verifier captures API and controller output in `evidence/s23/` within its dated run directory.
+
+## Fixture images
+
+[The verifier context](autonomy-operations/verifier/context.py) defines `BaseVerifier` and the
+`official_mirror_images` and `china_mirror_images` catalogs used by Compose, Helm, and CI.
+
+`make e2e` honors an explicit `IN_CN_GFW=true` or `false` first. GitHub Actions selects the official
+registry by default. Local runs without an override probe Docker Hub directly with a five-second
+timeout and use Aliyun when the registry is unreachable. Run `make image-source` to see the choice.
+The existing `MCPBROKER_E2E_IMAGE_REGION` setting still selects a region when `IN_CN_GFW` is unset
+outside GitHub Actions.
+
+```sh
+make image-source IN_CN_GFW=true
+make e2e IN_CN_GFW=false E2E_K8S_SCENARIOS=02
+python3 use-cases/autonomy-operations/verifier/context.py --region domestic clickhouse flink-operator
+```
+
+For a one-off replacement, set `MCPBROKER_E2E_<COMPONENT>_IMAGE`, for example
+`MCPBROKER_E2E_CLICKHOUSE_NATIVE_IMAGE`. Existing runtime and database overrides also work.
+Kubernetes verifiers pull missing published catalog images from the selected source. Locally built
+workload and fixture images are prepared by their build targets. The native ClickHouse case uses the
+pinned patch version under `clickhouse-native`.

@@ -2,6 +2,8 @@ relayer:
   transport:
     type: FILE # FILE | CONNECT
     file: # File-based queue.
+      mode: PSK # NONE | PSK | TLS | MTLS
+      psk_secret_ref: relay-file-psk
       poll_interval: 40ms
       mbox_vm_path: /workspace/.cache
   bridge:

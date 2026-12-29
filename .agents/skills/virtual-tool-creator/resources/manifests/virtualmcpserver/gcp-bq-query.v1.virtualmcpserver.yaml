@@ -7,31 +7,61 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect table metadata and run bounded BigQuery aggregations.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tls:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - name: command-exec
       kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # fileMaxBytes: 1048576
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
   virtualTools:
     - name: gcp_bq_select_ddl
       description: Read one BigQuery table's metadata and DDL without executing the returned DDL.
@@ -39,34 +69,42 @@ spec:
         readOnlyHint: true
       inputSchema:
         type: object
-        required: &id003
+        required: &id002
           - project_id
           - dataset
           - location
           - table_name
           - limit
         properties:
-          project_id: &id004
+          project_id: &id003
             type: string
             enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
-          dataset: &id005
+          dataset: &id004
             type: string
             enum: [etl_dev, etl_sit, etl_uat]
           location: &bq_location
             type: string
             description: BigQuery location of the dataset.
             enum: [EU, US, europe-west2, us-west1]
-          table_name: &id006
+          table_name: &id005
             type: string
             maxLength: 1024
             pattern: ^[a-zA-Z0-9_-]+$
-          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
         additionalProperties: false
       pipeline:
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            # stdinBase64: ""
+            # timeout: 30s
+            # outputMode: inline
+            # via: []  # Extra FILE Relay hops.
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
@@ -79,10 +117,9 @@ spec:
                 - --quiet
                 - --no-use-legacy-sql
                 - --
-                - SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES WHERE
-                  table_name = '{{.input.table_name}}' LIMIT {{.input.limit}}
+                - SELECT * FROM `{{.input.project_id}}`.`{{.input.dataset}}`.INFORMATION_SCHEMA.TABLES WHERE table_name = '{{.input.table_name}}' LIMIT {{.input.limit}}
             parse: json
-        - &id002
+        - &id006
           id: done
           kind: return
           spec:
@@ -97,12 +134,12 @@ spec:
       annotations: *id001
       inputSchema:
         type: object
-        required: *id003
+        required: *id002
         properties:
-          project_id: *id004
-          dataset: *id005
+          project_id: *id003
+          dataset: *id004
           location: *bq_location
-          table_name: *id006
+          table_name: *id005
           limit: *limit
           columns: &diagnostic_columns
             type: array
@@ -116,31 +153,43 @@ spec:
           order_columns: &order_columns
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [*default_version]}
+            items:
+              type: string
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
+              enum: [*default_version]
             uniqueItems: true
             maxItems: 8
             default: [*default_version]
-          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          order_direction: &order_direction
+            type: string
+            enum: [desc, asc]
+            default: desc
           filter: &filter
             type: object
             description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
             default: {}
             maxProperties: 16
-            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            propertyNames:
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
             additionalProperties:
               anyOf:
-                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: [string, number, boolean, 'null']
+                  maxLength: 256
                 - type: object
                   minProperties: 1
-                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
-                  additionalProperties: {type: [string, number], maxLength: 256}
+                  propertyNames:
+                    enum: [eq, ne, gt, gte, lt, lte]
+                  additionalProperties:
+                    type: [string, number]
+                    maxLength: 256
         additionalProperties: false
       pipeline:
         - id: projection
           kind: jq
           spec: &query_parts
             from: $input
-            vars: {grouped: true}
+            vars:
+              grouped: true
             expr: |
               def ident: "`" + . + "`";
               def conditions:
@@ -169,7 +218,7 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
@@ -190,18 +239,18 @@ spec:
                   {{.projection.order}}
                   LIMIT {{.input.limit}}
             parse: json
-        - *id002
+        - *id006
     - name: gcp_bq_select_top
       description: Read matching rows from a selected table with bounded results and configurable ordering.
       annotations: *id001
       inputSchema:
         type: object
-        required: *id003
+        required: *id002
         properties:
-          project_id: *id004
-          dataset: *id005
+          project_id: *id003
+          dataset: *id004
           location: *bq_location
-          table_name: *id006
+          table_name: *id005
           limit: *limit
           columns: *diagnostic_columns
           order_columns: *order_columns
@@ -213,11 +262,12 @@ spec:
           kind: jq
           spec:
             <<: *query_parts
-            vars: {grouped: false}
+            vars:
+              grouped: false
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             parse: json
             invoke:
               command: gcloud
@@ -234,4 +284,4 @@ spec:
                 - >-
                   SELECT {{.projection.columns}} FROM `{{.input.project_id}}.{{.input.dataset}}.{{.input.table_name}}`
                   {{.projection.where}} {{.projection.order}} LIMIT {{.input.limit}}
-        - *id002
+        - *id006

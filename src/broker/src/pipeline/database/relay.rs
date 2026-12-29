@@ -3,6 +3,7 @@ use std::{io::Cursor, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{ensure, Context, Result};
 use mcpbroker_common::{
     auth::upstream::Credentials,
+    config::Secrets,
     model::{
         database::{ConnectionSettings, DatabaseDialect},
         url, Backend, BackendTls,
@@ -46,8 +47,9 @@ impl DatabaseRelay {
         dialect: DatabaseDialect,
         settings: &ConnectionSettings,
         peer: &Backend,
+        secrets: &Secrets,
     ) -> Result<Self> {
-        let upstream = peer.upstream()?;
+        let upstream = peer.relay_upstream()?;
         let mut bridge = url(&upstream.endpoint)?;
         let path = format!(
             "{}/tcp/{}",
@@ -60,11 +62,7 @@ impl DatabaseRelay {
             .no_proxy()
             .connect_timeout(settings.connect_timeout)
             .redirect(reqwest::redirect::Policy::none());
-        let client = match &peer.tls {
-            Some(tls) => tls.configure(client)?,
-            None => client,
-        }
-        .build()?;
+        let client = peer.relay_tunnel()?.file_client(client, secrets)?.build()?;
         let secure = dialect.tls_enabled(&settings.endpoint, backend.tls.as_ref());
         let port = settings.endpoint.port().unwrap_or(match dialect {
             DatabaseDialect::Postgres => 5432,
@@ -78,14 +76,14 @@ impl DatabaseRelay {
             .host_str()
             .context("database endpoint host is missing")?;
         let tls = secure
-            .then(|| database_tls(backend.tls.as_ref(), host.trim_matches(['[', ']'])))
+            .then(|| database_tls(backend.tls.as_ref(), host.trim_matches(['[', ']']), secrets))
             .transpose()?;
         Ok(Self {
             route: Arc::new(Route {
                 bridge,
                 target: format!("tcp://{host}:{port}"),
                 client,
-                auth: Credentials::new(upstream.auth),
+                auth: Credentials::with_secrets(upstream.auth, secrets),
                 tls,
                 postgres: dialect == DatabaseDialect::Postgres,
                 connect_timeout: settings.connect_timeout,
@@ -175,6 +173,7 @@ impl Route {
 fn database_tls(
     tls: Option<&BackendTls>,
     host: &str,
+    secrets: &Secrets,
 ) -> Result<(TlsConnector, ServerName<'static>)> {
     let mut roots = rustls::RootCertStore::empty();
     if let Some(ca) = tls.map(|tls| &tls.ca_cert).filter(|ca| !ca.is_empty()) {
@@ -196,8 +195,9 @@ fn database_tls(
     let config = if let Some(tls) = tls.filter(|tls| !tls.client_cert.is_empty()) {
         let certificates = rustls_pemfile::certs(&mut Cursor::new(tls.client_cert.as_bytes()))
             .collect::<std::io::Result<Vec<_>>>()?;
-        let key = rustls_pemfile::private_key(&mut Cursor::new(tls.client_key_pem()?.as_bytes()))?
-            .context("database TLS private key is missing")?;
+        let key =
+            rustls_pemfile::private_key(&mut Cursor::new(tls.client_key_pem(secrets)?.as_bytes()))?
+                .context("database TLS private key is missing")?;
         builder.with_client_auth_cert(certificates, key)?
     } else {
         builder.with_no_client_auth()

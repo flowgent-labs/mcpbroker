@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package mcpbroker.relay.transport;
+
+// Each frame is prefixed with its Protobuf varint length.
+message Frame {
+  oneof payload {
+    Record record = 1;
+    SealedRecord sealed_record = 2;
+  }
+}
+
+// An authenticated encryption envelope containing a serialized Record.
+message SealedRecord {
+  bytes nonce = 1;
+  bytes ciphertext = 2;
+}
+
+message Record {
+  oneof body {
+    RpcRecord rpc = 1;
+    TcpRecord tcp = 2;
+  }
+}
+
+message RpcRecord {
+  // JSON values retain their precision and distinguish absence from null.
+  optional bytes id_json = 1;
+  oneof body {
+    RpcRequest request = 2;
+    bytes result_json = 3;
+    bytes error_json = 4;
+  }
+  // A UTF-8 JSON object containing any additional JSON-RPC members.
+  optional bytes extensions_json = 5;
+}
+
+message RpcRequest {
+  string method = 1;
+  optional bytes params_json = 2;
+}
+
+message TcpRecord {
+  uint64 sequence = 1;
+  oneof payload {
+    bytes data = 2;
+    EndOfStream eof = 3;
+  }
+}
+
+message EndOfStream {}

@@ -249,7 +249,12 @@ async fn connect_request(
         if !dispatcher.origins.contains(&authority) {
             return (StatusCode::FORBIDDEN, "CONNECT destination is not allowed").into_response();
         }
-        return direct::bridge(request, direct::dial_origin(&authority).await).await;
+        return direct::bridge(
+            request,
+            direct::dial_origin(&authority).await,
+            direct::Framing::FromPeer,
+        )
+        .await;
     }
     if request.uri().scheme().is_some() {
         return StatusCode::FORBIDDEN.into_response();

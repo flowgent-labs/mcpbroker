@@ -8,56 +8,104 @@ metadata:
   annotations:
     mcpbroker.io/description: Diagnose FlinkDeployments and run approved lifecycle operations.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tls:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - name: command-exec
       kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # fileMaxBytes: 1048576
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
     - name: flink-lifecycle
       kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # fileMaxBytes: 1048576
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
   virtualTools:
     - name: k8s_flink_deployment_list
       description: List application-mode FlinkDeployments and their job status in an approved namespace.
-      annotations: &id002
+      annotations: &id001
         readOnlyHint: true
       inputSchema:
         type: object
         properties:
-          namespace: &id005
+          namespace: &id002
             type: string
             maxLength: 63
             pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
-            enum: &id001
+            enum: &id004
               - &default_job_namespace flink
               - &default_operator_namespace flink-operator
             default: *default_job_namespace
@@ -73,10 +121,13 @@ spec:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            # stdinBase64: ""
+            # outputMode: inline
+            # via: []  # Extra FILE Relay hops.
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: &id004
+              env: &id003
                 KUBE_LOG_LEVEL: '1'
               args:
                 - --namespace={{.input.namespace}}
@@ -92,17 +143,16 @@ spec:
           kind: return
           spec:
             from: $result.stdout.items
-            expr: 'map(select(.spec.job | type == "object") | {name: .metadata.name, namespace: .metadata.namespace,
-              job_state: .status.jobStatus.state, lifecycle_state: .status.lifecycleState})'
+            expr: 'map(select(.spec.job | type == "object") | {name: .metadata.name, namespace: .metadata.namespace, job_state: .status.jobStatus.state, lifecycle_state: .status.lifecycleState})'
     - name: k8s_flink_deployment_describe
       description: Describe an application-mode FlinkDeployment, including reconciliation and job status.
-      annotations: *id002
+      annotations: *id001
       inputSchema:
         type: object
         required:
           - name
         properties:
-          namespace: *id005
+          namespace: *id002
           kube_context: *read_context
           name:
             type: string
@@ -114,7 +164,7 @@ spec:
           kind: jq
           spec:
             from: $input.name
-            vars: &id012
+            vars: &id005
               pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$
             expr: |
               if type == "string" and length <= 253 and test($pattern)
@@ -122,10 +172,10 @@ spec:
         - id: deployment
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -150,10 +200,10 @@ spec:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -161,20 +211,20 @@ spec:
                 - describe
                 - flinkdeployments.flink.apache.org/{{.application}}
             timeout: 20s
-        - &id010
+        - &id006
           id: done
           kind: return
           spec:
             from: $result
     - name: k8s_flink_deployment_logs
       description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
-      annotations: *id002
+      annotations: *id001
       inputSchema:
         type: object
         properties:
           namespace:
             type: string
-            enum: *id001
+            enum: *id004
             maxLength: 63
             pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
             default: *default_operator_namespace
@@ -212,7 +262,7 @@ spec:
           kind: jq
           spec:
             from: $input.deployment
-            vars: *id012
+            vars: *id005
             expr: |
               if type == "string" and length <= 253 and test($pattern)
                 then . else error("invalid Kubernetes resource name") end
@@ -233,10 +283,10 @@ spec:
         - id: result
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: kubectl
-              env: *id004
+              env: *id003
               args:
                 - --namespace={{.input.namespace}}
                 - --request-timeout=15s
@@ -249,17 +299,22 @@ spec:
                 - --limit-bytes={{.log_window.limit_bytes}}
                 - --timestamps={{.log_window.timestamps}}
             timeout: 20s
-        - *id010
+        - *id006
 
     - name: k8s_flink_deployment_apply
       description: Apply one Base64-encoded application-mode FlinkDeployment manifest in an approved lifecycle namespace.
       enabled: false
-      annotations: &mutating {readOnlyHint: false, destructiveHint: true}
+      annotations: &mutating
+        readOnlyHint: false
+        destructiveHint: true
       inputSchema:
         type: object
         required: [manifest_stdin_base64]
         properties:
-          namespace: &lifecycle_namespace {type: string, enum: &lifecycle_namespaces [&default_lifecycle_namespace flink], default: *default_lifecycle_namespace}
+          namespace: &lifecycle_namespace
+            type: string
+            enum: &lifecycle_namespaces [&default_lifecycle_namespace flink]
+            default: *default_lifecycle_namespace
           manifest_stdin_base64:
             type: string
             description: Reviewed YAML or JSON encoded as standard single-line Base64. The decoded manifest must be at most 64 KiB.
@@ -273,13 +328,14 @@ spec:
           kind: jq
           spec:
             from: $input
-            vars: {allowed: *lifecycle_namespaces}
+            vars:
+              allowed: *lifecycle_namespaces
             expr: '.namespace as $name | if any($allowed[]; . == $name) then $name else error("namespace is not configured for Flink lifecycle operations") end'
         - id: manifest
           kind: command
           spec:
             <<: &lifecycle_command
-              backend_ref: flink-lifecycle
+              backendRef: flink-lifecycle
               timeout: 30s
             stdinBase64: '{{.input.manifest_stdin_base64}}'
             invoke:
@@ -310,12 +366,14 @@ spec:
               then $resource else error("expected one named application-mode FlinkDeployment in the configured namespace") end
         - id: name
           kind: jq
-          spec: {from: $validated_manifest.metadata.name, expr: '.'}
+          spec:
+            from: $validated_manifest.metadata.name
+            expr: '.'
         - &lookup_deployment
           id: deployment
           kind: command
           spec:
-            backend_ref: flink-lifecycle
+            backendRef: flink-lifecycle
             invoke:
               command: *flink_executable
               args: [*namespace_arg, &request_timeout --request-timeout=15s, get, &flinkdeployments flinkdeployments.flink.apache.org, '--field-selector=metadata.name={{.name}}', -o, json]
@@ -326,14 +384,17 @@ spec:
           kind: jq
           spec:
             from: $deployment
-            vars: {name: $name}
+            vars:
+              name: $name
             expr: |
               if .exit_code == 0 and .truncated != true and
                 (.stdout.items | type == "array" and all(.[]; .spec.job | type == "object"))
               then $name else error("could not verify that the target is absent or in application mode") end
         - id: apply_payload
           kind: jq
-          spec: {from: $validated_manifest, expr: '@json | @base64'}
+          spec:
+            from: $validated_manifest
+            expr: '@json | @base64'
         - id: result
           kind: command
           spec:
@@ -345,7 +406,8 @@ spec:
         - &return_result
           id: done
           kind: return
-          spec: {from: $result}
+          spec:
+            from: $result
 
     - name: k8s_flink_deployment_delete
       description: Request deletion of a named application-mode FlinkDeployment in an approved lifecycle namespace.
@@ -356,13 +418,18 @@ spec:
         required: [name]
         properties:
           namespace: *lifecycle_namespace
-          name: &resource_name {type: string, maxLength: 253, pattern: *name_pattern}
+          name:
+            type: string
+            maxLength: 253
+            pattern: *name_pattern
         additionalProperties: false
       pipeline:
         - *validate_lifecycle_namespace
         - id: name
           kind: jq
-          spec: {from: $input.name, expr: '.'}
+          spec:
+            from: $input.name
+            expr: '.'
         - *lookup_deployment
         - *guard_lifecycle_target
         - id: result

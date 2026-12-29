@@ -8,7 +8,7 @@ from time import monotonic, sleep, time
 import yaml
 from playwright.sync_api import expect
 
-from util.context import BaseVerifier, BrowserSession, Http, Mcp
+from verifier.context import BaseVerifier, BrowserSession, E2EImagesDefinitions, Http, Mcp
 from util.kubernetes import ScenarioRelease
 from util.prometheus import Prometheus
 from util.relay import FileRelay
@@ -16,13 +16,13 @@ from util.relay import FileRelay
 
 class E2ES33ConsoleUiVerifier(BaseVerifier):
     server = "customer-configuration"
-    jaeger_image = "jaegertracing/all-in-one:1.76.0"
-    upstream_image = "python:3.12.12-slim-bookworm"
+    jaeger_image = E2EImagesDefinitions.reference("jaeger")
+    upstream_image = E2EImagesDefinitions.reference("python")
 
     def deploy(self, context):
         self.release = ScenarioRelease(context.root, context.timeout)
         self.release.open(self.release.relay_namespace)
-        image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
+        image = E2EImagesDefinitions.reference("mcpbroker")
         for fixture_image in (image, self.jaeger_image, self.upstream_image):
             self.release.upload_image(fixture_image)
         repository, tag = image.rsplit(":", 1)
@@ -36,13 +36,15 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         Prometheus.deploy(self.release)
         prometheus = self.release.workload("prometheus")
         jaeger = self.release.workload("jaeger")
-        jaeger_repository, jaeger_tag = self.jaeger_image.split(":")
+        jaeger_repository, jaeger_tag = self.jaeger_image.rsplit(":", 1)
         self.release.helm("upgrade", "--install", self.release.prefix, str(chart), "--timeout", "150s",
                           "--set", "fullnameOverride=" + self.release.prefix,
                           "--set", f"mcpbroker.image.repository={repository}",
                           "--set-string", f"mcpbroker.image.tag={tag}",
                           "--set", "mcpbroker.image.pullPolicy=Never",
                           "--set", "mcpbroker.controller.enabled=false",
+                          "--set-string", f"secrets.kubernetes.workloadSecretName={FileRelay.workload_secret_name}",
+                          "--set", "mcpbroker.config.broker.deploy.workload_env[0]=RELAY_PSK",
                           "--set", "gateway.enabled=false",
                           "--set", "jaeger.enabled=true",
                           "--set", f"jaeger.image.repository={jaeger_repository}",
@@ -104,7 +106,7 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
             "Dashboard", "MCP Servers", "Deployments", "Relay", "Observability",
         ]
         for group, expected in {
-            "MCP Servers": ["Virtual MCP Servers", "Native Tools", "Virtual Tools", "Backends"],
+            "MCP Servers": ["Virtual MCP Servers", "Native Tools", "Virtual Tools", "Backends", "Secrets"],
             "Deployments": ["Workloads", "Deploy History"],
             "Relay": ["Transports", "Queue Monitor", "Relay Nodes"],
             "Observability": ["Traces", "Metrics", "Alerts"],
@@ -275,11 +277,12 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         description = "Read the revised customer settlement configuration"
         resource["metadata"]["annotations"]["mcpbroker.io/description"] = description
         resource["spec"]["backends"].extend([
-            {"name": "relay-bridge", "kind": "relay", "endpoint": f"http://{self.bridge_host}:8080/", "relay_protocol": "FILE"},
-            {"name": "latency-probe", "kind": "command", "transport": "relay-bridge"},
+            {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
+                 "tls": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}},
+            {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
         ])
         resource["spec"]["virtualTools"] = [{"name": "relay_health_probe", "pipeline": [
-            {"id": "probe", "kind": "command", "spec": {"backend_ref": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
+            {"id": "probe", "kind": "command", "spec": {"backendRef": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
             {"id": "result", "kind": "return", "spec": {"from": "$probe", "expr": ".exit_code"}},
         ]}]
         editor.fill(yaml.safe_dump(resource, sort_keys=False))

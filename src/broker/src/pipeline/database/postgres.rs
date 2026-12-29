@@ -36,6 +36,10 @@ impl Postgres {
                 PgSslMode::Disable
             };
         let (host, port) = driver_address(endpoint, 5432, local)?;
+        let search_path = backend.schema.as_ref().map_or_else(
+            || "pg_catalog,public".into(),
+            |name| format!("pg_catalog,\"{name}\""),
+        );
         let mut options = PgConnectOptions::new_without_pgpass()
             .host(&host)
             .port(port)
@@ -44,7 +48,7 @@ impl Postgres {
             .database(database.name())
             .ssl_mode(ssl_mode)
             .options([
-                ("search_path", "pg_catalog,public"),
+                ("search_path", search_path.as_str()),
                 ("default_transaction_read_only", "on"),
             ])
             .disable_statement_logging();
@@ -56,7 +60,7 @@ impl Postgres {
                 options = options
                     .ssl_client_cert_from_pem(tls.client_cert.as_bytes())
                     .ssl_client_key_from_pem(
-                        tls.client_key_pem()
+                        tls.client_key_pem(secrets)
                             .map_err(|_| DatabaseError::Authentication)?
                             .as_bytes(),
                     );

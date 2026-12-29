@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeToolGroup {
     pub backend_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,7 +61,6 @@ pub struct NativeTool {
     pub original_operation_id: Option<String>,
     #[serde(default = "enabled")]
     pub exposed: bool,
-    #[serde(rename = "backend_ref")]
     pub backend_ref: String,
     pub method: String,
     pub path: String,
@@ -97,7 +96,7 @@ pub struct Tool {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default = "object_schema", alias = "input_schema")]
+    #[serde(default = "object_schema")]
     pub input_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Value>,

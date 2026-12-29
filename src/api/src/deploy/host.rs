@@ -9,7 +9,7 @@ use tokio::{
 
 use mcpbroker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
 
-use super::{render, timeout, workload_name, BrokerDeployer};
+use super::{render, timeout, workload_name, BrokerDeployer, SecretMount};
 
 #[derive(Default)]
 pub struct HostBrokerDeployer {
@@ -31,7 +31,12 @@ impl BrokerDeployer for HostBrokerDeployer {
         }
     }
 
-    async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
+    async fn start(
+        &self,
+        manifest: &Manifest,
+        config: &Config,
+        secret: Option<&SecretMount>,
+    ) -> Result<String> {
         let name = &manifest.metadata.name;
         let mut children = self.children.lock().await;
         if let Some(workload) = children.get_mut(name) {
@@ -70,6 +75,9 @@ impl BrokerDeployer for HostBrokerDeployer {
         let (rendered, data) = render(manifest, config, 0, true, None)?;
         write_atomic(&config_path, &rendered)?;
         write_atomic(&manifest_path, &data)?;
+        if let Some(secret) = secret {
+            write_atomic(&secret.path, secret.contents.as_bytes())?;
+        }
         let log = OpenOptions::new()
             .append(true)
             .create(true)

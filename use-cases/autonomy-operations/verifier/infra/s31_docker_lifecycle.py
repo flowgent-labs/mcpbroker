@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from util.context import BaseVerifier, Http, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Http, Mcp
 from util.docker import Docker
 from util.host import Host
 from util.sqlite import SQLite
@@ -17,7 +17,7 @@ class E2ES31DockerLifecycleVerifier(BaseVerifier):
     def deploy(self, context):
         self.stack = ExitStack()
         workspace = Path(self.stack.enter_context(TemporaryDirectory(prefix="mcpbroker-docker-probe-")))
-        image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
+        image = E2EImagesDefinitions.reference("mcpbroker")
         socket = Docker.socket()
         Docker.run("image", "inspect", image, "--format", "{{.Id}}")
         binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)

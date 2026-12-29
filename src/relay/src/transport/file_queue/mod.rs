@@ -1,5 +1,4 @@
-mod encryption;
-mod frame;
+pub(super) mod encryption;
 mod inspect;
 mod key;
 mod log;

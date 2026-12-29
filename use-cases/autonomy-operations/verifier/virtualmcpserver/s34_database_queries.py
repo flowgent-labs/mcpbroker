@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import yaml
 
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
 
@@ -23,11 +23,9 @@ class E2ES34DatabaseQueriesVerifier(BaseVerifier):
         self.release.namespace = f"mcpbroker-db-{uuid4().hex[:10]}"
         self.release.open()
         self.passwords = {"postgres": token_hex(18), "mongo": token_hex(18)}
-        self.start_database("postgres", os.getenv("MCPBROKER_E2E_POSTGRES_IMAGE",
-                            "registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3"), 5432,
+        self.start_database("postgres", E2EImagesDefinitions.reference("postgres"), 5432,
                             {"POSTGRES_USER": "fixture_admin", "POSTGRES_DB": "operations"}, "POSTGRES_PASSWORD")
-        self.start_database("mongo", os.getenv("MCPBROKER_E2E_MONGO_IMAGE",
-                            "registry.cn-shenzhen.aliyuncs.com/wl4g/mongo:8.0"), 27017,
+        self.start_database("mongo", E2EImagesDefinitions.reference("mongodb"), 27017,
                             {"MONGO_INITDB_ROOT_USERNAME": "fixture_admin"}, "MONGO_INITDB_ROOT_PASSWORD",
                             ["--wiredTigerCacheSizeGB", "0.25"])
 
@@ -118,7 +116,7 @@ for (const stage of ["sit", "uat"]) {
         manifest, credentials = self.manifest_fixture(name, scheme, forward)
         manifest["spec"]["backends"] = [backend for backend in manifest["spec"]["backends"] if backend["kind"] == "database"]
         for backend in manifest["spec"]["backends"]:
-            backend.pop("transport", None)
+            backend.pop("tunnelRef", None)
         env = {**os.environ, **credentials}
         manifest_file = self.release.work / f"{name}-query.v1.virtualmcpserver.yaml"
         manifest_file.write_text(yaml.safe_dump(manifest, sort_keys=False))
@@ -144,18 +142,18 @@ for (const stage of ["sit", "uat"]) {
             if backend["kind"] != "database":
                 continue
             environment = backend["name"].rsplit("_", 1)[-1]
-            backend["endpoint"] = f"{scheme}://127.0.0.1:{forward}"
-            backend["tls"]["enabled"] = False
+            backend["database"]["endpoint"] = f"{scheme}://127.0.0.1:{forward}"
+            backend["tls"]["mode"] = "NONE"
             if environment != "platdev":
-                backend["database"] = f"operations_{environment}"
-            credentials[backend["auth"]["password_env"]] = self.passwords[name]
+                backend["database"]["database"] = f"operations_{environment}"
+            credentials[backend["auth"]["passwordRef"]] = self.passwords[name]
         if name == "postgres":
             spec["virtualTools"].append({
                 "name": "postgres_result_fixture",
                 "pipeline": [
                     {"id": "result", "kind": "sql", "spec": {
-                        "backend_ref": "postgres_platdev", "sql_acl_ref": "table_read",
-                        "allowed_tables": ["public.customers"], "allowed_columns": ["customer_id"],
+                        "backendRef": "postgres_platdev", "sqlAclRef": "table_read",
+                        "allowedTables": ["public.customers"], "allowedColumns": ["customer_id"],
                         "query": "SELECT customer_id FROM public.customers ORDER BY customer_id LIMIT 2",
                     }},
                     {"id": "done", "kind": "return", "spec": {"from": "$result"}},
@@ -167,11 +165,11 @@ for (const stage of ["sit", "uat"]) {
                 order_columns["items"]["enum"].append("customer_id")
             for step in tool["pipeline"]:
                 if step["kind"] == "mongo":
-                    step["spec"]["allowed_collections"] = ["customers", "orders"]
-                if step["kind"] == "sql" and step["spec"]["sql_acl_ref"] == "table_read":
-                    step["spec"]["allowed_tables"] = ["public.customers", "public.orders"]
+                    step["spec"]["allowedCollections"] = ["customers", "orders"]
+                if step["kind"] == "sql" and step["spec"]["sqlAclRef"] == "table_read":
+                    step["spec"]["allowedTables"] = ["public.customers", "public.orders"]
         if name == "mongo":
-            policy = spec["sql_acls"][0]
+            policy = spec["sqlAcls"][0]
             policy["expr"] = f"({policy['expr']}) && (mongo.limit <= 2 || 'version_id' in mongo.filter_fields)"
         return manifest, credentials
 

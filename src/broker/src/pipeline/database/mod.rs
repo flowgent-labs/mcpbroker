@@ -175,8 +175,10 @@ impl DatabaseClient {
                 dialect.require_enabled()?;
                 let settings = dialect.connection_settings(backend)?;
                 let relay = spec
-                    .transport_relay(backend)?
-                    .map(|(_, peer)| relay::DatabaseRelay::new(backend, dialect, &settings, peer))
+                    .tunnel_relay(backend)?
+                    .map(|(_, peer)| {
+                        relay::DatabaseRelay::new(backend, dialect, &settings, peer, secrets)
+                    })
                     .transpose()?;
                 Ok((
                     backend.name.clone(),

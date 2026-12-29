@@ -5,32 +5,74 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE
+      tunnel:
+        type: FILE
+        endpoint: file:///workspace/.cache
+      tls:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
+      # auth:
+        # oidc:
+        #   enabled: false
+        #   discoveryUrl: ""
+        #   clientId: ""
+        #   clientSecretEnv: ""
+        #   scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - &postgres_backend
       name: &postgres_platdev postgres_platdev
       kind: database
-      dialect: postgres
-      transport: relay-bridge
-      endpoint: postgresql://postgres.platdev.internal:5432
-      database: operations
-      tls: {enabled: true, verify: true}
+      database: &postgres_backend_database
+        dialect: postgres
+        # schema: public  # Default PostgreSQL search schema.
+        endpoint: postgresql://postgres.platdev.internal:5432
+        database: operations
+        # host: db.example.com  # Alternative to endpoint.
+        # port: 5432  # Used with host.
+        # maxConnections: 8
+        # connectTimeout: 10s
+        # idleTimeout: 5m
+      tunnelRef: relay-bridge
+      tls:
+        mode: TLS
+        certVerify: true
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth: &postgres_auth
         mode: password
         username: mcp_reader
-        password_env: POSTGRES_QUERY_PASSWORD_PLATDEV
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
+        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
     - <<: *postgres_backend
       name: &postgres_platsit postgres_platsit
-      endpoint: postgresql://postgres.platsit.internal:5432
-      auth: {<<: *postgres_auth, password_env: POSTGRES_QUERY_PASSWORD_PLATSIT}
+      database:
+        <<: *postgres_backend_database
+        endpoint: postgresql://postgres.platsit.internal:5432
+      auth:
+        <<: *postgres_auth
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
     - <<: *postgres_backend
       name: &postgres_platuat postgres_platuat
-      endpoint: postgresql://postgres.platuat.internal:5432
-      auth: {<<: *postgres_auth, password_env: POSTGRES_QUERY_PASSWORD_PLATUAT}
-  sql_acls:
+      database:
+        <<: *postgres_backend_database
+        endpoint: postgresql://postgres.platuat.internal:5432
+      auth:
+        <<: *postgres_auth
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
+  sqlAcls:
     - name: catalog_read
       expr: |
         sql.verb == 'select'
@@ -49,14 +91,22 @@ spec:
     - &postgres_tables
       name: postgres_list_tables_platdev
       description: List tables and views visible to the configured read-only role in an approved schema.
-      annotations: &read_only {readOnlyHint: true}
+      annotations: &read_only
+        readOnlyHint: true
       inputSchema:
         type: object
         required: [limit]
         additionalProperties: false
         properties:
-          schema: &schema {type: string, enum: [&default_schema public], default: *default_schema}
-          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
+          schema: &schema
+            type: string
+            enum: [&default_schema public]
+            default: *default_schema
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
       pipeline:
         - &postgres_list_request
           id: request
@@ -72,9 +122,15 @@ spec:
           id: result
           kind: sql
           spec: &postgres_catalog_spec
-            backend_ref: *postgres_platdev
-            sql_acl_ref: catalog_read
-            allowed_tables: [information_schema.tables, information_schema.columns]
+            # deniedTables: []
+            # allowedColumns: []
+            # deniedColumns: []
+            # allowedFunctions: []
+            # deniedFunctions: []
+            # requireExplicitColumns: true
+            backendRef: *postgres_platdev
+            sqlAclRef: catalog_read
+            allowedTables: [information_schema.tables, information_schema.columns]
             query: $request.query
             parameters: $request.parameters
             timeout: 10s
@@ -82,7 +138,9 @@ spec:
         - &return_rows
           id: done
           kind: return
-          spec: {from: $result, expr: '.rows'}
+          spec:
+            from: $result
+            expr: '.rows'
     - &postgres_describe
       name: postgres_describe_table_platdev
       description: Inspect column order, data types, nullability, and defaults for a visible table or view.
@@ -93,7 +151,9 @@ spec:
         additionalProperties: false
         properties:
           schema: *schema
-          table: &identifier {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+          table: &identifier
+            type: string
+            pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'
           limit: *limit
       pipeline:
         - &postgres_describe_request
@@ -134,24 +194,45 @@ spec:
             propertyNames: *identifier
             additionalProperties:
               anyOf:
-                - {type: [string, number, boolean, 'null'], maxLength: 1024}
+                - type: [string, number, boolean, 'null']
+                  maxLength: 1024
                 - type: object
                   minProperties: 1
-                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
-                  additionalProperties: {type: [string, number], maxLength: 1024}
+                  propertyNames:
+                    enum: [eq, ne, gt, gte, lt, lte]
+                  additionalProperties:
+                    type: [string, number]
+                    maxLength: 1024
           order_columns:
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [&postgres_version version_id]}
+            items:
+              type: string
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'
+              enum: [&postgres_version version_id]
             uniqueItems: true
             maxItems: 8
             default: [*postgres_version]
-          order_direction: {type: string, enum: [desc, asc], default: desc}
+          order_direction:
+            type: string
+            enum: [desc, asc]
+            default: desc
           limit: *limit
-          offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+          offset:
+            type: integer
+            minimum: 0
+            maximum: 10000
+            default: 0
         allOf:
-          - if: {required: [offset], properties: {offset: {minimum: 1}}}
-            then: {properties: {order_columns: {minItems: 1}}}
+          - if:
+              required: [offset]
+              properties:
+                offset:
+                  minimum: 1
+            then:
+              properties:
+                order_columns:
+                  minItems: 1
       pipeline:
         - &postgres_row_request
           id: request
@@ -190,12 +271,12 @@ spec:
           id: result
           kind: sql
           spec: &postgres_rows_step_spec
-            backend_ref: *postgres_platdev
-            sql_acl_ref: table_read
+            backendRef: *postgres_platdev
+            sqlAclRef: table_read
             # The database role controls which objects and columns in the schema can be read.
-            allowed_tables: [public.*]
+            allowedTables: [public.*]
             # This tool deliberately supports selecting every column visible to the read-only role.
-            require_explicit_columns: false
+            requireExplicitColumns: false
             query: $request.query
             parameters: $request.parameters
             timeout: 10s
@@ -208,7 +289,9 @@ spec:
         - *postgres_list_request
         - &catalog_platsit
           <<: *postgres_catalog
-          spec: {<<: *postgres_catalog_spec, backend_ref: *postgres_platsit}
+          spec:
+            backendRef: *postgres_platsit
+            <<: *postgres_catalog_spec
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platsit
@@ -221,7 +304,9 @@ spec:
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step
-          spec: {<<: *postgres_rows_step_spec, backend_ref: *postgres_platsit}
+          spec:
+            backendRef: *postgres_platsit
+            <<: *postgres_rows_step_spec
         - *return_rows
 
     - <<: *postgres_tables
@@ -230,7 +315,9 @@ spec:
         - *postgres_list_request
         - &catalog_platuat
           <<: *postgres_catalog
-          spec: {<<: *postgres_catalog_spec, backend_ref: *postgres_platuat}
+          spec:
+            backendRef: *postgres_platuat
+            <<: *postgres_catalog_spec
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platuat
@@ -243,5 +330,7 @@ spec:
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step
-          spec: {<<: *postgres_rows_step_spec, backend_ref: *postgres_platuat}
+          spec:
+            backendRef: *postgres_platuat
+            <<: *postgres_rows_step_spec
         - *return_rows

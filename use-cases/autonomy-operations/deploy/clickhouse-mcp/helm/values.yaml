@@ -1,4 +1,4 @@
-image: ghcr.io/clickhouse/mcp-clickhouse:0.7
+image: ""
 env:
   CLICKHOUSE_HOST: "clickhouse-server"
   CLICKHOUSE_PORT: "8123"

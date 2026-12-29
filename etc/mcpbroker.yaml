@@ -92,6 +92,9 @@ storage:
     validate_on_acquire: true
 
 broker:
+  # Inject the Base64-encoded 32-byte master key with BROKER__MASTER_KEY.
+  master_key: ""
+  secret_mount_dir: /run/secrets/mcpbroker/broker
   manifests_dir: etc/manifests/mcpserver  # VirtualMCPServer files and their referenced OpenAPI schemas.
   protocol:
     namespace_separator: "__"  # Shared by Broker and Relay when routing namespaced MCP calls.

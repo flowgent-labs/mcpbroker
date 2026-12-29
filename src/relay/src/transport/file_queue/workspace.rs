@@ -7,6 +7,7 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use mcpbroker_common::config::{BridgeConfig, FileQueueConfig};
+use mcpbroker_common::model::{FilePsk, TunnelTlsMode, DEFAULT_FILE_TUNNEL_PATH};
 use tokio::sync::OnceCell;
 
 use crate::transport::{Transport, TransportProvider, Workspace};
@@ -50,9 +51,16 @@ impl<'a> FileQueueProvider<'a> {
                     .clone()
                     .context("mailbox mode requires mbox_vm_path")?;
                 let (_, relative) = vm_mailbox(&vm)?;
+                prepare_default_mailbox(host).await?;
                 let root = host_workspace(host, &relative)?;
                 let mailbox = prepare_mailbox(&root, &relative)?;
-                let key = key::provision(&mailbox, &root, &self.configured_key)?;
+                let key = if self.config.mode == TunnelTlsMode::None {
+                    String::new()
+                } else if !self.config.psk_secret_ref.is_empty() {
+                    self.configured_key.clone()
+                } else {
+                    key::provision(&mailbox, &root, &self.configured_key)?
+                };
                 Ok(HostMailbox {
                     root,
                     relative,
@@ -66,6 +74,12 @@ impl<'a> FileQueueProvider<'a> {
 
 #[async_trait]
 impl TransportProvider for FileQueueProvider<'_> {
+    fn psk_confirmation(&self) -> Result<Option<FilePsk>> {
+        (self.config.mode == TunnelTlsMode::Psk && !self.config.psk_secret_ref.is_empty())
+            .then(|| FilePsk::new(&self.configured_key))
+            .transpose()
+    }
+
     async fn proxy(&self) -> Result<Transport> {
         let interval = self
             .bridge
@@ -76,10 +90,16 @@ impl TransportProvider for FileQueueProvider<'_> {
             "relay proxy poll_interval must be positive"
         );
         let (project, queue, mailbox_key) = if let Some(vm) = &self.config.mbox_vm_path {
+            prepare_default_mailbox(vm).await?;
             let (root, relative) = vm_mailbox(vm)?;
             let queue = prepare_mailbox(&root, &relative)?;
-            let mailbox_key =
-                key::wait(&queue, &self.configured_key, self.bridge.timeout, interval).await?;
+            let mailbox_key = if self.config.mode == TunnelTlsMode::None {
+                String::new()
+            } else if !self.config.psk_secret_ref.is_empty() {
+                self.configured_key.clone()
+            } else {
+                key::wait(&queue, &self.configured_key, self.bridge.timeout, interval).await?
+            };
             (root, queue, Some(mailbox_key))
         } else {
             let queue = absolute(Path::new(".cache"))?;
@@ -87,7 +107,11 @@ impl TransportProvider for FileQueueProvider<'_> {
                 .parent()
                 .context("queue must have a project directory")?
                 .to_owned();
-            (project, queue, None)
+            (
+                project,
+                queue,
+                (self.config.mode == TunnelTlsMode::None).then(String::new),
+            )
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
@@ -122,7 +146,7 @@ impl TransportProvider for FileQueueProvider<'_> {
         let mailbox_key = if let Some(host) = &self.config.mbox_host_path {
             Some(self.host_mailbox(host).await?.key.clone())
         } else {
-            None
+            (self.config.mode == TunnelTlsMode::None).then(String::new)
         };
         Ok(Arc::new(
             FileQueueTransport::open_with_options(
@@ -186,14 +210,27 @@ async fn discover(root: &Path, vm_queue: &Path) -> Result<Vec<Workspace>> {
 
 const VM_ROOT: &str = "/workspace";
 
+async fn prepare_default_mailbox(path: &Path) -> Result<()> {
+    if path == Path::new(DEFAULT_FILE_TUNNEL_PATH) {
+        tokio::fs::create_dir_all("/var/run/mcpbroker/relay").await?;
+    }
+    Ok(())
+}
+
 fn vm_mailbox(vm: &Path) -> Result<(PathBuf, PathBuf)> {
     let value = vm
         .to_str()
         .context("VM mailbox path must be UTF-8")?
         .trim_end_matches('/');
-    let relative = value
-        .strip_prefix("/workspace/")
-        .context("VM mailbox must be below /workspace")?;
+    let (root, relative) = [VM_ROOT, "/var/run/mcpbroker/relay"]
+        .into_iter()
+        .find_map(|root| {
+            value
+                .strip_prefix(root)?
+                .strip_prefix('/')
+                .map(|relative| (root, relative))
+        })
+        .context("VM mailbox must be below /workspace or /var/run/mcpbroker/relay")?;
     ensure!(
         !relative.contains(['\\', ':'])
             && relative
@@ -201,7 +238,7 @@ fn vm_mailbox(vm: &Path) -> Result<(PathBuf, PathBuf)> {
                 .all(|part| !matches!(part, "" | "." | "..")),
         "invalid VM mailbox path"
     );
-    Ok((PathBuf::from(VM_ROOT), relative.split('/').collect()))
+    Ok((PathBuf::from(root), relative.split('/').collect()))
 }
 
 fn host_workspace(host: &Path, relative: &Path) -> Result<PathBuf> {

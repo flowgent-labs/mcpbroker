@@ -208,7 +208,6 @@ jobs:
     env:
       MCP_BROKER_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
       MCP_BROKER_FIXTURE_IMAGE: ghcr.io/${{ github.repository }}-fixtures:${{ needs.build-and-test.outputs.dirty_tag }}
-      MCPBROKER_E2E_KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.7.0
       COMPOSE_PROJECT_NAME: mcpbroker-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
@@ -220,11 +219,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Load the tested images
         run: |
-          docker pull "$MCP_BROKER_IMAGE"
-          docker pull "$MCP_BROKER_FIXTURE_IMAGE"
-          docker pull "$MCPBROKER_E2E_KEYCLOAK_IMAGE"
+          python -m pip install -r use-cases/autonomy-operations/requirements.txt
+          images=$(python use-cases/autonomy-operations/verifier/context.py mcpbroker mcpbroker-fixtures keycloak clickhouse clickhouse-mcp)
+          while IFS= read -r image; do
+            docker pull "$image"
+          done <<< "$images"
       - name: Run every Docker verifier
         run: bash .github/scripts/e2e.sh docker
       - uses: actions/upload-artifact@v4
@@ -247,9 +251,6 @@ jobs:
       KUBECONFIG: /etc/rancher/k3s/k3s.yaml
       MCP_BROKER_E2E_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
       MCP_BROKER_E2E_GATEWAY_CLASS: e2e-mcpbroker
-      MCPBROKER_E2E_POSTGRES_IMAGE: postgres:18.3
-      MCPBROKER_E2E_MONGO_IMAGE: mongo:8.0
-      MCPBROKER_E2E_CLICKHOUSE_IMAGE: clickhouse/clickhouse-server:25.8.33.6
     steps:
       - name: Reclaim ephemeral runner disk
         if: runner.environment == 'github-hosted'
@@ -312,20 +313,20 @@ jobs:
           EOF
       - name: Load the runtime and live fixture base images
         run: |
-          for image in "$MCP_BROKER_E2E_IMAGE" \
-            clickhouse/clickhouse-server:25.8 ghcr.io/clickhouse/mcp-clickhouse:0.7 \
-            ghcr.io/apache/flink-kubernetes-operator:1.13.0 ghcr.io/anomalyco/opencode:2.0.0 \
-            envoyproxy/envoy:distroless-v1.36.4 \
-            flink:2.2.2-java17 eclipse-temurin:22.0.2_9-jdk-jammy maven:3.9.9-eclipse-temurin-17 \
-            python:3.12.12-slim-bookworm prom/prometheus:v3.5.0 grafana/grafana:12.1.1 \
-            jaegertracing/all-in-one:1.76.0 \
-            "$MCPBROKER_E2E_POSTGRES_IMAGE" "$MCPBROKER_E2E_MONGO_IMAGE" "$MCPBROKER_E2E_CLICKHOUSE_IMAGE"; do
+          images=$(python use-cases/autonomy-operations/verifier/context.py \
+            mcpbroker clickhouse clickhouse-native clickhouse-mcp flink-operator opencode envoy \
+            flink jdk maven python prometheus grafana jaeger postgres mongodb \
+            rust-builder node-builder runtime-base)
+          while IFS= read -r image; do
             docker pull "$image"
-          done
+          done <<< "$images"
       - name: Prepare the native database verifier image
         run: |
+          images=$(python use-cases/autonomy-operations/verifier/context.py rust-builder node-builder runtime-base)
+          mapfile -t base_images <<< "$images"
           docker build --pull=false --target runtime \
-            --build-arg MCPBROKER_CARGO_FEATURES=db-clickhouse \
+            --build-arg "RUST_IMAGE=${base_images[0]}" --build-arg "NODE_IMAGE=${base_images[1]}" \
+            --build-arg "RUNTIME_IMAGE=${base_images[2]}" --build-arg MCPBROKER_CARGO_FEATURES=db-clickhouse \
             --tag mcpbroker-native-db:e2e --file deploy/docker/Dockerfile .
           echo "MCPBROKER_E2E_NATIVE_DB_IMAGE=mcpbroker-native-db:e2e" >> "$GITHUB_ENV"
       - name: Run every Kubernetes verifier

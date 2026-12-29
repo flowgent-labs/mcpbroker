@@ -9,7 +9,10 @@ use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use mcpbroker_common::{
     config::{FileQueueConfig, Secrets},
-    model::rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
+    model::{
+        rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
+        TunnelTlsMode,
+    },
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
@@ -42,16 +45,16 @@ impl FileQueueTransport {
         side: Side,
         timeout: Duration,
     ) -> Result<Self> {
-        let key = secrets
-            .resolve_optional(&config.secret_ref)?
-            .unwrap_or_default();
+        let key = super::super::file_key(config, secrets)?;
+        let mailbox_key = (config.mode == TunnelTlsMode::None || !config.psk_secret_ref.is_empty())
+            .then(|| key.clone());
         Self::open_with_options(
             &key,
             project,
             dir,
             side,
             (timeout, config.poll_interval),
-            None,
+            mailbox_key,
         )
         .await
     }

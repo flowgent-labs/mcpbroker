@@ -1,7 +1,7 @@
-ARG FLINK_IMAGE=flink:2.2.2-java17
-ARG JDK_IMAGE=eclipse-temurin:22.0.2_9-jdk-jammy
-ARG REPAIR_IMAGE=python:3.12.12-slim-bookworm
-ARG MAVEN_IMAGE=maven:3.9.9-eclipse-temurin-17
+ARG FLINK_IMAGE
+ARG JDK_IMAGE
+ARG REPAIR_IMAGE
+ARG MAVEN_IMAGE
 
 FROM ${JDK_IMAGE} AS jdk
 FROM ${MAVEN_IMAGE} AS maven

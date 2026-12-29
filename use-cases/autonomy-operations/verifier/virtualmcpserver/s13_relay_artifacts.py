@@ -1,4 +1,4 @@
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, Mcp
 
 
 class E2ES13RelayStdioArtifactOffsetsVerifier(BaseVerifier):
@@ -15,9 +15,8 @@ class E2ES13RelayStdioArtifactOffsetsVerifier(BaseVerifier):
         for name in ("app.idx", "app.out.idx"):
             assert int((mailbox / name).read_text()) > 0
         for name in ("app.log", "app.out"):
-            with (mailbox / name).open("rb") as stream:
-                assert stream.readline().startswith(b'"mcp-relay-aes-cbc-hs512-v2:')
-        assert (mailbox / ".git/objects/k/relay.queue-key").is_file()
+            log = (mailbox / name).read_bytes()
+            assert log and b"fixture gcloud" not in log
 
         payload = {
             "shell": "bash", "command": "gcloud", "args": ["version"],

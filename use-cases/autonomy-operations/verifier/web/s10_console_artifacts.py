@@ -1,4 +1,4 @@
-from util.context import BaseVerifier, Http
+from verifier.context import BaseVerifier, Http
 
 
 class E2ES10ConsoleArtifactsVerifier(BaseVerifier):

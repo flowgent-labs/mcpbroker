@@ -6,7 +6,7 @@ from pathlib import Path
 from secrets import token_hex
 from uuid import uuid4
 
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
 
@@ -18,8 +18,7 @@ class E2ES35NativeClickHouseVerifier(BaseVerifier):
         self.release.namespace = f"mcpbroker-native-ch-{uuid4().hex[:8]}"
         self.release.open()
         self.password = token_hex(18)
-        image = os.getenv("MCPBROKER_E2E_CLICKHOUSE_IMAGE",
-                          "registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6")
+        image = E2EImagesDefinitions.reference("clickhouse-native")
         self.release.upload_image(image)
         labels = {"app": "clickhouse"}
         secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "clickhouse"},
@@ -59,16 +58,16 @@ INSERT INTO events VALUES (1, 'active', 'internal'), (2, 'inactive', 'internal')
         config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{broker_port}"}}}))
         manifest = self.release.work / "clickhouse.json"
         backends = [{
-            "name": name, "kind": "database", "dialect": "clickhouse",
-            "endpoint": f"tcp://127.0.0.1:{port}", "database": "fixtures",
-            "max_connections": 2, "connect_timeout": "3s", "idle_timeout": "15s",
+            "name": name, "kind": "database",
+            "database": {"dialect": "clickhouse", "endpoint": f"tcp://127.0.0.1:{port}", "database": "fixtures",
+                         "maxConnections": 2, "connectTimeout": "3s", "idleTimeout": "15s"},
             "auth": {"mode": "password", "username": "fixture_user", "secretRef": reference},
         } for name, reference in (("warehouse", "CLICKHOUSE_FIXTURE_PASSWORD"), ("bad-login", "CLICKHOUSE_WRONG_PASSWORD"))]
         tools = [{
             "name": tool, "pipeline": [
                 {"id": "rows", "kind": "sql", "spec": {
-                    "backend_ref": backend, "sql_acl_ref": "readonly", "query": query,
-                    "allowed_tables": ["fixtures.events"], "denied_columns": ["internal_note"],
+                    "backendRef": backend, "sqlAclRef": "readonly", "query": query,
+                    "allowedTables": ["fixtures.events"], "deniedColumns": ["internal_note"],
                     "timeout": "8s",
                 }},
                 {"id": "done", "kind": "return", "spec": {"from": "$rows"}},
@@ -80,7 +79,7 @@ INSERT INTO events VALUES (1, 'active', 'internal'), (2, 'inactive', 'internal')
         )]
         manifest.write_text(json.dumps({
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": "native-clickhouse"},
-            "spec": {"backends": backends, "sql_acls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
+            "spec": {"backends": backends, "sqlAcls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
                      "virtualTools": tools},
         }))
         wrong_password = token_hex(18)

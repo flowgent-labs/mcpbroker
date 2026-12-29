@@ -14,13 +14,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use super::super::frame::{self, MAX_TCP_RECORD, TCP_CHUNK_BYTES};
 #[cfg(unix)]
 use super::stream_dir::StreamDir;
-use super::{
-    encryption::MailboxEncryption,
-    frame::{self, Kind, HEADER_BYTES},
-    Side,
-};
+use super::{encryption::MailboxEncryption, Side};
 
 #[cfg(not(unix))]
 struct StreamDir;
@@ -50,8 +47,6 @@ impl StreamDir {
     }
 }
 
-const CHUNK_BYTES: usize = 128 * 1024;
-const MAX_RECORD: usize = CHUNK_BYTES + 128;
 const IDLE: Duration = Duration::from_secs(600);
 
 /// Two ordered, bounded file queues per live stream. A consumer acknowledges a
@@ -59,21 +54,21 @@ const IDLE: Duration = Duration::from_secs(600);
 #[derive(Clone)]
 pub struct StreamMailbox {
     root: PathBuf,
-    encryption: Arc<MailboxEncryption>,
+    encryption: Option<Arc<MailboxEncryption>>,
     capacity: Arc<Semaphore>,
 }
 
 pub(crate) struct Session {
     id: Uuid,
     dir: StreamDir,
-    encryption: Arc<MailboxEncryption>,
+    encryption: Option<Arc<MailboxEncryption>>,
     side: Side,
     cleanup: Option<PathBuf>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl StreamMailbox {
-    pub(super) fn new(mailbox: &Path, encryption: Arc<MailboxEncryption>) -> Self {
+    pub(super) fn new(mailbox: &Path, encryption: Option<Arc<MailboxEncryption>>) -> Self {
         Self {
             root: mailbox.join("tcp-streams"),
             encryption,
@@ -181,21 +176,22 @@ impl Session {
     }
 
     fn context(&self, direction: &str) -> String {
-        format!("mcpbroker-tcp-v1/{}/{direction}", self.id)
+        format!("mcpbroker-file-tcp/{}/{direction}", self.id)
     }
 
     async fn send(&self, mut socket: impl AsyncRead + Unpin, direction: &str) -> Result<()> {
         let context = self.context(direction);
-        let mut packet = vec![0; CHUNK_BYTES];
+        let mut packet = vec![0; TCP_CHUNK_BYTES];
         for seq in 0_u64.. {
             let count = timeout(IDLE, socket.read(&mut packet)).await??;
             let slot = format!("{direction}.{seq:016x}");
             let stage = format!("{slot}.pending");
-            let mut plain = seq.to_be_bytes().to_vec();
-            plain.push(u8::from(count == 0));
-            plain.extend_from_slice(&packet[..count]);
-            let encrypted = self.encryption.encode_binary(context.as_bytes(), plain)?;
-            let record = frame::encode(Kind::Tcp, &encrypted)?;
+            let record = frame::encode(
+                frame::tcp_record(seq, &packet[..count]),
+                self.encryption.as_deref(),
+                context.as_bytes(),
+                MAX_TCP_RECORD,
+            )?;
             let mut file = self.dir.create(&stage)?;
             file.write_all(&record).await?;
             file.flush().await?;
@@ -216,28 +212,20 @@ impl Session {
             let mut record = Vec::new();
             self.dir
                 .read(&slot)?
-                .take((HEADER_BYTES + MAX_RECORD) as u64 + 1)
+                .take((frame::MAX_PREFIX_BYTES + MAX_TCP_RECORD) as u64 + 1)
                 .read_to_end(&mut record)
                 .await?;
-            let encrypted = frame::payload(&record, Kind::Tcp, MAX_RECORD)?;
-            let packet = self
-                .encryption
-                .decode_binary(context.as_bytes(), encrypted)?;
-            ensure!(
-                packet.get(..8) == Some(seq.to_be_bytes().as_slice()),
-                "invalid TCP record sequence"
-            );
-            let bytes = packet.get(9..).context("invalid TCP record payload")?;
-            let eof = match packet[8] {
-                0 if !bytes.is_empty() && bytes.len() <= CHUNK_BYTES => {
-                    timeout(IDLE, socket.write_all(bytes)).await??;
+            let payload = frame::delimited_payload(&record, MAX_TCP_RECORD)?;
+            let packet = frame::decode(payload, self.encryption.as_deref(), context.as_bytes())?;
+            let eof = match frame::tcp_payload(packet, seq)? {
+                Some(data) => {
+                    timeout(IDLE, socket.write_all(&data)).await??;
                     false
                 }
-                1 if bytes.is_empty() => {
+                None => {
                     timeout(IDLE, socket.shutdown()).await??;
                     true
                 }
-                _ => anyhow::bail!("invalid TCP stream record type"),
             };
             self.dir.remove(&slot)?;
             if eof {
@@ -285,7 +273,7 @@ mod tests {
         let keys = key::encryption("", directory.path(), Some("file-stream-fixture".into()))
             .await?
             .context("missing fixture mailbox key")?;
-        let mailbox = StreamMailbox::new(directory.path(), keys);
+        let mailbox = StreamMailbox::new(directory.path(), Some(keys));
         mailbox.prepare().await?;
         let id = Uuid::new_v4();
         let bridge = mailbox.create(id).await?;
@@ -293,7 +281,9 @@ mod tests {
         assert!(mailbox.claim(id).await.is_err());
         let (mut client, client_wire) = tokio::io::duplex(4096);
         let (mut target, server_wire) = tokio::io::duplex(4096);
-        let request: Vec<u8> = (0..CHUNK_BYTES * 2 + 17).map(|index| index as u8).collect();
+        let request: Vec<u8> = (0..TCP_CHUNK_BYTES * 2 + 17)
+            .map(|index| index as u8)
+            .collect();
         timeout(Duration::from_secs(15), async {
             tokio::try_join!(
                 async {

@@ -83,7 +83,7 @@ class ScenarioRelease:
         return f"{service}.{namespace}.svc.cluster.local"
 
     def upload_image(self, image, *, refresh=False):
-        Docker.run("image", "inspect", image, timeout=self.timeout)
+        Docker.ensure_image(image, timeout=self.timeout)
         nodes = json.loads(Kubernetes.run("get", "nodes", "-o", "json"))["items"]
         if len(nodes) != 1:
             raise RuntimeError("E2E requires a single Kubernetes node for locally loaded images")

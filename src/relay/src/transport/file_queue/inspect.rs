@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use mcpbroker_common::config::{FileQueueConfig, Secrets};
+use mcpbroker_common::model::TunnelTlsMode;
 use serde_json::Value;
 
 use super::{
@@ -34,10 +35,13 @@ pub async fn tail(
     let mailbox = parent
         .canonicalize()
         .context("resolve relay mailbox directory")?;
-    let configured = secrets
-        .resolve_optional(&config.secret_ref)?
-        .unwrap_or_default();
-    let mut mailbox_key = key::configured_key(&configured);
+    let configured = super::super::file_key(config, secrets)?;
+    let mut mailbox_key = if config.mode == TunnelTlsMode::None || !config.psk_secret_ref.is_empty()
+    {
+        Some(configured.clone())
+    } else {
+        key::configured_key(&configured)
+    };
     if mailbox_key.is_none() {
         mailbox_key = key::existing(&mailbox)?;
     }

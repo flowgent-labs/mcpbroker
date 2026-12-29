@@ -6,6 +6,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Verify native binary upload, signed download and upstream session handling.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   deployment: host
   auth:
     oidc:
@@ -13,23 +14,58 @@ spec:
   backends:
     - name: file-transfer
       kind: api
-      endpoint: http://mock-business-customer-api-service:8080
-      transport: local
+      api:
+        endpoint: http://mock-business-customer-api-service:8080
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+      tunnelRef: local
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
+        # static: # Upstream credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - name: private
       kind: api
-      endpoint: http://mock-business-customer-api-service:8080
-      transport: local
-      enable_mcp_session_forward: false
+      api:
+        endpoint: http://mock-business-customer-api-service:8080
+        enableMcpSessionForward: false
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+      tunnelRef: local
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
+        # static: # Upstream credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend_ref: file-transfer
-      openapi_path: ./openapi/file-transfer.yaml
-    - backend_ref: private
-      openapi_path: ./openapi/file-transfer-private.yaml
+    - backendRef: file-transfer
+      openapiPath: ./openapi/file-transfer.yaml
+    - backendRef: private
+      openapiPath: ./openapi/file-transfer-private.yaml

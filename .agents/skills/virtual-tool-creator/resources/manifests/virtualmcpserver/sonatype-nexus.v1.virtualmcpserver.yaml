@@ -7,23 +7,42 @@ metadata:
   annotations:
     mcpbroker.io/description: Find recent Maven artifact versions in Nexus Repository.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: sonatype-nexus
       kind: api
-      endpoint: https://nexus.example.com
-      transport: local
+      api:
+        endpoint: https://nexus.example.com
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+      tunnelRef: local
+      # tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Upstream credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
-    - backend_ref: sonatype-nexus
-      openapi_path: ./openapi/sonatype-nexus.yaml
+    - backendRef: sonatype-nexus
+      openapiPath: ./openapi/sonatype-nexus.yaml
       expose:
         excludes: [list_search]
   virtualTools:
@@ -60,7 +79,9 @@ spec:
         - id: search
           kind: call
           spec:
-            backend_ref: sonatype-nexus
+            # timeout: 30s
+            # maxResponseBytes: 1048576
+            backendRef: sonatype-nexus
             tool: list_search
             parse: json
             args:

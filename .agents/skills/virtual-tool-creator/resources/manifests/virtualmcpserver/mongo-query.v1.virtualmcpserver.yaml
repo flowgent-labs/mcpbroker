@@ -5,32 +5,74 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE
+      tunnel:
+        type: FILE
+        endpoint: file:///workspace/.cache
+      tls:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
+      # auth:
+        # oidc:
+        #   enabled: false
+        #   discoveryUrl: ""
+        #   clientId: ""
+        #   clientSecretEnv: ""
+        #   scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
     - &mongo_backend
       name: &mongo_platdev mongo_platdev
       kind: database
-      dialect: mongodb
-      transport: relay-bridge
-      endpoint: mongodb://mongo.platdev.internal:27017
-      database: operations
-      tls: {enabled: true, verify: true}
+      database: &mongo_backend_database
+        dialect: mongodb
+        endpoint: mongodb://mongo.platdev.internal:27017
+        database: operations
+        # schema: public  # PostgreSQL only.
+        # host: db.example.com  # Alternative to endpoint.
+        # port: 5432  # Used with host.
+        # maxConnections: 8
+        # connectTimeout: 10s
+        # idleTimeout: 5m
+      tunnelRef: relay-bridge
+      tls:
+        mode: TLS
+        certVerify: true
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
       auth: &mongo_auth
         mode: password
         username: mcp_reader
-        password_env: MONGO_QUERY_PASSWORD_PLATDEV
+        passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
+        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
     - <<: *mongo_backend
       name: &mongo_platsit mongo_platsit
-      endpoint: mongodb://mongo.platsit.internal:27017
-      auth: {<<: *mongo_auth, password_env: MONGO_QUERY_PASSWORD_PLATSIT}
+      database:
+        <<: *mongo_backend_database
+        endpoint: mongodb://mongo.platsit.internal:27017
+      auth:
+        <<: *mongo_auth
+        passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
     - <<: *mongo_backend
       name: &mongo_platuat mongo_platuat
-      endpoint: mongodb://mongo.platuat.internal:27017
-      auth: {<<: *mongo_auth, password_env: MONGO_QUERY_PASSWORD_PLATUAT}
-  sql_acls:
+      database:
+        <<: *mongo_backend_database
+        endpoint: mongodb://mongo.platuat.internal:27017
+      auth:
+        <<: *mongo_auth
+        passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
+  sqlAcls:
     - name: collection_read
       expr: |
         mongo.limit <= 500
@@ -41,29 +83,38 @@ spec:
     - &mongo_collections
       name: mongo_list_collections_platdev
       description: List collections and views visible to the configured role within the approved collection scope.
-      annotations: &read_only {readOnlyHint: true}
+      annotations: &read_only
+        readOnlyHint: true
       inputSchema:
         type: object
         required: [limit]
         additionalProperties: false
         properties:
-          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
       pipeline:
         - &mongo_collections_step
           id: result
           kind: mongo
           spec: &mongo_collections_step_spec
-            backend_ref: *mongo_platdev
-            sql_acl_ref: collection_read
+            backendRef: *mongo_platdev
+            sqlAclRef: collection_read
             # Use exact collection names here to narrow the database role's grants.
-            allowed_collections: &collections ['*']
-            query: {operation: list_collections, limit: $input.limit}
+            allowedCollections: &collections ['*']
+            query:
+              operation: list_collections
+              limit: $input.limit
             timeout: 10s
             maxResponseBytes: 262144
         - &mongo_collections_return
           id: done
           kind: return
-          spec: {from: $result, expr: '.rows | map(.name)'}
+          spec:
+            from: $result
+            expr: '.rows | map(.name)'
 
     - &mongo_find
       name: mongo_find_documents_platdev
@@ -74,19 +125,29 @@ spec:
         required: [collection, limit]
         additionalProperties: false
         properties:
-          collection: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$', maxLength: 128}
+          collection:
+            type: string
+            pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
+            maxLength: 128
           filter:
             type: object
             default: {}
             maxProperties: 16
-            propertyNames: &field {type: string, pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$', maxLength: 128}
+            propertyNames: &field
+              type: string
+              pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$'
+              maxLength: 128
             additionalProperties:
               anyOf:
-                - {type: [string, number, boolean, 'null'], maxLength: 1024}
+                - type: [string, number, boolean, 'null']
+                  maxLength: 1024
                 - type: object
                   minProperties: 1
-                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
-                  additionalProperties: {type: [string, number], maxLength: 1024}
+                  propertyNames:
+                    enum: [eq, ne, gt, gte, lt, lte]
+                  additionalProperties:
+                    type: [string, number]
+                    maxLength: 1024
             description: AND scalar matches and comparisons such as gte. Use dot notation for nested fields.
           projection:
             type: array
@@ -98,16 +159,33 @@ spec:
           order_columns:
             type: array
             description: Sort fields in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$', enum: [&mongo_version version_id]}
+            items:
+              type: string
+              pattern: '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$'
+              enum: [&mongo_version version_id]
             uniqueItems: true
             maxItems: 8
             default: [*mongo_version]
-          order_direction: {type: string, enum: [desc, asc], default: desc}
+          order_direction:
+            type: string
+            enum: [desc, asc]
+            default: desc
           limit: *limit
-          offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+          offset:
+            type: integer
+            minimum: 0
+            maximum: 10000
+            default: 0
         allOf:
-          - if: {required: [offset], properties: {offset: {minimum: 1}}}
-            then: {properties: {order_columns: {minItems: 1}}}
+          - if:
+              required: [offset]
+              properties:
+                offset:
+                  minimum: 1
+            then:
+              properties:
+                order_columns:
+                  minItems: 1
       pipeline:
         - &mongo_find_request
           id: request
@@ -123,41 +201,51 @@ spec:
           id: result
           kind: mongo
           spec: &mongo_find_step_spec
-            backend_ref: *mongo_platdev
-            sql_acl_ref: collection_read
-            allowed_collections: *collections
+            backendRef: *mongo_platdev
+            sqlAclRef: collection_read
+            allowedCollections: *collections
             query: $request
             timeout: 10s
             maxResponseBytes: 262144
         - &mongo_find_return
           id: done
           kind: return
-          spec: {from: $result, expr: '.rows'}
+          spec:
+            from: $result
+            expr: '.rows'
 
     - <<: *mongo_collections
       name: mongo_list_collections_platsit
       pipeline:
         - <<: *mongo_collections_step
-          spec: {<<: *mongo_collections_step_spec, backend_ref: *mongo_platsit}
+          spec:
+            backendRef: *mongo_platsit
+            <<: *mongo_collections_step_spec
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platsit
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step
-          spec: {<<: *mongo_find_step_spec, backend_ref: *mongo_platsit}
+          spec:
+            backendRef: *mongo_platsit
+            <<: *mongo_find_step_spec
         - *mongo_find_return
 
     - <<: *mongo_collections
       name: mongo_list_collections_platuat
       pipeline:
         - <<: *mongo_collections_step
-          spec: {<<: *mongo_collections_step_spec, backend_ref: *mongo_platuat}
+          spec:
+            backendRef: *mongo_platuat
+            <<: *mongo_collections_step_spec
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platuat
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step
-          spec: {<<: *mongo_find_step_spec, backend_ref: *mongo_platuat}
+          spec:
+            backendRef: *mongo_platuat
+            <<: *mongo_find_step_spec
         - *mongo_find_return

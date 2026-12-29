@@ -81,6 +81,7 @@ impl HttpClient {
         spec: &ManifestSpec,
         http: &HttpRoleConfig,
         config: &BrokerConfig,
+        secrets: &mcpbroker_common::config::Secrets,
         separator: NamespaceSeparator,
         metrics: Arc<Metrics>,
     ) -> Result<Self> {
@@ -97,9 +98,9 @@ impl HttpClient {
         for backend in &spec.backends {
             let name = &backend.name;
             if backend.kind == BackendKind::Relay {
-                upstreams.insert(name.clone(), backend.upstream()?);
+                upstreams.insert(name.clone(), backend.relay_upstream()?);
             } else if backend.kind == BackendKind::Api {
-                if let Some((peer, relay)) = spec.transport_relay(backend)? {
+                if let Some((peer, relay)) = spec.tunnel_relay(backend)? {
                     if !relay.uses_connect() {
                         rpc_relays.insert(
                             name.clone(),
@@ -120,20 +121,30 @@ impl HttpClient {
                 let backend = spec.backend(&name);
                 let tls = backend.and_then(|backend| backend.tls.as_ref());
                 let tunnel = if let Some(backend) = backend {
-                    spec.transport_relay(backend)?
+                    spec.tunnel_relay(backend)?
                         .filter(|(_, relay)| relay.uses_connect())
-                        .map(|(_, relay)| Tunnel::new(relay, tls))
+                        .map(|(_, relay)| Tunnel::new(relay, backend, secrets))
                         .transpose()?
                 } else {
                     None
                 };
-                let tls_client = tls
-                    .map(|tls| {
-                        tls.configure(builder())?
-                            .build()
-                            .map_err(anyhow::Error::from)
-                    })
-                    .transpose()?;
+                let tls_client = match backend {
+                    Some(relay) if relay.kind == BackendKind::Relay && !relay.uses_connect() => {
+                        Some(
+                            relay
+                                .relay_tunnel()?
+                                .file_client(builder(), secrets)?
+                                .build()?,
+                        )
+                    }
+                    _ => tls
+                        .map(|tls| {
+                            tls.configure_with_secrets(builder(), secrets)?
+                                .build()
+                                .map_err(anyhow::Error::from)
+                        })
+                        .transpose()?,
+                };
                 let policies = middleware
                     .http_client_pool
                     .iter()
@@ -153,7 +164,7 @@ impl HttpClient {
                     name,
                     Backend {
                         endpoint: url(&upstream.endpoint)?,
-                        credentials: Credentials::new(upstream.auth),
+                        credentials: Credentials::with_secrets(upstream.auth, secrets),
                         session_forward: upstream.enable_mcp_session_forward,
                         client: tls_client,
                         policies,

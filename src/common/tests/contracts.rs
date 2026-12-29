@@ -22,7 +22,10 @@ fn example_and_configuration_match_the_public_contract() {
         Some(sqlite_url)
     );
     assert_eq!(document["server"].as_mapping().unwrap().len(), 3);
-    assert_eq!(document["broker"].as_mapping().unwrap().len(), 3);
+    assert_eq!(
+        document["broker"]["secret_mount_dir"].as_str(),
+        Some("/run/secrets/mcpbroker/broker")
+    );
     assert_eq!(
         document["broker"]["deploy"]["allowed_modes"][0].as_str(),
         Some("host")
@@ -111,7 +114,7 @@ fn example_and_configuration_match_the_public_contract() {
             );
             if backend["kind"].as_str() == Some("relay") {
                 assert_eq!(
-                    backend["relay_protocol"].as_str(),
+                    backend["tunnel"]["type"].as_str(),
                     Some("FILE"),
                     "{}: relay backend {name:?}",
                     resource.display()
@@ -123,6 +126,7 @@ fn example_and_configuration_match_the_public_contract() {
     for (name, enabled) in [
         ("postgres-query", cfg!(feature = "db-postgres")),
         ("mongo-query", cfg!(feature = "db-mongodb")),
+        ("clickhouse-native-query", cfg!(feature = "db-clickhouse")),
     ] {
         if enabled {
             manifests.push(shared_catalog.join(format!("{name}.v1.virtualmcpserver.yaml")));
@@ -151,17 +155,17 @@ fn http_steps_select_a_named_backend() {
     let manifest = Manifest::parse(source).unwrap();
     let document = serde_json::to_value(manifest).unwrap();
     assert_eq!(
-        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backend_ref"],
+        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backendRef"],
         "sonatype-iq"
     );
     for (reference, error) in [
         (
-            "backend_ref: missing",
+            "backendRef: missing",
             "spec.backend_ref must reference kind: api",
         ),
         ("upstream: sonatype-iq", "unknown field `upstream`"),
     ] {
-        let source = source.replacen("backend_ref: sonatype-iq", reference, 1);
+        let source = source.replacen("backendRef: sonatype-iq", reference, 1);
         let err = Manifest::parse(&source)
             .err()
             .expect("reject invalid backend reference");
@@ -181,33 +185,63 @@ fn backend_transport_selects_an_explicit_route() {
         let backend = format!("clickhouse-mcp_{environment}");
         assert!(!spec.effective_upstreams().unwrap().contains_key(&backend));
         let (name, relay) = spec
-            .transport_relay(spec.backend(&backend).unwrap())
+            .tunnel_relay(spec.backend(&backend).unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(name, "relay-bridge");
-        assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
-        assert_eq!(relay.relay_protocol, Some(TransportKind::File));
+        let tunnel = relay.relay_tunnel().unwrap();
+        assert_eq!(tunnel.endpoint(), "file:///workspace/.cache");
+        assert_eq!(tunnel.kind, TransportKind::File);
     }
     let default =
-        Manifest::parse(&source.replace("      relay_protocol: FILE # FILE | CONNECT\n", ""))
+        Manifest::parse(&source.replace("        endpoint: file:///workspace/.cache\n", ""))
             .unwrap();
-    assert!(!default.spec.backend("relay-bridge").unwrap().uses_connect());
-    assert!(
-        Manifest::parse(&source.replace("relay_protocol: FILE", "relay_protocol: connect"))
-            .is_err()
-    );
-    assert!(Manifest::parse(&source.replace(
-        "transport: relay-bridge",
-        "transport: clickhouse-mcp_platdev"
+    let tunnel = default
+        .spec
+        .backend("relay-bridge")
+        .unwrap()
+        .relay_tunnel()
+        .unwrap();
+    assert_eq!(tunnel.endpoint(), "file:///var/run/mcpbroker/relay/file_q");
+    let mixed = source
+        .replace("type: FILE", "type: fIlE")
+        .replace("mode: PSK", "mode: pSk");
+    Manifest::parse(&mixed).unwrap();
+    let schema = serde_json::from_str(include_str!(
+        "../../../etc/manifests/schema/virtualmcpserver.v1.schema.json"
     ))
-    .is_err());
-    assert!(
-        Manifest::parse(&source.replace("transport: relay-bridge", "transport: absent")).is_err()
-    );
+    .unwrap();
+    let mut mixed: serde_yaml::Value = serde_yaml::from_str(&mixed).unwrap();
+    mixed.apply_merge().unwrap();
+    jsonschema::validator_for(&schema)
+        .unwrap()
+        .validate(&serde_json::to_value(mixed).unwrap())
+        .unwrap();
+
+    for (from, to) in [
+        ("type: FILE", "type: unknown"),
+        ("mode: PSK", "mode: TLS"),
+        (
+            "        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.\n",
+            "",
+        ),
+        ("file:///workspace/.cache", "ftp://relay.example.com/"),
+        (
+            "tunnelRef: relay-bridge",
+            "tunnelRef: clickhouse-mcp_platdev",
+        ),
+        ("tunnelRef: relay-bridge", "tunnelRef: absent"),
+    ] {
+        assert!(source.contains(from), "missing fixture field: {from}");
+        assert!(
+            Manifest::parse(&source.replace(from, to)).is_err(),
+            "{from} -> {to}"
+        );
+    }
     assert!(Manifest::parse(&source.replace("relay-bridge", "relay-proxy")).is_err());
     assert!(Manifest::parse(&source.replace(
-        "backend_ref: *clickhouse_platdev",
-        "backend_ref: relay-bridge"
+        "backendRef: *clickhouse_platdev",
+        "backendRef: relay-bridge"
     ))
     .is_err());
 
@@ -217,7 +251,9 @@ fn backend_transport_selects_an_explicit_route() {
         .iter_mut()
         .find(|backend| backend.name == "relay-bridge")
         .unwrap()
-        .relay_protocol = Some(TransportKind::Connect);
+        .tunnel = Some(serde_yaml::from_str(
+        "{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS, ca_cert: /certs/ca.pem}}",
+    ).unwrap());
     manifest.validate().unwrap();
     let upstreams = manifest.spec.effective_upstreams().unwrap();
     for environment in environments {
@@ -225,6 +261,27 @@ fn backend_transport_selects_an_explicit_route() {
             upstreams[&format!("clickhouse-mcp_{environment}")].endpoint,
             format!("https://clickhouse-mcp.{environment}.internal/mcp")
         );
+    }
+}
+
+#[test]
+fn relay_tunnel_modes_require_their_own_credentials() {
+    use mcpbroker_common::model::RelayTunnel;
+
+    for (source, valid) in [
+        ("{type: FILE, tls: {mode: NONE}}", true),
+        ("{type: FILE, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", true),
+        ("{type: FILE, tls: {mode: PSK}}", false),
+        ("{type: FILE, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", false),
+        ("{type: FILE, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem, client_key_env: CLIENT_TLS_KEY}}", false),
+        ("{type: CONNECT, endpoint: http://127.0.0.1:8081, tls: {mode: NONE}}", true),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", true),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem, client_key_env: CLIENT_TLS_KEY}}", true),
+    ] {
+        assert_eq!(serde_yaml::from_str::<RelayTunnel>(source).unwrap().validate().is_ok(), valid, "{source}");
     }
 }
 
@@ -238,40 +295,37 @@ spec:
   backends:
     - name: relay-bridge
       kind: relay
-      endpoint: https://relay.example.com/mcp
-      tls: {enabled: true, verify: true, server_name: relay.example.com}
+      tunnel: {type: FILE}
+      tls: {mode: PSK, pskSecretEnv: RELAY_PSK}
     - name: direct-upstream
       kind: api
-      endpoint: https://service.example.com/mcp
-      transport: local
+      api:
+        endpoint: https://service.example.com/mcp
+      tunnelRef: local
+      tls: {mode: TLS, certVerify: true, serverName: service.example.com}
     - name: remote-command
       kind: command
-      transport: relay-bridge
+      tunnelRef: relay-bridge
       timeout: 30s
-      file_max_bytes: 4096
+      fileMaxBytes: 4096
       permissions:
-        prefix_envs: [KUBE_, KUBECONFIG]
+        prefixEnvs: [KUBE_, KUBECONFIG]
         allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
         deny: ['Read(./.env)']
     - name: local-command
       kind: command
-      transport: local
+      tunnelRef: local
       permissions: {allow: ['Bash(echo *)']}
 "#;
     let manifest = Manifest::parse(source).unwrap();
-    assert_eq!(
-        manifest
-            .spec
-            .backend("local-command")
-            .unwrap()
-            .transport
-            .as_deref(),
-        Some("local")
-    );
+    assert!(matches!(
+        &manifest.spec.backend("local-command").unwrap().tunnel,
+        Some(mcpbroker_common::model::BackendTunnel::Reference(name)) if name == "local"
+    ));
     assert!(
         manifest
             .spec
-            .backend("relay-bridge")
+            .backend("direct-upstream")
             .unwrap()
             .tls
             .as_ref()
@@ -286,41 +340,45 @@ spec:
 
     for (from, to, message) in [
         (
-            "      transport: relay-bridge\n",
+            "      tunnelRef: relay-bridge\n",
             "",
-            "command backend requires transport",
+            "command backend requires tunnel",
         ),
         (
-            "      transport: local\n      permissions",
-            "      transport: local\n      auth: {}\n      permissions",
+            "      tunnelRef: local\n      permissions",
+            "      tunnelRef: local\n      auth: {}\n      permissions",
             "local command cannot configure",
         ),
         (
-            "      transport: local\n      permissions",
-            "      transport: local\n      tls: {}\n      permissions",
+            "      tunnelRef: local\n      permissions",
+            "      tunnelRef: local\n      tls: {}\n      permissions",
             "local command cannot configure",
         ),
         (
             "      kind: relay\n",
-            "      kind: relay\n      transport: local\n",
-            "relay cannot specify transport",
+            "      kind: relay\n      tunnelRef: local\n",
+            "cannot configure tunnelRef",
         ),
         (
-            "server_name: relay.example.com",
-            "server_name: wrong.example.com",
+            "serverName: service.example.com",
+            "serverName: wrong.example.com",
             "TLS server_name",
         ),
         (
-            "verify: true",
-            "verify: false",
+            "certVerify: true",
+            "certVerify: false",
             "certificate verification is required",
         ),
         (
-            "verify: true",
-            "verify: true, client_cert: invalid",
+            "certVerify: true",
+            "certVerify: true, clientCert: invalid",
             "requires both client_cert and client_key",
         ),
-        ("verify: true", "verify: true, ca_cert: invalid", "ca_cert"),
+        (
+            "certVerify: true",
+            "certVerify: true, caCert: invalid",
+            "ca_cert",
+        ),
         ("Bash(echo *)", "Bash(echo", "command permission"),
     ] {
         let error = Manifest::parse(&source.replace(from, to))
@@ -470,13 +528,13 @@ fn command_backend_serializes_with_its_canonical_name() {
     let manifest = Manifest::parse(source).unwrap();
     let canonical = serde_json::to_value(manifest).unwrap();
     let command = &canonical["spec"]["virtualTools"][0]["pipeline"][1]["spec"];
-    assert_eq!(command["backend_ref"], "command-exec");
+    assert_eq!(command["backendRef"], "command-exec");
     assert_eq!(command["invoke"]["command"], "gcloud");
-    assert_eq!(command["output_mode"], "file");
+    assert_eq!(command["outputMode"], "file");
 
-    for legacy in ["backend", "target"] {
+    for legacy in ["backend", "target", "backend_ref"] {
         let source = source.replace(
-            "backend_ref: command-exec",
+            "backendRef: command-exec",
             &format!("{legacy}: command-exec"),
         );
         let error = Manifest::parse(&source).err().expect("reject legacy field");

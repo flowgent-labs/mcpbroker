@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, time::Duration}
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{url, validate_namespace, BackendTls, NamespaceSeparator, UpstreamAuth};
+use crate::model::{
+    url, validate_namespace, BackendTls, NamespaceSeparator, TunnelTlsMode, UpstreamAuth,
+};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -94,6 +96,13 @@ impl RelayConfig {
         ensure!(
             !connect.timeout.is_zero(),
             "relay CONNECT timeout must be positive"
+        );
+        ensure!(
+            matches!(
+                self.transport.file.mode,
+                TunnelTlsMode::None | TunnelTlsMode::Psk
+            ),
+            "FILE relay mode must be NONE or PSK"
         );
         if let Some(endpoint) = &connect.server_endpoint {
             url(endpoint).context("relayer.transport.connect.server_endpoint")?;
@@ -201,6 +210,8 @@ impl Default for ConnectConfig {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileQueueConfig {
+    pub mode: TunnelTlsMode,
+    pub psk_secret_ref: String,
     pub secret_ref: String,
     #[serde(with = "humantime_serde")]
     pub poll_interval: Duration,
@@ -211,10 +222,12 @@ pub struct FileQueueConfig {
 impl Default for FileQueueConfig {
     fn default() -> Self {
         Self {
+            mode: TunnelTlsMode::Psk,
+            psk_secret_ref: String::new(),
             secret_ref: String::new(),
             poll_interval: Duration::from_millis(500),
-            mbox_vm_path: None,
-            mbox_host_path: None,
+            mbox_vm_path: Some(crate::model::DEFAULT_FILE_TUNNEL_PATH.into()),
+            mbox_host_path: Some(crate::model::DEFAULT_FILE_TUNNEL_PATH.into()),
         }
     }
 }

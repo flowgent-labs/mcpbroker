@@ -19,21 +19,21 @@ from zipfile import ZipFile
 import yaml
 
 from util.clickhouse import ClickHouse
-from util.context import BaseVerifier, Http, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Http, Mcp
 from util.docker import Docker
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
 
 
 class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
-    broker_image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
-    clickhouse_image = "clickhouse/clickhouse-server:25.8"
-    clickhouse_mcp_image = "ghcr.io/clickhouse/mcp-clickhouse:0.7"
-    operator_image = "ghcr.io/apache/flink-kubernetes-operator:1.13.0"
-    envoy_image = "envoyproxy/envoy:distroless-v1.36.4"
-    flink_image = "mcpbroker-mock-etl-flink:local"
-    repair_image = "mcpbroker-mock-etl-flink-repair:local"
-    opencode_image = "ghcr.io/anomalyco/opencode:2.0.0"
+    broker_image = E2EImagesDefinitions.reference("mcpbroker")
+    clickhouse_image = E2EImagesDefinitions.reference("clickhouse")
+    clickhouse_mcp_image = E2EImagesDefinitions.reference("clickhouse-mcp")
+    operator_image = E2EImagesDefinitions.reference("flink-operator")
+    envoy_image = E2EImagesDefinitions.reference("envoy")
+    flink_image = E2EImagesDefinitions.reference("mock-etl-flink")
+    repair_image = E2EImagesDefinitions.reference("mock-etl-flink-repair")
+    opencode_image = E2EImagesDefinitions.reference("opencode")
     mock_services = ("mock-gcp-logging-service", "mock-gcp-storage-service", "mock-openai-service")
     job = ScenarioRelease.workload("xxx-etl-flink-abcd1234-xxx")
     gateway_port = 10080
@@ -55,9 +55,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         for image in (self.broker_image, self.clickhouse_image, self.clickhouse_mcp_image,
                       self.operator_image, self.opencode_image, self.envoy_image):
             self.release.upload_image(image)
-        for image in (self.flink_image, self.repair_image, *(f"mcpbroker-{name}:local" for name in self.mock_services)):
+        for image in (self.flink_image, self.repair_image, *(E2EImagesDefinitions.reference(name) for name in self.mock_services)):
             self.release.upload_image(image, refresh=True)
 
+        self.relay_psk = secrets.token_hex(32)
         self.step("Install the MCPBroker API and controller via Helm", self._broker_control_plane)
         for name in ("mock-gcp-logging-service", "mock-gcp-storage-service"):
             self.step(f"Install {name}", self._install, name, wait=False)
@@ -94,25 +95,32 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     def _images(self, context):
         required = (self.broker_image, self.clickhouse_image, self.clickhouse_mcp_image,
                     self.operator_image, self.opencode_image, self.envoy_image)
-        result = Docker.run("image", "inspect", "--format", "{{json .RepoTags}}", *required,
-                            text=True, check=False, timeout=min(context.timeout, 60))
-        present = {tag for line in result.stdout.splitlines() for tag in (json.loads(line) or [])}
-        missing = [image for image in required if image not in present]
-        if missing:
-            raise RuntimeError("Images absent from Colima default: " + ", ".join(missing) + ". Use ~/mirror-pull.sh for each image.")
+        for image in required:
+            Docker.ensure_image(image, timeout=context.timeout)
         for name in (*self.mock_services, "mock-etl-flink"):
-            tag = f"mcpbroker-{name}:local"
+            tag = E2EImagesDefinitions.reference(name)
             if context.build_images:
-                Docker.run("build", "--pull=false", "-t", tag, self.deployments / name, timeout=context.timeout)
+                Docker.run("build", "--pull=false", *self.build_images(name), "-t", tag,
+                           self.deployments / name, timeout=context.timeout)
             else:
                 Docker.run("image", "inspect", tag)
         if context.build_images:
-            Docker.run("build", "--pull=false", "--target", "repair", "-t", self.repair_image,
+            Docker.run("build", "--pull=false", *self.build_images("mock-etl-flink"), "--target", "repair", "-t", self.repair_image,
                        self.deployments / "mock-etl-flink", timeout=context.timeout)
         else:
             Docker.run("image", "inspect", self.repair_image)
 
+    @staticmethod
+    def build_images(service):
+        args = {"PYTHON_IMAGE": "python"} if service != "mock-etl-flink" else {
+            "FLINK_IMAGE": "flink", "JDK_IMAGE": "jdk", "REPAIR_IMAGE": "python", "MAVEN_IMAGE": "maven",
+        }
+        return [part for arg, component in args.items()
+                for part in ("--build-arg", f"{arg}={E2EImagesDefinitions.reference(component)}")]
+
     def _install(self, name, *values, wait=True):
+        if name in self.mock_services:
+            values += ("--set-string", f"image={E2EImagesDefinitions.reference(name)}")
         self.release.helm("upgrade", "--install", self.release.workload(name), str(self.deployments / name / "helm"),
                           "--timeout", "150s", *(["--wait"] if wait else []), *values,
                           namespace=self.release.mock_namespace)
@@ -134,7 +142,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         signing_key_ref = "MCPBROKER_ARTIFACT_SIGNING_KEY"
         self.release.apply({
             "apiVersion": "v1", "kind": "Secret", "metadata": {"name": workload_secret},
-            "stringData": {signing_key_ref: secrets.token_hex(32)},
+            "stringData": {signing_key_ref: secrets.token_hex(32), "RELAY_PSK": self.relay_psk},
         }, {
             "apiVersion": "gateway.envoyproxy.io/v1alpha1", "kind": "EnvoyProxy",
             "metadata": {"name": "internal-broker-gateway"},
@@ -154,7 +162,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 },
                 "broker": {
                     "allowed_upstream_hosts": [self.bridge_host],
-                    "deploy": {"kubernetes_workload_prefix": self.release.prefix},
+                    "deploy": {"kubernetes_workload_prefix": self.release.prefix, "workload_env": ["RELAY_PSK"]},
                     "controller": {"request_timeout_seconds": 210},
                     "artifacts": {"directory": "/workspace/.cache/artifacts", "secret_ref": signing_key_ref},
                 },
@@ -197,11 +205,13 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         raise TimeoutError("Envoy Gateway did not create a data-plane Service")
 
     def _platform(self):
-        self._install("clickhouse-server", "--set-file", f"initSql={self.deployments / 'clickhouse-server/source/00-init.dml.sql'}", wait=False)
-        self._install("clickhouse-mcp", wait=False)
+        self._install("clickhouse-server", "--set-string", f"image={self.clickhouse_image}", "--set-file", f"initSql={self.deployments / 'clickhouse-server/source/00-init.dml.sql'}", wait=False)
+        self._install("clickhouse-mcp", "--set-string", f"image={self.clickhouse_mcp_image}", wait=False)
         chart = self.deployments / "flink-kubernetes-operator/helm"
+        repository, tag = self.operator_image.rsplit(":", 1)
         self.release.helm("upgrade", "--install", self.release.workload("flink-operator"), str(chart),
-                          "--timeout", "210s", "--set", "operator.watchNamespaces[0]=" + self.release.mock_namespace,
+                          "--timeout", "210s", "--set-string", f"operator.image.repository={repository}",
+                          "--set-string", f"operator.image.tag={tag}", "--set", "operator.watchNamespaces[0]=" + self.release.mock_namespace,
                           "--set", "operator.nameOverride=" + self.release.workload("flink-kubernetes-operator"),
                           namespace=self.release.mock_namespace)
         wait = min(self.context.timeout, 330)
@@ -228,9 +238,11 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         config = share / "mcpbroker-relay-server.yaml"
         scoped = [f"--namespace={namespace}"]
         backend = {"kind": "command", "timeout": "30s", "file_max_bytes": 1048576}
+        psk = self.relay_psk
+        file = {"mbox_vm_path": "/workspace/.cache", "poll_interval": "40ms",
+                "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
         config.write_text(json.dumps({"relayer": {
-            "transport": {"type": "FILE", "file": {"mbox_vm_path": "/workspace/.cache",
-                                                     "mbox_host_path": str(mailbox), "poll_interval": "40ms"}},
+            "transport": {"type": "FILE", "file": {**file, "mbox_host_path": str(mailbox)}},
             "backends": {
                 "command-exec": {**backend, "permissions": {"prefix_envs": ["KUBE_LOG_LEVEL"],
                                                             "allow": ["Bash(gcloud logging read *)"]}},
@@ -260,13 +272,15 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             },
         }}))
         binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
-        env = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"]}
+        env = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"], "relay-file-psk": psk}
         self.release.stack.enter_context(Host.service([binary, "-c", config, "relay", "--server"], env=env, cwd=share))
         bridge = {
-            "relayer": {"transport": {"type": "FILE", "file": {"mbox_vm_path": "/workspace/.cache", "poll_interval": "40ms"}},
+            "relayer": {"transport": {"type": "FILE", "file": file},
                         "bridge": {"listen": "0.0.0.0:8080", "timeout": "45s"}},
         }
         self.release.apply(
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
+             "stringData": {"key": psk}},
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": self.bridge},
              "data": {"config.yaml": json.dumps(bridge)}},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": self.bridge},
@@ -278,8 +292,11 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080},
                                                    "timeoutSeconds": 5},
                                 "volumeMounts": [{"name": "workspace", "mountPath": "/workspace"},
+                                                 {"name": "relay-psk", "mountPath": "/var/run/secrets/mcpbroker/relay-file-psk",
+                                                  "readOnly": True},
                                                  {"name": "config", "mountPath": "/config", "readOnly": True}]}],
-                "volumes": [self._workspace_volume(), {"name": "config", "configMap": {"name": self.bridge}}],
+                "volumes": [self._workspace_volume(), {"name": "config", "configMap": {"name": self.bridge}},
+                            {"name": "relay-psk", "secret": {"secretName": "relay-file-psk"}}],
              }}}},
             {"apiVersion": "v1", "kind": "Service", "metadata": {"name": self.bridge},
              "spec": {"selector": {"app": self.bridge}, "ports": [{"port": 8080}]}},
@@ -332,7 +349,9 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             resource = yaml.safe_load(file.read_text())
             spec = resource["spec"]
             spec["deployment"] = "k8s_envoy"
-            next(backend for backend in spec["backends"] if backend["name"] == "relay-bridge")["endpoint"] = f"http://{self.bridge_host}:8080/"
+            for backend in spec["backends"]:
+                if backend["kind"] == "relay":
+                    backend["tunnel"]["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
                 spec["virtualTools"] = [tool for tool in spec["virtualTools"] if tool["name"] == "gcp_log_download"]
                 properties = spec["virtualTools"][0]["inputSchema"]["properties"]
@@ -353,7 +372,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                         tool["inputSchema"]["properties"]["kube_context"].update(
                             enum=["troubleshooting"], default="troubleshooting")
                         command = tool["pipeline"][0]["spec"]
-                        command["backend_ref"] = "flink-lifecycle"
+                        command["backendRef"] = "flink-lifecycle"
                         command["invoke"].pop("env", None)
                     else:
                         tool["pipeline"][0]["spec"]["vars"]["allowed"] = [namespace]
@@ -394,6 +413,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     def _render_job(self, version, nonce):
         return self.release.helm("template", self.release.workload("website-growth"),
                                  str(self.deployments / "mock-etl-flink/helm"), "--set", f"jobVersion={version}",
+                                 "--set-string", f"flinkImage={self.flink_image}",
+                                 "--set-string", "artifactImage=" + E2EImagesDefinitions.reference("mock-gcp-storage-service"),
                                  "--set", f"restartNonce={nonce}", namespace=self.release.mock_namespace)
 
     def _job_failure(self):
