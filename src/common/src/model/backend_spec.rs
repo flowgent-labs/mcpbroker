@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::{Deref, DerefMut},
+    path::PathBuf,
+};
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -10,6 +14,190 @@ use super::{
     Backend, BackendAuth, BackendKind, BackendPermissions, BackendTls, BackendTunnel, RelayTunnel,
     TunnelTls, TunnelTlsMode,
 };
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(try_from = "CatalogSpec", into = "CatalogSpec")]
+pub struct BackendCatalog {
+    services: Vec<Backend>,
+    auths: BTreeMap<String, BackendAuth>,
+    tlss: BTreeMap<String, TlsSpec>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct CatalogSpec {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    tlss: BTreeMap<String, TlsSpec>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    auths: BTreeMap<String, BackendAuth>,
+    static_services: Vec<BackendSpec>,
+}
+
+impl BackendCatalog {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.services.is_empty() && self.auths.is_empty() && self.tlss.is_empty()
+    }
+}
+
+impl From<Vec<Backend>> for BackendCatalog {
+    fn from(services: Vec<Backend>) -> Self {
+        Self {
+            services,
+            ..Self::default()
+        }
+    }
+}
+
+impl Deref for BackendCatalog {
+    type Target = Vec<Backend>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.services
+    }
+}
+
+impl DerefMut for BackendCatalog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.services
+    }
+}
+
+impl<'a> IntoIterator for &'a BackendCatalog {
+    type Item = &'a Backend;
+    type IntoIter = std::slice::Iter<'a, Backend>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.services.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut BackendCatalog {
+    type Item = &'a mut Backend;
+    type IntoIter = std::slice::IterMut<'a, Backend>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.services.iter_mut()
+    }
+}
+
+impl TryFrom<CatalogSpec> for BackendCatalog {
+    type Error = anyhow::Error;
+
+    fn try_from(spec: CatalogSpec) -> Result<Self> {
+        ensure!(
+            spec.auths.len() <= 128 && spec.tlss.len() <= 128,
+            "backend catalog supports at most 128 profiles in each of auths and tlss"
+        );
+        for name in spec.auths.keys().chain(spec.tlss.keys()) {
+            super::validate_backend_name(name)?;
+        }
+        let services = spec
+            .static_services
+            .into_iter()
+            .map(|mut service| {
+                ensure!(
+                    service.auth.is_none() && service.tls.is_none(),
+                    "backend {} configures credentials and TLS through authRef and tlsRef",
+                    service.name
+                );
+                service.auth =
+                    resolve_profile(&spec.auths, service.auth_ref.as_deref(), "authRef")?;
+                service.tls = resolve_profile(&spec.tlss, service.tls_ref.as_deref(), "tlsRef")?;
+                if let Some(tls) = &mut service.tls {
+                    tls.cert_verify = Some(tls.cert_verify.unwrap_or(true));
+                }
+                Backend::try_from(service)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            services,
+            auths: spec.auths,
+            tlss: spec.tlss,
+        })
+    }
+}
+
+impl From<BackendCatalog> for CatalogSpec {
+    fn from(catalog: BackendCatalog) -> Self {
+        let mut auths = catalog.auths;
+        let mut tlss = catalog.tlss;
+        let mut used_auths = BTreeSet::new();
+        let mut used_tlss = BTreeSet::new();
+        let static_services = catalog
+            .services
+            .into_iter()
+            .map(|backend| {
+                let mut service = BackendSpec::from(backend);
+                service.auth_ref = store_profile(
+                    &mut auths,
+                    &mut used_auths,
+                    service.auth_ref.take(),
+                    &service.name,
+                    "auth",
+                    service.auth.take(),
+                );
+                service.tls_ref = store_profile(
+                    &mut tlss,
+                    &mut used_tlss,
+                    service.tls_ref.take(),
+                    &service.name,
+                    "tls",
+                    service.tls.take(),
+                );
+                service
+            })
+            .collect();
+        Self {
+            static_services,
+            auths,
+            tlss,
+        }
+    }
+}
+
+fn resolve_profile<T: Clone>(
+    profiles: &BTreeMap<String, T>,
+    reference: Option<&str>,
+    field: &str,
+) -> Result<Option<T>> {
+    reference
+        .map(|name| {
+            profiles
+                .get(name)
+                .cloned()
+                .with_context(|| format!("unknown {field} {name:?}"))
+        })
+        .transpose()
+}
+
+fn store_profile<T: Eq>(
+    profiles: &mut BTreeMap<String, T>,
+    used: &mut BTreeSet<String>,
+    reference: Option<String>,
+    service: &str,
+    kind: &str,
+    value: Option<T>,
+) -> Option<String> {
+    let value = value?;
+    if let Some(name) = reference {
+        if !used.contains(&name) || profiles.get(&name) == Some(&value) {
+            used.insert(name.clone());
+            profiles.insert(name.clone(), value);
+            return Some(name);
+        }
+    }
+    let prefix: String = service.chars().take(100).collect();
+    let base = format!("{prefix}-{kind}");
+    let mut name = base.clone();
+    let mut index = 1;
+    while profiles.contains_key(&name) {
+        name = format!("{base}-{index}");
+        index += 1;
+    }
+    used.insert(name.clone());
+    profiles.insert(name.clone(), value);
+    Some(name)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -29,6 +217,10 @@ pub(super) struct BackendSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<BackendAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    auth_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     via: Vec<String>,
@@ -43,7 +235,8 @@ pub(super) struct BackendSpec {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApiSpec {
-    endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     strip_meta: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,7 +296,7 @@ fn tunnel_kind<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct TlsSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,6 +341,8 @@ impl TryFrom<BackendSpec> for Backend {
             kind,
             endpoint: spec.endpoint.unwrap_or_default(),
             auth: spec.auth,
+            auth_ref: spec.auth_ref,
+            tls_ref: spec.tls_ref,
             via: spec.via,
             timeout: spec.timeout,
             file_max_bytes: spec.file_max_bytes,
@@ -155,7 +350,13 @@ impl TryFrom<BackendSpec> for Backend {
             ..Self::default()
         };
         if let Some(api) = spec.api {
-            backend.endpoint = api.endpoint;
+            ensure!(
+                api.endpoint
+                    .as_ref()
+                    .is_none_or(|endpoint| !endpoint.is_empty()),
+                "api.endpoint must not be empty"
+            );
+            backend.endpoint = api.endpoint.unwrap_or_default();
             backend.strip_meta = api.strip_meta;
             backend.method = api.method;
             backend.path = api.path;
@@ -216,6 +417,8 @@ impl From<Backend> for BackendSpec {
             tunnel_ref: None,
             tls: backend.tls.map(TlsSpec::from),
             auth: backend.auth,
+            auth_ref: backend.auth_ref,
+            tls_ref: backend.tls_ref,
             via: backend.via,
             timeout: backend.timeout,
             file_max_bytes: backend.file_max_bytes,
@@ -224,7 +427,7 @@ impl From<Backend> for BackendSpec {
         match spec.kind {
             BackendKind::Api => {
                 spec.api = Some(ApiSpec {
-                    endpoint: backend.endpoint,
+                    endpoint: (!backend.endpoint.is_empty()).then_some(backend.endpoint),
                     strip_meta: backend.strip_meta,
                     method: backend.method,
                     path: backend.path,

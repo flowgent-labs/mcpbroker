@@ -29,6 +29,8 @@ pub struct Backend {
     pub tls: Option<BackendTls>,
     pub strip_meta: Option<bool>,
     pub auth: Option<BackendAuth>,
+    pub auth_ref: Option<String>,
+    pub tls_ref: Option<String>,
     pub enable_mcp_session_forward: Option<bool>,
     pub via: Vec<String>,
     pub timeout: Option<String>,
@@ -46,14 +48,14 @@ pub enum BackendKind {
     Command,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum BackendAuth {
     Database(DatabaseAuth),
     Http(#[serde(with = "super::backend_spec::http_auth")] UpstreamAuth),
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseAuth {
     pub mode: DatabaseAuthMode,

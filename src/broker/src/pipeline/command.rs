@@ -314,20 +314,23 @@ kind: VirtualMCPServer
 metadata: {name: command-test}
 spec:
   backends:
-    - {name: relay-bridge, kind: relay, tunnel: {type: FILE}, tls: {mode: NONE}}
-    - name: command-local
-      kind: command
-      tunnelRef: local
-      permissions:
-        allow: ['Bash(echo *)']
-        deny: ['Bash(echo blocked)']
-    - name: command-remote
-      kind: command
-      tunnelRef: relay-bridge
-      permissions:
-        prefixEnvs: []
-        allow: ['Bash(echo *)']
-        deny: ['Bash(echo blocked)']
+    tlss:
+      relay-bridge: {mode: NONE}
+    static_services:
+      - {name: relay-bridge, kind: relay, tunnel: {type: FILE}, tlsRef: relay-bridge}
+      - name: command-local
+        kind: command
+        tunnelRef: local
+        permissions:
+          allow: ['Bash(echo *)']
+          deny: ['Bash(echo blocked)']
+      - name: command-remote
+        kind: command
+        tunnelRef: relay-bridge
+        permissions:
+          prefixEnvs: []
+          allow: ['Bash(echo *)']
+          deny: ['Bash(echo blocked)']
 "#,
         )
         .unwrap();

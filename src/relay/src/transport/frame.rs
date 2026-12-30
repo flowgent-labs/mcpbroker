@@ -16,10 +16,11 @@ pub(super) const MAX_TCP_RECORD: usize = TCP_CHUNK_BYTES + 128;
 pub(super) async fn copy_tcp(
     raw: impl AsyncRead + AsyncWrite + Unpin,
     framed: impl AsyncRead + AsyncWrite + Unpin,
-) -> Result<()> {
+) -> Result<(usize, usize)> {
     let (mut source, mut destination) = io::split(raw);
     let (reader, mut writer) = io::split(framed);
     let send = async {
+        let mut total = 0;
         let mut buffer = vec![0; TCP_CHUNK_BYTES];
         for sequence in 0.. {
             let n = source.read(&mut buffer).await?;
@@ -28,13 +29,22 @@ pub(super) async fn copy_tcp(
                 .write_all(&encode(packet, None, &[], MAX_TCP_RECORD)?)
                 .await?;
             writer.flush().await?;
+            total += n;
+            if sequence == 0 && n > 0 {
+                tracing::debug!(
+                    bytes = n,
+                    direction = "raw_to_framed",
+                    "CONNECT first TCP payload transferred"
+                );
+            }
             if n == 0 {
                 break;
             }
         }
-        Ok::<(), anyhow::Error>(())
+        Ok::<_, anyhow::Error>(total)
     };
     let receive = async {
+        let mut total = 0;
         let mut reader = BufReader::new(reader);
         for sequence in 0.. {
             let (size, _) = read_length(&mut reader, MAX_TCP_RECORD)
@@ -43,17 +53,26 @@ pub(super) async fn copy_tcp(
             let mut record = vec![0; size];
             reader.read_exact(&mut record).await?;
             match tcp_payload(decode(&record, None, &[])?, sequence)? {
-                Some(data) => destination.write_all(&data).await?,
+                Some(data) => {
+                    destination.write_all(&data).await?;
+                    total += data.len();
+                    if sequence == 0 && !data.is_empty() {
+                        tracing::debug!(
+                            bytes = data.len(),
+                            direction = "framed_to_raw",
+                            "CONNECT first TCP payload transferred"
+                        );
+                    }
+                }
                 None => {
                     destination.shutdown().await?;
                     break;
                 }
             }
         }
-        Ok::<(), anyhow::Error>(())
+        Ok::<_, anyhow::Error>(total)
     };
-    tokio::try_join!(send, receive)?;
-    Ok(())
+    tokio::try_join!(send, receive)
 }
 
 pub(super) fn tcp_record(sequence: u64, bytes: &[u8]) -> Body {

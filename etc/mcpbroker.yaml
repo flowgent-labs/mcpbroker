@@ -116,66 +116,69 @@ relayer:
       listen: "127.0.0.1:8081"  # Used when transport.type is CONNECT.
       timeout: 60s
   backends:
-    # Enable forwarding by adding a named backend.
-    # sonarqube:
-    #   kind: api
-    #   endpoint: https://sonarqube.example.com/mcp
-    #   auth_header: Authorization
-    #   secret_ref: SONAR_TOKEN
-    #   strip_meta: false  # Preserve all original protocol metadata.
-    # relay-west:
-    #   kind: relay
-    #   endpoint: https://relay-west.internal.example.com/mcp
-    #   timeout: 45s
-    command-exec:
-      kind: command
-      timeout: 30s
-      file_max_bytes: 134217728  # 128 MiB
-      permissions:
-        prefix_envs: ["KUBE_", "KUBECONFIG"]
-        # An explicit allow list replaces the defaults. Use [] to disable commands.
-        allow:
-          - "Bash(kubectl *)"
-          - "Bash(gcloud *)"
-          - "Bash(make *)"
-          - "Bash(cargo build *)"
-          - "Bash(cargo check *)"
-          - "Bash(cargo test *)"
-          - "Bash(go *)"
-          - "Bash(java *)"
-          - "Bash(mvn *)"
-          - "Bash(mvnw *)"
-          - "Bash(gradle *)"
-          - "Bash(gradlew *)"
-          - "WebFetch(domain:github.com)"
-        deny:
-          - "Read(.credentials)"
-          - "Read(.env*)"
-          - "Read(.secret**)"
-          - "Read(.ssh/**)"
-          - "Read(.config/opencode/**)"
-          - "Read(.codex/auth.json)"
-          - "Read(.claude/settings.json)"
-      # Per-executable flag lists replace the default flag list, where present.
-      # allowed_flags:
-      #   my-command: ["--project", "--format"]
+    # Dynamic destinations from tunnel requests are disabled by default.
+    allow_dynamic_service_routing: false
+    static_services:
+      # Enable forwarding by adding a named backend.
+      # - name: sonarqube
+      #   kind: api
+      #   endpoint: https://sonarqube.example.com/mcp
+      #   auth_header: Authorization
+      #   secret_ref: SONAR_TOKEN
+      #   strip_meta: false  # Preserve all original protocol metadata.
+      # - name: relay-west
+      #   kind: relay
+      #   endpoint: https://relay-west.internal.example.com/mcp
+      #   timeout: 45s
+      - name: command-exec
+        kind: command
+        timeout: 30s
+        file_max_bytes: 134217728  # 128 MiB
+        permissions:
+          prefix_envs: ["KUBE_", "KUBECONFIG"]
+          # An explicit allow list replaces the defaults. Use [] to disable commands.
+          allow:
+            - "Bash(kubectl *)"
+            - "Bash(gcloud *)"
+            - "Bash(make *)"
+            - "Bash(cargo build *)"
+            - "Bash(cargo check *)"
+            - "Bash(cargo test *)"
+            - "Bash(go *)"
+            - "Bash(java *)"
+            - "Bash(mvn *)"
+            - "Bash(mvnw *)"
+            - "Bash(gradle *)"
+            - "Bash(gradlew *)"
+            - "WebFetch(domain:github.com)"
+          deny:
+            - "Read(.credentials)"
+            - "Read(.env*)"
+            - "Read(.secret**)"
+            - "Read(.ssh/**)"
+            - "Read(.config/opencode/**)"
+            - "Read(.codex/auth.json)"
+            - "Read(.claude/settings.json)"
+        # Per-executable flag lists replace the default flag list, where present.
+        # allowed_flags:
+        #   my-command: ["--project", "--format"]
 
-    # Optional lifecycle rule for the Flink example. Review its kubeconfig and keep writes disabled until approved.
-    # flink-lifecycle:
-    #   kind: command
-    #   stdin:
-    #     kubectl_flink: {kind: flink_deployment, namespace: flink}
-    #   rules:
-    #     kubectl_flink:
-    #       program: /usr/local/bin/kubectl
-    #       env: {KUBECONFIG: /etc/secrets/flink-kubeconfig}
-    #       argv:
-    #         - [--namespace=flink, --request-timeout=25s, create, -f, '-', --dry-run=client, -o, json]
-    #         - [--namespace=flink, --request-timeout=15s, get, flinkdeployments.flink.apache.org, '--field-selector=metadata.name=*', -o, json]
-    #       write_argv:
-    #         - [--namespace=flink, --request-timeout=25s, apply, -f, '-']
-    #         - [--namespace=flink, --request-timeout=25s, delete, 'flinkdeployments.flink.apache.org/*', --ignore-not-found=true, --wait=false]
-    #       allow_write: false
+      # Optional lifecycle rule for the Flink example. Review its kubeconfig and keep writes disabled until approved.
+      # - name: flink-lifecycle
+      #   kind: command
+      #   stdin:
+      #     kubectl_flink: {kind: flink_deployment, namespace: flink}
+      #   rules:
+      #     kubectl_flink:
+      #       program: /usr/local/bin/kubectl
+      #       env: {KUBECONFIG: /etc/secrets/flink-kubeconfig}
+      #       argv:
+      #         - [--namespace=flink, --request-timeout=25s, create, -f, '-', --dry-run=client, -o, json]
+      #         - [--namespace=flink, --request-timeout=15s, get, flinkdeployments.flink.apache.org, '--field-selector=metadata.name=*', -o, json]
+      #       write_argv:
+      #         - [--namespace=flink, --request-timeout=25s, apply, -f, '-']
+      #         - [--namespace=flink, --request-timeout=25s, delete, 'flinkdeployments.flink.apache.org/*', --ignore-not-found=true, --wait=false]
+      #       allow_write: false
 
   # The Bridge runs in the sandbox or VM with the file transport.
   bridge:

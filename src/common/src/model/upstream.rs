@@ -11,7 +11,7 @@ pub struct Upstream {
     pub auth: UpstreamAuth,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpstreamAuth {
     pub oidc: UpstreamOidc,
@@ -34,7 +34,7 @@ impl UpstreamAuth {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StaticAuth {
     pub web_token_env: Option<String>,
@@ -43,7 +43,7 @@ pub struct StaticAuth {
     pub cookie_token_file: Option<String>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpstreamOidc {
     pub enabled: bool,

@@ -196,6 +196,9 @@ impl Session {
             file.write_all(&record).await?;
             file.flush().await?;
             self.dir.rename(&stage, &slot)?;
+            if seq == 0 && count > 0 {
+                tracing::debug!(session = %self.id, direction, bytes = count, "FILE relay first TCP payload written");
+            }
             self.wait_for(&slot, false).await?;
             if count == 0 {
                 return Ok(());
@@ -220,6 +223,9 @@ impl Session {
             let eof = match frame::tcp_payload(packet, seq)? {
                 Some(data) => {
                     timeout(IDLE, socket.write_all(&data)).await??;
+                    if seq == 0 {
+                        tracing::debug!(session = %self.id, direction, bytes = data.len(), "FILE relay first TCP payload delivered");
+                    }
                     false
                 }
                 None => {

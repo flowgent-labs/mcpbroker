@@ -9,18 +9,8 @@ metadata:
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: sonatype-iq
-      kind: api
-      api:
-        endpoint: https://iq.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-      tunnelRef: local
-      # tls:
+    # tlss:
+      # sonatype-iq-tls:
         # mode: TLS  # NONE, TLS or MTLS for a direct target.
         # certVerify: true  # CONNECT certificate verification.
         # caCert: ""
@@ -28,7 +18,8 @@ spec:
         # clientKeyEnv: ""
         # pskSecretEnv: ""  # FILE relay only.
         # serverName: ""  # Must match the target hostname.
-      auth:
+    auths:
+      sonatype-iq:
         oidc:
           enabled: false
           # discoveryUrl: ""
@@ -38,6 +29,20 @@ spec:
         # static: # Upstream credentials.
         #   tokenEnv: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
+    static_services:
+      - name: sonatype-iq
+        kind: api
+        api:
+          endpoint: https://iq.example.com
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+        tunnelRef: local
+        # tlsRef: sonatype-iq-tls
+        authRef: sonatype-iq
   middleware:
     httpClientPool:
       large:

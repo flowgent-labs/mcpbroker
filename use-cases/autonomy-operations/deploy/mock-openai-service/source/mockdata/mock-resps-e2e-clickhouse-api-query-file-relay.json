@@ -1,0 +1,59 @@
+{
+  "prompt_pattern": "Run the approved database query through clickhouse_select_top_platdev\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the database tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Database tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the database tool catalog."
+    }
+  },
+  "tool_names": {
+    "clickhouse_select_top_platdev": "database_clickhouse_select_top_platdev"
+  },
+  "steps": [
+    {
+      "id": "e2e-query",
+      "tool": "clickhouse_select_top_platdev",
+      "arguments": {
+        "database": "e2e_autonomy_operations_clickhouse_api_dev",
+        "table_name": "e2e_autonomy_operations_clickhouse_api_job_runs",
+        "limit": 3,
+        "columns": [
+          "version_id",
+          "status",
+          "job_name"
+        ],
+        "order_columns": [
+          "version_id"
+        ],
+        "order_direction": "desc",
+        "filter": {
+          "status": "succeeded"
+        }
+      },
+      "expect": [
+        {
+          "pattern": "reconciliation-[0-9a-f]{24}",
+          "message": "Missing expected record in clickhouse-api-query-file-relay"
+        },
+        {
+          "pattern": "settlement-[0-9a-f]{24}",
+          "message": "Missing expected record in clickhouse-api-query-file-relay"
+        },
+        {
+          "pattern": "retry-[0-9a-f]{24}",
+          "absent": true,
+          "message": "The filter returned an excluded record in clickhouse-api-query-file-relay"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "ClickHouse MCP returned two successful jobs."
+  }
+}

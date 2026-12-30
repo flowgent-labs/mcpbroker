@@ -40,8 +40,9 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer",
             "metadata": {"name": "bigquery-native-e2e"},
             "spec": {
-                "backends": [{"name": "warehouse", "kind": "database",
-                              "database": {"dialect": "bigquery", "database": self.project, "endpoint": self.warehouse}, "auth": {"mode": "anonymous"}}],
+                "backends": {"auths": {"anonymous": {"mode": "anonymous"}},
+                             "static_services": [{"name": "warehouse", "kind": "database",
+                              "database": {"dialect": "bigquery", "database": self.project, "endpoint": self.warehouse}, "authRef": "anonymous"}]},
                 "sqlAcls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
                 "virtualTools": [{
                     "name": "bigquery_events",
@@ -50,7 +51,7 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
                     "pipeline": [
                         {"id": "rows", "kind": "sql", "spec": {
                             "backendRef": "warehouse", "sqlAclRef": "readonly", "query": "$input.query",
-                            "timeout": "12s", "allowedTables": [f"{self.project}.analytics.events"],
+                            "timeout": "12s", "allowedTables": [f"{self.project}.e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events"],
                         }},
                         {"id": "done", "kind": "return", "spec": {"from": "$rows"}},
                     ],
@@ -86,13 +87,13 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
     def reject_query(self):
         assert set(item["name"] for item in Mcp.rpc(self.broker, "tools/list")["result"]["tools"]) == {"bigquery_events"}
         before = self.job_requests()
-        query = f"SELECT id FROM `{self.project}.analytics.private_events`"
+        query = f"SELECT id FROM `{self.project}.e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_private_events`"
         response = Mcp.rpc(self.broker, "tools/call", {"name": "bigquery_events", "arguments": {"query": query}})
         assert response["result"]["isError"] and "SQL ACL denied" in response["result"]["content"][0]["text"], response
         assert self.job_requests() == before
 
     def read_pages(self):
-        query = f"SELECT id, status FROM `{self.project}.analytics.events` ORDER BY id"
+        query = f"SELECT id, status FROM `{self.project}.e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events` ORDER BY id"
         result = Mcp.call(self.broker, "bigquery_events", {"query": query})
         rows = [{"id": number, "status": "active" if number % 2 else "failed"} for number in range(1, 41)]
         assert result == {"rows": rows, "rowCount": 40}, result

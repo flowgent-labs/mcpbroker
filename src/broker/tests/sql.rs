@@ -36,7 +36,8 @@ kind: VirtualMCPServer
 metadata: {name: clickhouse-test}
 spec:
   backends:
-    - {name: warehouse, kind: database, database: {dialect: clickhouse, host: localhost}}
+    static_services:
+      - {name: warehouse, kind: database, database: {dialect: clickhouse, host: localhost}}
 "#;
         let error = Manifest::parse(manifest).err().unwrap();
         assert!(format!("{error:#}").contains("requires Cargo feature db-clickhouse"));
@@ -52,17 +53,20 @@ kind: VirtualMCPServer
 metadata: {name: sql-fixture}
 spec:
   backends:
-    - name: database
-      kind: database
-      database:
-        dialect: postgres
-        database: warehouse
-        host: localhost
-        port: 5432
-        maxConnections: 3
-        connectTimeout: 2s
-        idleTimeout: 30s
-      auth: {mode: password, username: reader, secretRef: FIXTURE_PASSWORD}
+    auths:
+      database: {mode: password, username: reader, secretRef: FIXTURE_PASSWORD}
+    static_services:
+      - name: database
+        kind: database
+        database:
+          dialect: postgres
+          database: warehouse
+          host: localhost
+          port: 5432
+          maxConnections: 3
+          connectTimeout: 2s
+          idleTimeout: 30s
+        authRef: database
   sqlAcls:
     - {name: readonly, expr: "sql.verb == 'select'"}
   virtualTools:
@@ -78,7 +82,7 @@ spec:
     Manifest::parse(manifest).unwrap();
     for (before, after, expected) in [
         (
-            "        dialect: postgres
+            "          dialect: postgres
 ",
             "",
             "missing field `dialect`",

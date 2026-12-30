@@ -1,0 +1,103 @@
+{
+  "endpoints": {
+    "/clickhouse/platdev/mcp": "e2e_autonomy_operations_clickhouse_api_dev",
+    "/clickhouse/platsit/mcp": "e2e_autonomy_operations_clickhouse_api_sit",
+    "/clickhouse/platuat/mcp": "e2e_autonomy_operations_clickhouse_api_uat"
+  },
+  "initialize": {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {
+      "tools": {}
+    },
+    "serverInfo": {
+      "name": "clickhouse-fixture",
+      "version": "1"
+    }
+  },
+  "tools": {
+    "tools": [
+      {
+        "name": "run_query",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  },
+  "columns": [
+    {
+      "name": "job_name",
+      "type": "String",
+      "default_kind": "",
+      "default_expression": ""
+    },
+    {
+      "name": "status",
+      "type": "LowCardinality(String)",
+      "default_kind": "",
+      "default_expression": ""
+    },
+    {
+      "name": "started_at",
+      "type": "DateTime",
+      "default_kind": "",
+      "default_expression": ""
+    },
+    {
+      "name": "version_id",
+      "type": "UInt64",
+      "default_kind": "",
+      "default_expression": ""
+    }
+  ],
+  "queries": {
+    "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = 'e2e_autonomy_operations_clickhouse_api_uat' AND table = 'e2e_autonomy_operations_clickhouse_api_job_runs' ORDER BY position LIMIT 100": "columns",
+    "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = 'e2e_autonomy_operations_clickhouse_api_dev' AND table = 'e2e_autonomy_operations_clickhouse_api_job_runs' ORDER BY position LIMIT 100": "columns",
+    "SELECT name, type, default_kind, default_expression FROM system.columns WHERE database = 'e2e_autonomy_operations_clickhouse_api_sit' AND table = 'e2e_autonomy_operations_clickhouse_api_job_runs' ORDER BY position LIMIT 100": "columns",
+    "SELECT `status`, `version_id`, count() AS row_count FROM `e2e_autonomy_operations_clickhouse_api_uat`.`e2e_autonomy_operations_clickhouse_api_job_runs` GROUP BY `status`, `version_id` ORDER BY `version_id` ASC LIMIT 2": [
+      {
+        "status": "failed",
+        "version_id": 7,
+        "row_count": 1
+      }
+    ],
+    "SELECT `status`, `version_id`, count() AS row_count FROM `e2e_autonomy_operations_clickhouse_api_dev`.`e2e_autonomy_operations_clickhouse_api_job_runs` GROUP BY `status`, `version_id` ORDER BY `version_id` DESC LIMIT 2": [
+      {
+        "status": "failed",
+        "version_id": 7,
+        "row_count": 1
+      }
+    ],
+    "SELECT `status`, `job_name` FROM `e2e_autonomy_operations_clickhouse_api_uat`.`e2e_autonomy_operations_clickhouse_api_job_runs` WHERE toString(`status`) = base64Decode('ZmFpbGVk') AND `version_id` >= 1 AND `version_id` <= 7 ORDER BY `version_id` ASC LIMIT 500": [
+      {
+        "status": "failed",
+        "job_name": "settlement"
+      }
+    ],
+    "SELECT `job_name`, `status`, `started_at` FROM `e2e_autonomy_operations_clickhouse_api_dev`.`e2e_autonomy_operations_clickhouse_api_job_runs` ORDER BY `version_id` DESC LIMIT 2": [
+      {
+        "job_name": "settlement",
+        "status": "failed",
+        "started_at": "2026-12-25 10:00:00"
+      }
+    ],
+    "SELECT `job_name`, `status`, `started_at` FROM `e2e_autonomy_operations_clickhouse_api_sit`.`e2e_autonomy_operations_clickhouse_api_job_runs` ORDER BY `version_id` DESC LIMIT 2": [
+      {
+        "job_name": "settlement-sit",
+        "status": "running",
+        "started_at": "2026-12-25 10:00:00"
+      }
+    ]
+  },
+  "targetMismatch": {
+    "error": "query target does not match the ClickHouse environment"
+  },
+  "unexpectedQuery": {
+    "code": -32602,
+    "message": "unexpected fixture query"
+  },
+  "unknownMethod": {
+    "code": -32601,
+    "message": "unknown MCP method"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "repositories": {
+    "releases": {
+      "items": [
+        {
+          "group": "com.example.payments",
+          "name": "clearing-client",
+          "version": "2.4.1",
+          "repository": "releases",
+          "assets": []
+        }
+      ]
+    },
+    "snapshots": {
+      "items": [
+        {
+          "group": "com.example.payments",
+          "name": "clearing-client",
+          "version": "2.4.2-SNAPSHOT",
+          "repository": "snapshots",
+          "assets": []
+        }
+      ]
+    }
+  },
+  "invalidRepository": {
+    "error": "expected an approved Maven repository"
+  }
+}

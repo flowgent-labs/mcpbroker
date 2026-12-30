@@ -21,8 +21,10 @@ import yaml
 from util.clickhouse import ClickHouse
 from verifier.context import BaseVerifier, E2EImagesDefinitions, Http, Mcp
 from util.docker import Docker
+from util.file_relay_evidence import FileRelayEvidence
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
+from util.opencode_fixture import OpenCodeFixture
 
 
 class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
@@ -86,6 +88,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         self.step("Verify the newly compiled V2 JAR in Cloud Storage", self._verify_uploaded_repair, actions)
         self.step("Verify the Flink apply call deployed the V2 JAR", self._verify_flink_recovery, actions)
         self.step("Verify ClickHouse tool queries and recovered growth", self._verify_growth, context, actions)
+        self.step("Export decrypted FILE Relay request and response envelopes", FileRelayEvidence.capture,
+                  self.relay_binary, self.relay_config, self.release.work / ".cache", self.relay_environment, context.evidence)
         self.step("Delete the recovered FlinkDeployment with the scoped lifecycle tool", self._delete_recovered_job)
 
     def close(self):
@@ -243,10 +247,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
         config.write_text(json.dumps({"relayer": {
             "transport": {"type": "FILE", "file": {**file, "mbox_host_path": str(mailbox)}},
-            "backends": {
-                "command-exec": {**backend, "permissions": {"prefix_envs": ["KUBE_LOG_LEVEL"],
+            "backends": {"static_services": [
+                {**backend, "name": "command-exec", "permissions": {"prefix_envs": ["KUBE_LOG_LEVEL"],
                                                             "allow": ["Bash(gcloud logging read *)"]}},
-                "flink-lifecycle": {**backend,
+                {**backend, "name": "flink-lifecycle",
                     "stdin": {"kubectl_flink": {"kind": "flink_deployment", "namespace": namespace}},
                     "rules": {
                         "kubectl": {"program": kubectl_program, "env": {"KUBECONFIG": str(kubeconfig)},
@@ -269,11 +273,14 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                         ],
                         "allow_write": True}},
                 },
-            },
+            ]},
         }}))
-        binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
-        env = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"], "relay-file-psk": psk}
-        self.release.stack.enter_context(Host.service([binary, "-c", config, "relay", "--server"], env=env, cwd=share))
+        self.relay_config = config
+        self.relay_binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
+        self.relay_environment = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"], "relay-file-psk": psk}
+        relay_log = self.release.stack.enter_context((context.evidence / "file-relay-server.log").open("w"))
+        self.release.stack.enter_context(Host.service([self.relay_binary, "-c", config, "relay", "--server"],
+                                                     env=self.relay_environment, cwd=share, log=relay_log))
         bridge = {
             "relayer": {"transport": {"type": "FILE", "file": file},
                         "bridge": {"listen": "0.0.0.0:8080", "timeout": "45s"}},
@@ -349,7 +356,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             resource = yaml.safe_load(file.read_text())
             spec = resource["spec"]
             spec["deployment"] = "k8s_envoy"
-            for backend in spec["backends"]:
+            for backend in spec["backends"]["static_services"]:
                 if backend["kind"] == "relay":
                     backend["tunnel"]["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
@@ -441,6 +448,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     continue
                 last_logs[name] = logs
                 if "VISIT_DELTA_TYPE_MISMATCH" in logs:
+                    (self.context.evidence / "flink-v1-failure.log").write_text(f"{name}\n{logs}")
                     return name, "\n".join(line for line in logs.splitlines() if "VISIT_DELTA_TYPE_MISMATCH" in line)
             time.sleep(2)
         evidence = self.context.evidence / "flink-startup.log"
@@ -495,7 +503,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     and not any(part.startswith(".") for part in relative.parts)):
                 project_paths.append(project_path)
         Http.request(self.model + "/fixture/scenario", {
-            "name": "flink-troubleshooting",
+            "name": "e2e-flink-troubleshooting",
             "variables": {"namespace": self.release.mock_namespace, "deployment": self.job,
                           "pod_name": self.pod, "jm_pod": self.jm_pod or self.pod, "repair": self.repair,
                           "project_inventory": "\n".join(sorted(project_paths)), "project_root": self.project_root},
@@ -545,8 +553,13 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             "flink": gateway + "/mcp/k8s-flink-diagnosis",
             "warehouse": "http://clickhouse-mcp:8000/mcp",
         }
+        job_name = self.release.workload("opencode-troubleshooting")
+        recorder_volume, recorder, recorder_url = OpenCodeFixture.mcp_recorder(
+            self.release, job_name, endpoints, E2EImagesDefinitions.reference("python"),
+            namespace=self.release.mock_namespace,
+        )
         provider = "fixture"
-        model_name = "troubleshooting-fixture"
+        model_name = "e2e-troubleshooting-fixture"
         fixture_model = f"{provider}/{model_name}"
         java_source = f"src/main/java/{self.job_package}/VisitGrowthFlinkJob"
         conf = {
@@ -557,8 +570,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                            "settings": {"baseURL": "http://mock-openai-service:8080/v1", "apiKey": "fixture"},
                            "models": {model_name: {"name": "Troubleshooting Fixture",
                                       "capabilities": {"tools": True, "input": ["text"], "output": ["text"]}}}}},
-            "mcp": {"servers": {name: {"type": "remote", "url": url, "codemode": False, "protocol": "legacy"}
-                                for name, url in endpoints.items()}},
+            "mcp": {"servers": {name: {"type": "remote", "url": f"{recorder_url}/{name}",
+                                       "codemode": False, "protocol": "legacy"} for name in endpoints}},
             "permissions": [
                 {"action": "*", "resource": "*", "effect": "deny"},
                 *({"action": "*" + name, "resource": "*", "effect": "allow"}
@@ -606,7 +619,6 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         cloud_volume = {"name": "cloud", "mountPath": "/fixture/cloud", "readOnly": True}
         repair_container = {"image": self.repair_image, "imagePullPolicy": "Never", "volumeMounts": [workspace],
                             "command": ["/bin/sh", "/fixture/repair"], "env": [project_env]}
-        job_name = self.release.workload("opencode-troubleshooting")
         self.release.apply(
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "opencode-repair-cloud"}, "data": {
                 "gcloud": (self.deployments / "mcpbroker-relay-server/config/gcloud").read_text(),
@@ -617,9 +629,9 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                 "restartPolicy": "Never", "automountServiceAccountToken": False,
                 "securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000},
                 "hostAliases": [{"ip": address, "hostnames": names} for address, names in aliases.items()],
-                "volumes": [{"name": "work", "emptyDir": {}},
+                "volumes": [recorder_volume, {"name": "work", "emptyDir": {}},
                             {"name": "cloud", "configMap": {"name": "opencode-repair-cloud"}}],
-                "initContainers": [{**repair_container, "name": "prepare-repair", "args": ["prepare"],
+                "initContainers": [recorder, {**repair_container, "name": "prepare-repair", "args": ["prepare"],
                                     "workingDir": workspace["mountPath"]}],
                 "containers": [{"name": "opencode", "image": self.opencode_image, "imagePullPolicy": "Never",
                     "workingDir": self.project_root, "volumeMounts": [workspace],
@@ -658,7 +670,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                         return
                     for container in (*status.get("initContainerStatuses", ()), *status.get("containerStatuses", ())):
                         terminated = container.get("state", {}).get("terminated")
-                        if terminated and terminated["exitCode"] != 0:
+                        if terminated and terminated["exitCode"] != 0 and container["name"] != "mcp-wire":
                             raise RuntimeError(f"OpenCode Job container {container['name']} exited with "
                                                f"status {terminated['exitCode']}. See opencode.jsonl in the scenario evidence.")
                 self._publish_recovery_log()
@@ -667,10 +679,17 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         finally:
             path = self.context.evidence / "opencode.jsonl"
             try:
-                logs = self._mock_cmd("logs", f"job/{job_name}", "-c", "opencode", "--tail=500", timeout=25)
+                logs = self._mock_cmd("logs", f"job/{job_name}", "-c", "opencode", timeout=30)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 logs = str(error)
             path.write_text(logs)
+            try:
+                model_log = self._mock_cmd("logs", f"deployment/{self.release.workload('mock-openai-service')}", timeout=30)
+                OpenCodeFixture.save_wire_log(model_log, "model_http", path.with_name("model-http.jsonl"))
+                mcp_log = self._mock_cmd("logs", f"job/{job_name}", "-c", "mcp-wire", timeout=30)
+                OpenCodeFixture.save_wire_log(mcp_log, "mcp_http", path.with_name("mcp-http.jsonl"))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                path.with_name("wire-collection-error.txt").write_text(str(error))
             try:
                 trace = Http.request(self.model + "/fixture/trace", timeout=5)
                 requests = {**trace["requests"], "last_error": trace["last_error"]}
@@ -706,17 +725,26 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         assert requests["warmup"] >= 1 and requests["unmatched"] == 0 and not trace["last_error"], trace
         assert trace["completed"] and trace["tool_results"] == len(tools), (trace["completed"], trace["tool_results"], tools)
         assert trace["confirmed"] == [action["id"] for action in actions], trace
+        wire = [json.loads(line) for line in (context.evidence / "model-http.jsonl").read_text().splitlines()]
+        transcript = (context.evidence / "opencode.jsonl").read_text()
+        receipts = OpenCodeFixture.verify_receipts(transcript, wire, actions)
+        (context.evidence / "tool-receipts.json").write_text(json.dumps(receipts, indent=2) + "\n")
+        mcp_wire = [json.loads(line) for line in (context.evidence / "mcp-http.jsonl").read_text().splitlines()]
+        observed = {packet["request"]["body"]["params"]["name"] for packet in mcp_wire
+                    if isinstance(packet["request"]["body"], dict)
+                    and packet["request"]["body"].get("method") == "tools/call" and packet["response"]["status"] == 200}
+        assert {"gcp_log_download", "k8s_flink_deployment_list", "k8s_flink_deployment_apply", "run_query"} <= observed, observed
         assert requests["matched"] >= len(tools) + 1, requests
         steps = [action["step"] for action in actions]
         assert list(dict.fromkeys(steps)) == [
-            "inspect-project", "read-source", "download-logs", "read-logs", "diagnose-flink",
-            "request-repair", "write-repair", "build-v2", "upload-v2", "apply-v2", "wait-for-recovery",
-            "download-recovery-logs", "read-recovery-logs", "verify-source", "verify-growth",
+            "e2e-inspect-project", "e2e-read-source", "e2e-download-logs", "e2e-read-logs", "e2e-diagnose-flink",
+            "e2e-request-repair", "e2e-write-repair", "e2e-build-v2", "e2e-upload-v2", "e2e-apply-v2", "e2e-wait-for-recovery",
+            "e2e-download-recovery-logs", "e2e-read-recovery-logs", "e2e-verify-source", "e2e-verify-growth",
         ], steps
         counts = Counter(steps)
-        repeatable = {"wait-for-recovery", "download-recovery-logs", "read-recovery-logs", "verify-growth"}
+        repeatable = {"e2e-wait-for-recovery", "e2e-download-recovery-logs", "e2e-read-recovery-logs", "e2e-verify-growth"}
         assert all(counts[step] == 1 for step in steps if step not in repeatable), counts
-        assert counts["download-recovery-logs"] == counts["read-recovery-logs"], counts
+        assert counts["e2e-download-recovery-logs"] == counts["e2e-read-recovery-logs"], counts
         assert self.recovery_pod, "No real V2 startup log was published"
         assert "25% growth" in trace["summary"] and "uploaded" in trace["summary"], trace
         report = {"model_requests": requests, "tool_calls": dict(Counter(tools)), "steps": dict(counts),
@@ -725,9 +753,9 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         return actions
 
     def _verify_log_download(self, actions):
-        request = next(action for action in actions if action["step"] == "download-logs")
+        request = next(action for action in actions if action["step"] == "e2e-download-logs")
         assert request["arguments"] == {"project_id": "troubleshooting-fixture", "pod_name": self.pod, "limit": 10}, request
-        download = next(action["arguments"] for action in actions if action["step"] == "read-logs")
+        download = next(action["arguments"] for action in actions if action["step"] == "e2e-read-logs")
         url = urlsplit(download["url"])
         assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)
         assert parse_qs(url.query).get("artifact") and download["format"] == "text"
@@ -742,8 +770,8 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         return self.storage + "/storage/v1/b/troubleshooting-fixtures/o/jobs%2Fwebsite-growth-v2.jar"
 
     def _verify_uploaded_repair(self, actions):
-        write = next(action for action in actions if action["step"] == "write-repair")
-        build = next(action for action in actions if action["step"] == "build-v2")
+        write = next(action for action in actions if action["step"] == "e2e-write-repair")
+        build = next(action for action in actions if action["step"] == "e2e-build-v2")
         assert build["arguments"]["command"] == self.build_command, build
         source_sha = sha256(write["arguments"]["content"].encode()).hexdigest()
         with urlopen(self._repair_object() + "?alt=media", timeout=20) as response:
@@ -755,7 +783,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                 assert all(not item.endswith("VisitGrowthFlinkJobV1.class") for item in jar.namelist())
 
     def _verify_flink_recovery(self, actions):
-        apply = next(action for action in actions if action["step"] == "apply-v2")
+        apply = next(action for action in actions if action["step"] == "e2e-apply-v2")
         assert apply["tool"].endswith("k8s_flink_deployment_apply")
         assert apply["arguments"]["manifest_stdin_base64"] == self.repair
         deployment = json.loads(self._mock_cmd("get", "flinkdeployment", self.job, "-o", "json"))
@@ -769,6 +797,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
             if (status.get("observedGeneration") == deployment["metadata"]["generation"]
                     and job.get("jobName") == "Website visit growth V2"):
                 if job.get("state") == "FINISHED":
+                    (self.context.evidence / "flink-v2-deployment.json").write_text(json.dumps(deployment, indent=2) + "\n")
                     return
                 if job.get("state") in {"FAILED", "CANCELED"}:
                     raise AssertionError(f"The V2 Flink application exited with {job['state']}: {job}")
@@ -777,19 +806,24 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         raise TimeoutError(f"Flink did not report V2 completion: {deployment.get('status', {}).get('jobStatus')}")
 
     def _verify_growth(self, context, actions):
-        source = next(action for action in actions if action["step"] == "verify-source")
-        growth = [action for action in actions if action["step"] == "verify-growth"]
-        assert "e2e_website_visit_log" in source["arguments"]["query"], source
-        assert growth and all("e2e_website_visit_growth" in action["arguments"]["query"] for action in growth), growth
+        source = next(action for action in actions if action["step"] == "e2e-verify-source")
+        growth = [action for action in actions if action["step"] == "e2e-verify-growth"]
+        assert "e2e_autonomy_operations_flink_website_visit_log" in source["arguments"]["query"], source
+        assert growth and all("e2e_autonomy_operations_flink_website_visit_growth" in action["arguments"]["query"] for action in growth), growth
         endpoint = self._mock_forward("clickhouse-server", 8123, health="/ping")
         clickhouse = ClickHouse(endpoint, "report_reader", "fixture-reader")
         rows = clickhouse.query("SELECT period, count(), sum(toUInt64(replaceAll(visits, ',', ''))) "
-                                "FROM e2e_autonomy_troubleshooting.e2e_website_visit_log GROUP BY period ORDER BY period")
+                                "FROM e2e_autonomy_operations_flink.e2e_autonomy_operations_flink_website_visit_log GROUP BY period ORDER BY period")
         assert rows.splitlines() == ["1\t12\t9600", "2\t12\t12000"], rows
         deadline = time.monotonic() + min(context.timeout, 90)
         while time.monotonic() < deadline:
-            growth = clickhouse.query("SELECT growth_rate FROM e2e_autonomy_troubleshooting.e2e_website_visit_growth FINAL")
+            growth = clickhouse.query("SELECT growth_rate FROM e2e_autonomy_operations_flink.e2e_autonomy_operations_flink_website_visit_growth FINAL")
             if growth.strip() == "0.25":
+                (context.evidence / "clickhouse-query-results.json").write_text(json.dumps({
+                    "sourceColumns": ["period", "count", "visits"],
+                    "sourceRows": [[int(value) for value in row.split("\t")] for row in rows.splitlines()],
+                    "sourceResultTsv": rows, "growthRate": float(growth.strip()),
+                }, indent=2) + "\n")
                 return
             time.sleep(2)
         raise AssertionError("Repaired Flink job did not produce growth_rate 0.25")

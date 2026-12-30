@@ -52,11 +52,12 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
     def manifest(self, name):
         return {
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
-            "spec": {"deployment": "k8s_envoy", "backends": [
+            "spec": {"deployment": "k8s_envoy", "backends": {
+                "tlss": {"relay": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}}, "static_services": [
                 {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
-                 "tls": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}},
+                 "tlsRef": "relay"},
                 {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
-            ], "virtualTools": [{"name": "probe", "pipeline": [
+            ]}, "virtualTools": [{"name": "probe", "pipeline": [
                 {"id": "result", "kind": "command", "spec": {
                     "backendRef": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
                 {"id": "done", "kind": "return", "spec": {"from": "$result", "expr": ".exit_code"}},

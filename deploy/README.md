@@ -101,27 +101,30 @@ mcpbroker -c etc/mcpbroker.yaml relay --bridge
 mcpbroker -c etc/mcpbroker.yaml relay --server
 ```
 
-Both roles accept the same YAML with a `relayer` section. Place upstreams, relay peers and command policies under `relayer.backends`. A backend accepts the fields defined for its kind. Each command backend requires an explicit execution policy to grant host commands.
+Both roles accept the same YAML with a `relayer` section. Place named upstreams, relay peers and command policies in `relayer.backends.static_services`. A backend accepts the fields defined for its kind. Each command backend requires an explicit execution policy to grant host commands.
 
-A call, SQL, or command step selects a backend through `spec.backendRef`. On an API backend, `api.endpoint` is the target URL and `tunnelRef` is either `local` or the name of a `kind: relay` backend such as `relay-bridge`. Omitting the API tunnel selects a direct connection. Commands require an explicit tunnel. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
+A call, SQL, or command step selects a backend through `spec.backendRef`. `tunnelRef` selects `local` or a named `kind: relay` backend. Omitting an API tunnel also selects a direct connection. Direct APIs require `api.endpoint`, and CONNECT APIs require an HTTPS `api.endpoint`. FILE APIs resolve the backend name in `relayer.backends.static_services`. A FILE API may supply `api.endpoint` in the VMS. When the name is registered, the submitted URL must match the registered URL. Target TLS and credentials remain on the Relay Server for static FILE API routes. Commands require an explicit tunnel. Local commands run in the Broker with their manifest `permissions`. For relayed commands, the Broker checks any manifest permissions and the Relay Server enforces its own execution policy.
 
-The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The relay backend declares `tunnel.type`, `tunnel.endpoint`, and `tls`. Its `auth` supplies Relay credentials. For file-queue and other JSON-RPC routing, configure target TLS and authentication on the connection owner in `relayer.backends`. A remote command's manifest `fileMaxBytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
+The Relay Bridge forwards standard MCP `tools/call` records. The shared `broker.protocol.namespace_separator` defaults to `"__"`, producing names such as `<backend>__<tool name>`. Configure `"_"` on both peers for single-underscore routing and use backend namespaces without underscores. Check the same setting on each relay hop. The relay backend declares `tunnel.type`, `tunnel.endpoint`, and `tlsRef`. Services use `tlsRef` and `authRef` to select named profiles in `spec.backends.tlss` and `spec.backends.auths`. The Relay Server selects credentials and TLS for fixed FILE API targets from its registered service. A remote command's manifest `fileMaxBytes` limits requested and returned artifacts. The Relay Server caps its own output capture.
 
 Each FILE tunnel selects its Bridge through its own endpoint. A `file://` URI selects the Bridge socket `bridge.sock` in the mailbox directory shared by the Broker and Bridge on the same OS. The mailbox defaults to `file:///var/run/mcpbroker/relay/file_q`. Use the Bridge's HTTP(S) URL when the Broker reaches it over the network. Configure the VM and host mailbox paths on that Bridge and its Relay Server.
 
 ```yaml
 backends:
-  - name: relay-bridge
-    kind: relay
-    tunnel:
-      type: FILE
-      endpoint: file:///workspace/mailbox
-      tls:
-        mode: PSK
-        psk_secret_ref: relay-file-psk
+  tlss:
+    relay-file:
+      mode: PSK
+      pskSecretEnv: RELAY_PSK
+  static_services:
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE
+        endpoint: file:///workspace/mailbox
+      tlsRef: relay-file
 ```
 
-PostgreSQL, MongoDB, and native ClickHouse backends support `tunnelRef: relay-bridge` with `tunnel.type: FILE`. The Broker runs the database driver and validates the pipeline ACL. On the host Relay Server, register a backend with the same name and exact host and port.
+PostgreSQL, MongoDB, and native ClickHouse backends support `tunnelRef: relay-bridge` with `tunnel.type: FILE`. The Broker runs the database driver and validates the pipeline ACL. Native databases configure `database.endpoint` or `database.host` with an optional `port` even with FILE or CONNECT. The Broker uses that address for tunnel routing and database TLS verification. On the host Relay Server, register a backend with the same name and exact host and port.
 
 ```yaml
 relayer:
@@ -133,20 +136,24 @@ relayer:
       mbox_vm_path: /workspace/mailbox
       mbox_host_path: /srv/broker/mailbox
   backends:
-    postgres_platdev:
-      kind: database
-      endpoint: tcp://postgres.platdev.internal:5432
+    allow_dynamic_service_routing: false
+    static_services:
+      - name: postgres_platdev
+        kind: database
+        endpoint: tcp://postgres.platdev.internal:5432
 ```
 
 The Broker negotiates database TLS with the configured database hostname and credentials. The host Relay opens the approved TCP socket. The shared `tcp-streams/` directory carries the native driver bytes. Each direction has one bounded slot per connection and supplies backpressure until the receiver consumes it. The authenticated TCP payload contains a sequence number, a data or EOF marker, and up to 128 KiB of data. Closing a stream releases its slots. A restarted Bridge opens fresh streams. The host and VM Relay processes need access to the shared mailbox directory and its files.
 
-For ClickHouse MCP over HTTP, configure a `kind: call` step with a `kind: api` backend. Register the same backend name and its MCP `endpoint` under the host Relay Server's `relayer.backends`. [ClickHouse MCP E2E](../use-cases/autonomy-operations/verifier/virtualmcpserver/s37_file_relay_clickhouse.py)
+Set `relayer.backends.allow_dynamic_service_routing` to `true` on a trusted Relay Server to accept unregistered destinations carried by the tunnel. FILE MCP uses `api.endpoint`, FILE TCP uses the native database address, and CONNECT uses its destination authority. Registered FILE services stay pinned to their configured endpoints. Dynamic MCP calls use the Relay Server's default trust store. Local command execution requires a registered service.
 
-For CONNECT, set `relayer.transport.type: CONNECT` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. The final server allows CONNECT only to HTTPS origins listed in `relayer.backends`. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [CONNECT scenario](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
+For ClickHouse MCP over HTTP, configure a `kind: call` step with a `kind: api` backend. [ClickHouse MCP E2E](../use-cases/autonomy-operations/verifier/virtualmcpserver/s37_file_relay_clickhouse.py)
 
-A CONNECT tunnel uses an `https://` proxy endpoint with mode `TLS` or `MTLS`. The Broker verifies the proxy with `tls.caCert` and `tls.certVerify: true`. For `MTLS`, it loads the certificate file at `tls.clientCert` and resolves the PEM private key through `tls.clientKeyEnv`. Configure the Relay's TLS listener or terminating gateway to require a client certificate for mutual authentication. Mode `NONE` uses an `http://` proxy endpoint in development. The target backend's URL, `tls`, and `auth` still control the HTTPS connection inside the tunnel.
+For CONNECT, set `relayer.transport.type: CONNECT` and `relayer.transport.connect.listen` on the server. The server also accepts MCP HTTP requests on that listener. An optional forwarding bridge uses `relayer.bridge.listen` and `relayer.transport.connect.server_endpoint` to reach its next peer. With dynamic routing disabled, the final server allows CONNECT to HTTPS origins and exact TCP authorities configured under `relayer.backends.static_services`. For a native database, register a `kind: database` backend with a `tcp://host:port` endpoint and select the CONNECT relay with the VMS database backend's `tunnelRef`. The Broker applies the database's own TLS settings to the stream. To route MCP calls across several Relay pairs, configure each next proxy as a `kind: relay` backend and use a name such as `west__sonar__list_issues`. Each hop consumes one namespace. [CONNECT scenario](../use-cases/autonomy-operations/verifier/virtualmcpserver/s02_connect_command.py)
 
-After the HTTP CONNECT handshake, MCPBroker peers stream the same length-delimited Protobuf TCP frames used by FILE. FILE stores its RPC and TCP frames on the shared volume. Mode `PSK` protects FILE records with AES-GCM. For a VMS, set `tls.pskSecretEnv: RELAY_PSK` and add `RELAY_PSK` to the named console Secret selected by `spec.secretRef`. The Broker and Bridge confirm they have the same key without sending the key itself. Configure the matching value on the Relay Bridge and Server through `relayer.transport.file.psk_secret_ref`. A Kubernetes Relay can read the `key` entry at `/var/run/secrets/mcpbroker/<secret-name>/key`. With mode `NONE`, both peers read and write plaintext Protobuf. Start with an empty mailbox when changing the format or key. [Protobuf schema](../src/relay/proto/transport.proto)
+A CONNECT tunnel uses an `https://` proxy endpoint with mode `TLS` or `MTLS`. The Broker verifies the proxy with `tls.caCert` and `tls.certVerify: true`. For `MTLS`, it loads the certificate file at `tls.clientCert` and resolves the PEM private key through `tls.clientKeyEnv`. Configure the Relay's TLS listener or terminating gateway to require a client certificate for mutual authentication. Mode `NONE` uses an `http://` proxy endpoint in development. The target backend's endpoint, `tls`, and credentials control the HTTPS or database protocol inside the tunnel.
+
+After the HTTP CONNECT handshake, MCPBroker peers stream the same length-delimited Protobuf TCP frames used by FILE. FILE stores its RPC and TCP frames on the shared volume. Mode `PSK` protects FILE records with AES-GCM. For a VMS TLS profile, set `pskSecretEnv: RELAY_PSK` and add `RELAY_PSK` to the named console Secret selected by `spec.secretRef`. The Broker and Bridge confirm they have the same key without sending the key itself. Configure the matching value on the Relay Bridge and Server through `relayer.transport.file.psk_secret_ref`. A Kubernetes Relay can read the `key` entry at `/var/run/secrets/mcpbroker/<secret-name>/key`. With mode `NONE`, both peers read and write plaintext Protobuf. Start with an empty mailbox when changing the format or key. [Protobuf schema](../src/relay/proto/transport.proto)
 
 To inspect a live request or response queue, run the relay console with the same key configuration. It prints one JSON record per line. Add `--no-follow` to read the requested tail and exit.
 
@@ -157,7 +164,7 @@ mcpbroker -c /path/to/relay.yaml console relay --tail 99 /path/to/.cache/app.out
 
 Artifacts are published under the selected mailbox’s `artifacts/` directory. When updating an older file queue deployment, configure the matching VM and host mailbox paths on both peers.
 
-Use `relayer.backends.<name>.permissions` on a `kind: command` backend for opt-in settings-style rules, or keep existing `rules` and `allowlist` entries. In settings-style mode, deny rules take priority over approval rules and allow rules. A rule requiring approval is refused by the unattended relay. The executable's flag policy uses built-in defaults or the host's `allowed_flags` override. Direct operands of supported file readers are checked against Read rules. Use OS permissions to constrain any file access made from within a command. The default file configuration exposes the commands explicitly listed under `relayer.backends.command-exec.permissions`.
+Use `permissions` on the named `kind: command` entry in `relayer.backends.static_services` for opt-in settings-style rules, or keep existing `rules` and `allowlist` entries. In settings-style mode, deny rules take priority over approval rules and allow rules. A rule requiring approval is refused by the unattended relay. The executable's flag policy uses built-in defaults or the host's `allowed_flags` override. Direct operands of supported file readers are checked against Read rules. Use OS permissions to constrain any file access made from within a command. The default file configuration exposes the commands explicitly listed in the `command-exec` service's permissions.
 
 A command uses literal argv in settings-style mode. On macOS and Linux, `shell: bash` launches a permitted native executable or executable script directly. The Windows server can start from Command Prompt, PowerShell, or Git Bash. The request selects the execution mode independently.
 
@@ -183,7 +190,7 @@ The [troubleshooting catalog](../use-cases/autonomy-operations/#mcp-server-catal
 
 ### Remote MCP tool wrappers
 
-Use a `call` pipeline step to call a tool on a named upstream backend. Set `tunnelRef: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `api.stripMeta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
+Use a `call` pipeline step to call a tool on a named upstream backend. Set `tunnelRef: relay-bridge` for a relayed MCP call. Map arguments explicitly with `vars`. The broker applies the local tool's object input schema and rejects undeclared input before contacting the upstream. Set `api.stripMeta: false` on the upstream backend to forward MCP request metadata. Each step negotiates its own MCP session and uses configured backend credentials. Set `timeout` and `maxResponseBytes` for the call. A subsequent `jq` or `return` step can project the upstream `content` or `structuredContent`. [ClickHouse proxy example](../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml)
 
 ### Native tool file transfer
 

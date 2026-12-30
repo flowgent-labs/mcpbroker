@@ -3,11 +3,11 @@ from verifier.context import BaseVerifier, Mcp
 
 class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
     def execute(self, context):
-        bq = {"project_id": "xxx-12345-platdev", "dataset": "etl_dev", "location": "europe-west2", "table_name": "events"}
+        bq = {"project_id": "xxx-12345-platdev", "dataset": "e2e_autonomy_operations_gcp_diagnostics_dev", "location": "europe-west2", "table_name": "e2e_autonomy_operations_gcp_diagnostics_events"}
         pg = {
             "project_id": "xxx-12345-platdev",
             "connection": "projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01",
-            "table_schema": "public", "table_name": "events",
+            "table_schema": "public", "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
         }
         for tool, arguments in [
             ("gcp_bq_select_ddl", bq),
@@ -50,10 +50,10 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
         assert '"version_id" >= 2 AND "version_id" < 30' in pg_top, pg_top
         assert 'ORDER BY "version_id" DESC LIMIT 500' in pg_top and pg_top.endswith("ORDER BY `version_id` DESC"), pg_top
 
-        bq_site = {**bq, "project_id": "xxx-12345-platsit", "dataset": "etl_sit", "location": "US"}
+        bq_site = {**bq, "project_id": "xxx-12345-platsit", "dataset": "e2e_autonomy_operations_gcp_diagnostics_sit", "location": "US"}
         site_rows = Mcp.call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top", bq_site)
         assert site_rows[0]["project_id"] == bq_site["project_id"] and site_rows[0]["location"] == "US", site_rows
-        assert "xxx-12345-platsit.etl_sit.events" in site_rows[0]["query"], site_rows
+        assert "xxx-12345-platsit.e2e_autonomy_operations_gcp_diagnostics_sit.e2e_autonomy_operations_gcp_diagnostics_events" in site_rows[0]["query"], site_rows
 
         pg_site = {**pg, "project_id": "xxx-12345-jobsit",
                    "connection": "projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01"}

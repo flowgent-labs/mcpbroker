@@ -1,6 +1,6 @@
 # MCPBroker configuration examples
 
-These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
+These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends.static_services` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
 
 | Example | Workflow |
 | --- | --- |
@@ -8,7 +8,7 @@ These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker ma
 | [SonarQube](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonarqube.v1.virtualmcpserver.yaml) | Search new-code or overall issues, fetch snippets by issue key, and aggregate the results. |
 | [Sonatype IQ](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonatype-iq.v1.virtualmcpserver.yaml) | Combine scan policy findings, security issues, and remediation guidance. |
 | [Sonatype Nexus](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/sonatype-nexus.v1.virtualmcpserver.yaml) | Find recent Maven artifact versions through the Nexus search API. |
-| [ClickHouse MCP](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) | Inspect table columns, group rows, and retrieve bounded results through the ClickHouse MCP backend. |
+| [ClickHouse MCP](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml) | Inspect table columns, group rows, and retrieve bounded results through the ClickHouse MCP backend. |
 | [Cloud Logging](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml) | Filter microservice logs by workload and time window. |
 | [BigQuery](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-bq-query.v1.virtualmcpserver.yaml) | Inspect table metadata and run bounded aggregations. |
 | [Cloud SQL PostgreSQL](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/gcp-pg-query.v1.virtualmcpserver.yaml) | Query an approved PostgreSQL database through a BigQuery connection. |
@@ -28,7 +28,7 @@ For HTTP credentials, use `auth.oidc.clientSecretEnv` or `auth.static.tokenEnv`.
 
 ## Native tools from OpenAPI
 
-Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends`. Omit a group's `openapiPath` to use that backend's `api.openapiPath` or inline `api.openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
+Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends.static_services`. Omit a group's `openapiPath` to use that backend's `api.openapiPath` or inline `api.openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
 
 ```yaml
 nativeTools:
@@ -53,17 +53,24 @@ Explicit projections are required by default. An ACL can also express the rule a
 ```yaml
 spec:
   backends:
-    - name: clickhouse-etl
-      kind: database
-      database:
-        dialect: clickhouse
-        endpoint: tcps://clickhouse.internal:9440
-        database: etl_dev
-      tls: {verify: true}
-      auth:
+    tlss:
+      clickhouse:
+        mode: TLS
+        certVerify: true
+    auths:
+      clickhouse-reader:
         mode: password
         username: mcp_reader
         passwordRef: CLICKHOUSE_ETL_PASSWORD
+    static_services:
+      - name: clickhouse-etl
+        kind: database
+        database:
+          dialect: clickhouse
+          endpoint: tcps://clickhouse.internal:9440
+          database: etl_dev
+        tlsRef: clickhouse
+        authRef: clickhouse-reader
   sqlAcls:
     - name: readonly
       expr: |
@@ -96,16 +103,16 @@ Set the endpoint, database, username, and password environment reference on each
 
 `spec.sqlAcls` holds named CEL expressions. SQL and MongoDB steps both select a policy through `spec.sqlAclRef`. The runtime supplies the relevant query facts, so adding a driver does not add another ACL collection.
 
-- PostgreSQL exposes table discovery, column inspection, and bounded row selection with optional projection, filters, and sorted pagination. The sample uses the `public` schema. To use another schema, adjust the shared input enum and the data step's `allowedTables`. Catalog tools expose metadata visible to the database role in the approved schema. Filter values use bound parameters. [PostgreSQL manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml)
-- MongoDB exposes collection discovery and bounded document reads with scalar matches, comparisons, projection, and sorted pagination. The sample uses the database role's scope with `allowedCollections: ['*']`. Replace the anchored list with exact names to narrow both tools. CEL sees `mongo.verb`, `mongo.database`, `mongo.collection`, `mongo.filter_fields`, `mongo.projection_fields`, `mongo.sort_fields`, `mongo.limit`, and `mongo.offset`. For a single sort column, CEL also receives `mongo.sort_field`. [MongoDB manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
+- PostgreSQL exposes table discovery, column inspection, and bounded row selection with optional projection, filters, and sorted pagination. The sample uses the `public` schema. To use another schema, adjust the shared input enum and the data step's `allowedTables`. Catalog tools expose metadata visible to the database role in the approved schema. Filter values use bound parameters. [PostgreSQL manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/postgres-query-connect-relay.v1.virtualmcpserver.yaml)
+- MongoDB exposes collection discovery and bounded document reads with scalar matches, comparisons, projection, and sorted pagination. The sample uses the database role's scope with `allowedCollections: ['*']`. Replace the anchored list with exact names to narrow both tools. CEL sees `mongo.verb`, `mongo.database`, `mongo.collection`, `mongo.filter_fields`, `mongo.projection_fields`, `mongo.sort_fields`, `mongo.limit`, and `mongo.offset`. For a single sort column, CEL also receives `mongo.sort_field`. [MongoDB manifest](../../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver/mongo-query-connect-relay.v1.virtualmcpserver.yaml)
 
-Both SQL and MongoDB steps return `{rows: [...], rowCount: N}`. See [scenario 34](../../../use-cases/autonomy-operations/README.md#native-database-e2e) for live database coverage.
+Both SQL and MongoDB steps return `{rows: [...], rowCount: N}`. See [scenarios 34 and 40](../../../use-cases/autonomy-operations/README.md#native-database-e2e) for live database coverage.
 
 ## Flink host Relay policy
 
 The [Flink manifest](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) contains the diagnostics and lifecycle tools. Diagnostics use the host's existing `command-exec` backend. Lifecycle tools use a separate `flink-lifecycle` backend through the same Relay Bridge.
 
-The optional `relayer.backends.flink-lifecycle` entry in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
+The optional `flink-lifecycle` entry in `relayer.backends.static_services` in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
 
 ## Native database drivers
 

@@ -1,25 +1,40 @@
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
-  name: mongo-query
+  name: mongo-query-connect-relay
   annotations:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      tunnel:
-        type: FILE
-        endpoint: file:///workspace/.cache
-      tls:
-        mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
+    tlss:
+      relay-bridge:
+        mode: NONE  # NONE | TLS | MTLS
+        # certVerify: true  # TLS and MTLS only.
+        # caCert: /run/certs/relay-ca.pem
+        # clientCert: /run/certs/relay-client.pem  # MTLS only.
+        # clientKeyEnv: RELAY_CLIENT_KEY  # MTLS only.
+      mongo_platdev:
+        mode: TLS
+        certVerify: true
         # caCert: ""
         # clientCert: ""
         # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
-      # auth:
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      mongo_platdev: &mongo_auth
+        mode: password
+        username: mcp_reader
+        passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
+        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+      mongo_platsit:
+        <<: *mongo_auth
+        passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
+      mongo_platuat:
+        <<: *mongo_auth
+        passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
+      # relay-bridge:
         # oidc:
         #   enabled: false
         #   discoveryUrl: ""
@@ -29,49 +44,42 @@ spec:
         # static: # Relay Bridge credentials.
         #   tokenEnv: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-    - &mongo_backend
-      name: &mongo_platdev mongo_platdev
-      kind: database
-      database: &mongo_backend_database
-        dialect: mongodb
-        endpoint: mongodb://mongo.platdev.internal:27017
-        database: operations
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: CONNECT
+          endpoint: http://relay.example.com # Use only on an isolated development network.
+        tlsRef: relay-bridge
+        # authRef: relay-bridge
+      - &mongo_backend
+        name: &mongo_platdev mongo_platdev
+        kind: database
+        database: &mongo_backend_database
+          dialect: mongodb
+          endpoint: mongodb://mongo.platdev.internal:27017
+          database: operations
         # schema: public  # PostgreSQL only.
         # host: db.example.com  # Alternative to endpoint.
         # port: 5432  # Used with host.
         # maxConnections: 8
         # connectTimeout: 10s
         # idleTimeout: 5m
-      tunnelRef: relay-bridge
-      tls:
-        mode: TLS
-        certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      auth: &mongo_auth
-        mode: password
-        username: mcp_reader
-        passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
-        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-    - <<: *mongo_backend
-      name: &mongo_platsit mongo_platsit
-      database:
-        <<: *mongo_backend_database
-        endpoint: mongodb://mongo.platsit.internal:27017
-      auth:
-        <<: *mongo_auth
-        passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
-    - <<: *mongo_backend
-      name: &mongo_platuat mongo_platuat
-      database:
-        <<: *mongo_backend_database
-        endpoint: mongodb://mongo.platuat.internal:27017
-      auth:
-        <<: *mongo_auth
-        passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
+        tunnelRef: relay-bridge
+        tlsRef: mongo_platdev
+        authRef: mongo_platdev
+      - <<: *mongo_backend
+        name: &mongo_platsit mongo_platsit
+        authRef: mongo_platsit
+        database:
+          <<: *mongo_backend_database
+          endpoint: mongodb://mongo.platsit.internal:27017
+      - <<: *mongo_backend
+        name: &mongo_platuat mongo_platuat
+        authRef: mongo_platuat
+        database:
+          <<: *mongo_backend_database
+          endpoint: mongodb://mongo.platuat.internal:27017
   sqlAcls:
     - name: collection_read
       expr: |

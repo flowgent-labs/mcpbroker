@@ -93,7 +93,8 @@ pub(super) fn from_openapi(request: ImportRequest) -> Result<Manifest> {
                 )),
                 auth: Some(BackendAuth::Http(request.upstream_auth)),
                 ..Backend::default()
-            }],
+            }]
+            .into(),
             native_tool_groups: Some(vec![NativeToolGroup {
                 backend_ref: backend,
                 openapi_path: None,
@@ -226,14 +227,15 @@ mod tests {
     fn managed_upstream_and_local_command_permissions_are_independent() {
         let manifest = |backends| {
             Manifest::parse(&format!(
-                "apiVersion: mcpbroker.io/v1\nkind: VirtualMCPServer\nmetadata: {{name: fixture}}\nspec:\n  backends:\n{backends}"
+                "apiVersion: mcpbroker.io/v1\nkind: VirtualMCPServer\nmetadata: {{name: fixture}}\nspec:\n  backends:\n    static_services:\n{backends}"
             ))
             .unwrap()
         };
-        let upstream =
-            manifest("    - {name: example, kind: api, api: {endpoint: 'https://example.org/'}}\n");
+        let upstream = manifest(
+            "      - {name: example, kind: api, api: {endpoint: 'https://example.org/'}}\n",
+        );
         let command = manifest(
-            "    - {name: direct-exec, kind: command, tunnelRef: local, permissions: {allow: []}}\n",
+            "      - {name: direct-exec, kind: command, tunnelRef: local, permissions: {allow: []}}\n",
         );
         let mut config = Config::default();
         config.broker.allow_local_commands = false;

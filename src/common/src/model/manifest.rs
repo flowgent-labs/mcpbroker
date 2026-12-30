@@ -19,6 +19,7 @@ use super::{
     pipeline::{validate_hops, validate_pipeline, Step, StepKind, VirtualTool},
     tool::{NativeTool, NativeToolExpose, NativeToolGroup},
     upstream::{url, Upstream},
+    BackendCatalog,
 };
 
 macro_rules! resource_version {
@@ -68,8 +69,8 @@ pub struct ManifestSpec {
     pub auth: Option<AuthConfig>,
     #[serde(with = "super::manifest_case")]
     pub performance: Performance,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub backends: Vec<Backend>,
+    #[serde(skip_serializing_if = "BackendCatalog::is_empty")]
+    pub backends: BackendCatalog,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sql_acls: Vec<Acl>,
     #[serde(rename = "nativeTools", skip_serializing_if = "Option::is_none")]
@@ -228,8 +229,7 @@ impl Manifest {
         Ok(manifest)
     }
 
-    pub(crate) fn from_stored(mut data: Value) -> Result<Self> {
-        super::stored_manifest::upgrade(&mut data);
+    pub(crate) fn from_stored(data: Value) -> Result<Self> {
         Self::from_resource(data)
     }
 
@@ -269,6 +269,10 @@ impl Manifest {
             "max_concurrency must be positive"
         );
         let mut backend_names = BTreeSet::new();
+        ensure!(
+            self.spec.backends.len() <= 128,
+            "manifest supports at most 128 backends"
+        );
         for backend in &self.spec.backends {
             let name = &backend.name;
             validate_backend_name(name)?;
@@ -473,14 +477,35 @@ impl Manifest {
         }
         let relay = self.spec.tunnel_relay(backend)?;
         let connect = relay.is_some_and(|(_, peer)| peer.uses_connect());
+        let file = relay.is_some() && !connect;
+        if backend.kind == BackendKind::Api {
+            if file {
+                ensure!(
+                    backend.tls.is_none(),
+                    "FILE API target TLS belongs on the Relay Server"
+                );
+                if !backend.endpoint.is_empty() {
+                    url(&backend.endpoint)?;
+                }
+                ensure!(
+                    backend.openapi.is_none() && backend.openapi_path.is_none(),
+                    "FILE API backends forward MCP calls and cannot import OpenAPI"
+                );
+            } else {
+                ensure!(
+                    !backend.endpoint.is_empty(),
+                    "api.endpoint is required for direct and CONNECT API backends"
+                );
+            }
+        }
         if let (Some(dialect), Some(_)) = (dialect, relay) {
             ensure!(
-                dialect != super::database::DatabaseDialect::BigQuery && !connect,
-                "database relay requires a native TCP dialect and FILE transport"
+                dialect != super::database::DatabaseDialect::BigQuery,
+                "database relay requires a native TCP dialect"
             );
             ensure!(
                 backend.via.is_empty(),
-                "database FILE relay uses one bridge/server pair"
+                "database relay uses one tunnel reference"
             );
         }
         if let Some(timeout) = &backend.timeout {
@@ -534,7 +559,7 @@ impl Manifest {
         if database {
             return Ok(());
         }
-        let target = if !is_relay && (backend.kind != BackendKind::Command || connect) {
+        let target = if !is_relay && !file && (backend.kind != BackendKind::Command || connect) {
             let endpoint = url(&backend.upstream()?.endpoint)?;
             ensure!(
                 !connect || endpoint.scheme() == "https",
@@ -557,7 +582,7 @@ impl Manifest {
                 "upstream OIDC requires a client_id"
             );
         }
-        if relay.is_some() && !connect {
+        if file {
             ensure!(
                 backend.http_auth().is_none_or(|auth| !auth.configured())
                     && backend.tls.as_ref().is_none_or(|tls| !tls.customized()),

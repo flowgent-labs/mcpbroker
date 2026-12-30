@@ -118,13 +118,13 @@ class E2ES39VmsSecretsVerifier(BaseVerifier):
 
     def manifest(self, name, mode, host):
         return {"apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
-                "spec": {"deployment": mode, "secretRef": self.reference, "backends": [{
-                    "name": "default", "kind": "api",
+                "spec": {"deployment": mode, "secretRef": self.reference, "backends": {
+                    "auths": {"probe": {"static": {"tokenEnv": "PROBE_TOKEN", "header": "Cookie"}}},
+                    "static_services": [{"name": "default", "kind": "api", "authRef": "probe",
                     "api": {"endpoint": f"http://{host}:{self.upstream_port}", "openapi": {"openapi": "3.0.3", "info": {"title": "Credential probe", "version": "1"},
                                 "paths": {"/probe": {"get": {"operationId": "get_probe",
                                             "responses": {"200": {"description": "Authenticated"}}}}}}},
-                    "auth": {"static": {"tokenEnv": "PROBE_TOKEN", "header": "Cookie"}},
-                }]}}
+                }]}}}
 
     def execute(self, context):
         for mode, host in (("host", "127.0.0.1"), ("docker", self.node_host)):

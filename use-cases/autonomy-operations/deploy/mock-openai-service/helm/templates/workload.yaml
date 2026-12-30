@@ -15,6 +15,9 @@ spec:
         - name: server
           image: {{ required "select image from verifier/context.py" .Values.image | quote }}
           imagePullPolicy: Never
+          env:
+            - name: MOCK_OPENAI_RECORD_WIRE
+              value: "true"
           ports: [{name: http, containerPort: 8080}]
           readinessProbe:
             httpGet: {path: /healthz, port: http}

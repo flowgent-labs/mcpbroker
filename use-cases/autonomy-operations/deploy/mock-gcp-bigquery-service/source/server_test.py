@@ -33,7 +33,7 @@ class BigQueryWireTest(TestCase):
 
     def test_query_results_and_job_use_their_rest_resource_types(self):
         status, first = self.request("/queries", {
-            "query": "SELECT id, status FROM `fixture-project.analytics.events` ORDER BY id",
+            "query": "SELECT id, status FROM `fixture-project.e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events` ORDER BY id",
             "useLegacySql": False, "maxResults": 1, "location": "EU",
             "jobCreationMode": "JOB_CREATION_OPTIONAL",
         })
@@ -62,12 +62,12 @@ class BigQueryWireTest(TestCase):
         self.assertEqual(job["kind"], "bigquery#job")
         self.assertEqual(job["status"], {"state": "DONE"})
         self.assertEqual(job["configuration"]["query"]["query"],
-                         "SELECT id, status FROM `fixture-project.analytics.events` ORDER BY id")
+                         "SELECT id, status FROM `fixture-project.e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events` ORDER BY id")
         self.assertEqual(self.request(f"/queries/{job_id}?location=US")[0], 404)
 
     def test_pending_fast_path_and_nested_cells(self):
         status, initial = self.request("/queries", {
-            "query": "SELECT id, active, amount, tags, metadata FROM analytics.events WHERE id = @id",
+            "query": "SELECT id, active, amount, tags, metadata FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events WHERE id = @id",
             "queryParameters": [{"name": "id", "parameterType": {"type": "INT64"},
                                  "parameterValue": {"value": "1"}}],
             "parameterMode": "NAMED", "timeoutMs": 0,
@@ -92,7 +92,7 @@ class BigQueryWireTest(TestCase):
             {"v": {"f": [{"v": "fixture"}, {"v": "1"}]}},
         ]}])
         status, optional = self.request("/queries?%24alt=json%3Benum-encoding%3Dint", {
-            "query": "SELECT amount, metadata FROM analytics.events WHERE id = 2",
+            "query": "SELECT amount, metadata FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events WHERE id = 2",
             "jobCreationMode": 2,
         })
         self.assertEqual(status, 200)
@@ -102,10 +102,10 @@ class BigQueryWireTest(TestCase):
 
     def test_google_error_envelope(self):
         cases = [
-            ("/queries", {"query": "DELETE FROM analytics.events"}, 400, "invalidQuery", "INVALID_ARGUMENT"),
-            ("/queries", {"query": "SELECT id FROM analytics.missing"}, 404, "notFound", "NOT_FOUND"),
+            ("/queries", {"query": "DELETE FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events"}, 400, "invalidQuery", "INVALID_ARGUMENT"),
+            ("/queries", {"query": "SELECT id FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_missing"}, 404, "notFound", "NOT_FOUND"),
             ("/queries/unknown", None, 404, "notFound", "NOT_FOUND"),
-            ("/queries", {"query": "SELECT id FROM analytics.events", "jobCreationMode": []},
+            ("/queries", {"query": "SELECT id FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events", "jobCreationMode": []},
              400, "invalid", "INVALID_ARGUMENT"),
         ]
         for path, request, code, reason, status in cases:
@@ -117,8 +117,8 @@ class BigQueryWireTest(TestCase):
                 self.assertEqual(error["status"], status)
                 self.assertEqual(error["errors"][0]["reason"], reason)
         self.server.api.token = "fixture-token"
-        actual, response = self.request("/queries", {"query": "SELECT id FROM analytics.events"})
+        actual, response = self.request("/queries", {"query": "SELECT id FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events"})
         self.assertEqual(actual, 401)
         self.assertEqual(response["error"]["status"], "UNAUTHENTICATED")
-        self.assertEqual(self.request("/queries", {"query": "SELECT id FROM analytics.events"},
+        self.assertEqual(self.request("/queries", {"query": "SELECT id FROM e2e_autonomy_operations_bigquery.e2e_autonomy_operations_bigquery_events"},
                                       {"Authorization": "Bearer fixture-token"})[0], 200)

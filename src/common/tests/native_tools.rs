@@ -77,8 +77,9 @@ kind: VirtualMCPServer
 metadata: {name: catalog-fixture}
 spec:
   backends:
-    - {name: issues, kind: api, api: {endpoint: 'https://issues.example.test'}}
-    - {name: status, kind: api, api: {endpoint: 'https://status.example.test', openapiPath: './openapi/status.json'}}
+    static_services:
+      - {name: issues, kind: api, api: {endpoint: 'https://issues.example.test'}}
+      - {name: status, kind: api, api: {endpoint: 'https://status.example.test', openapiPath: './openapi/status.json'}}
   nativeTools:
     - backendRef: issues
       openapiPath: ./openapi/issues.yaml
@@ -110,7 +111,7 @@ spec:
     let spec = &snapshot["spec"];
     assert_eq!(spec["nativeTools"][1]["backendRef"], "status");
     assert_eq!(
-        spec["backends"][0]["api"]["endpoint"],
+        spec["backends"]["static_services"][0]["api"]["endpoint"],
         "https://issues.example.test"
     );
     assert_eq!(spec["virtualTools"][0]["name"], "inspect_issue");
@@ -144,10 +145,10 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"example"},
         "spec":{
             "expose":{"excludes":["get_private_item"]},
-            "backends":[
+            "backends":{"tlss":{"relay":{"mode":"NONE"}},"static_services":[
                 {"name":"default","kind":"api","api":{"endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])}},
-                {"name":"bridge","kind":"relay","tunnel":{"type":"FILE"},"tls":{"mode":"NONE"}}
-            ]
+                {"name":"bridge","kind":"relay","tunnel":{"type":"FILE"},"tlsRef":"relay"}
+            ]}
         }
     });
     let work = tempfile::tempdir().unwrap();

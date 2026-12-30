@@ -11,10 +11,53 @@ use crate::model::{
 #[serde(default, deny_unknown_fields)]
 pub struct RelayConfig {
     pub transport: TransportConfig,
-    pub backends: BTreeMap<String, RelayBackend>,
+    pub backends: RelayBackends,
     pub bridge: BridgeConfig,
     #[serde(skip_serializing_if = "HeartbeatConfig::is_default")]
     pub heartbeat: HeartbeatConfig,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayBackends {
+    pub allow_dynamic_service_routing: bool,
+    #[serde(with = "static_services")]
+    pub static_services: BTreeMap<String, RelayBackend>,
+}
+
+mod static_services {
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    struct NamedBackend {
+        name: String,
+        #[serde(flatten)]
+        backend: RelayBackend,
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> std::result::Result<BTreeMap<String, RelayBackend>, D::Error> {
+        let mut services = BTreeMap::new();
+        for NamedBackend { name, backend } in Vec::deserialize(input)? {
+            if services.insert(name.clone(), backend).is_some() {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate relay service {name}"
+                )));
+            }
+        }
+        Ok(services)
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        services: &BTreeMap<String, RelayBackend>,
+        output: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        output.collect_seq(services.iter().map(|(name, backend)| NamedBackend {
+            name: name.clone(),
+            backend: backend.clone(),
+        }))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -107,7 +150,7 @@ impl RelayConfig {
         if let Some(endpoint) = &connect.server_endpoint {
             url(endpoint).context("relayer.transport.connect.server_endpoint")?;
         }
-        for (name, backend) in &self.backends {
+        for (name, backend) in &self.backends.static_services {
             validate_namespace(name, separator.as_str())?;
             match backend {
                 RelayBackend::Api(backend) => {
@@ -139,19 +182,17 @@ impl RelayConfig {
                     );
                 }
                 RelayBackend::Database(target) => {
-                    ensure!(
-                        cfg!(unix),
-                        "database FILE relay requires Unix filesystem support"
-                    );
-                    ensure!(
-                        self.transport.kind == TransportKind::File,
-                        "TCP backends require FILE relay"
-                    );
-                    ensure!(
-                        self.transport.file.mbox_vm_path.is_some()
-                            && self.transport.file.mbox_host_path.is_some(),
-                        "TCP backends require a shared FILE mailbox"
-                    );
+                    if self.transport.kind == TransportKind::File {
+                        ensure!(
+                            cfg!(unix),
+                            "database FILE relay requires Unix filesystem support"
+                        );
+                        ensure!(
+                            self.transport.file.mbox_vm_path.is_some()
+                                && self.transport.file.mbox_host_path.is_some(),
+                            "TCP backends require a shared FILE mailbox"
+                        );
+                    }
                     target
                         .authority()
                         .with_context(|| format!("relayer.backends.{name}.endpoint"))?;
@@ -170,7 +211,7 @@ impl RelayConfig {
                             && backend.allowlist.is_empty() && backend.rules.is_empty()
                             && backend.stdin.is_empty() && backend.allowed_flags.is_empty(),
                             "relayer.backends.{name} delegates execution and cannot specify a local policy");
-                        if let Some(peer) = self.backends.get(endpoint) {
+                        if let Some(peer) = self.backends.static_services.get(endpoint) {
                             ensure!(
                                 matches!(peer, RelayBackend::Relay(_)),
                                 "relayer.backends.{name}.endpoint must reference a relay backend"

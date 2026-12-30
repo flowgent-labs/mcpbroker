@@ -14,7 +14,7 @@ use mcpbroker_common::{
         metrics::{self, Metrics},
         trace,
     },
-    config::{DatabaseBackend, RelayBackend, RelayConfig, Secrets, TransportKind},
+    config::{RelayConfig, Secrets, TransportKind},
     model::{
         rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
         NamespaceSeparator,
@@ -114,16 +114,6 @@ async fn start_worker(
 ) -> Result<JoinHandle<()>> {
     let transport = factory.open(workspace).await?;
     let dispatcher = Dispatch::new(config, workspace, secrets, separator)?;
-    let targets = config
-        .backends
-        .iter()
-        .filter_map(|(name, backend)| match backend {
-            RelayBackend::Database(target) => {
-                Some(target.authority().map(|address| (name.clone(), address)))
-            }
-            _ => None,
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
     let interval = factory.interval();
     let monitor = crate::monitor::queue(
         transport.clone(),
@@ -155,7 +145,7 @@ async fn start_worker(
                                     open_tcp(
                                         request,
                                         transport.streams(),
-                                        &targets,
+                                        &dispatcher,
                                         &mut connections,
                                     )
                                     .await
@@ -183,18 +173,17 @@ async fn start_worker(
 async fn open_tcp(
     request: &JsonRpcRequest,
     streams: Option<&StreamMailbox>,
-    targets: &BTreeMap<String, (String, u16)>,
+    dispatcher: &Dispatch,
     connections: &mut JoinSet<()>,
 ) -> Option<JsonRpcResponse> {
     let id = request.id.clone()?;
     let result = async {
         let mailbox = streams.ok_or_else(|| RpcError::new(-32000, "TCP mailbox not configured"))?;
-        let target = request.params["backend_ref"].as_str().and_then(|name| targets.get(name))
-            .ok_or_else(|| RpcError::new(-32602, "unknown TCP backend"))?;
+        let target = request.params["backend_ref"].as_str()
+            .ok_or_else(|| RpcError::new(-32602, "missing TCP backend name"))?;
         let endpoint = request.params["endpoint"].as_str()
-            .and_then(|endpoint| (DatabaseBackend { endpoint: endpoint.into() }).authority().ok())
-            .filter(|(host, port)| host.eq_ignore_ascii_case(&target.0) && *port == target.1)
-            .ok_or_else(|| RpcError::new(-32602, "TCP endpoint does not match the configured backend"))?;
+            .ok_or_else(|| RpcError::new(-32602, "missing TCP endpoint"))?;
+        let endpoint = dispatcher.tcp_target(target, endpoint)?;
         let session_id = request.params["session"].as_str().and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| RpcError::new(-32602, "invalid TCP session"))?;
         let session = mailbox.claim(session_id).await
@@ -202,7 +191,7 @@ async fn open_tcp(
         let socket = timeout(std::time::Duration::from_secs(5), TcpStream::connect((endpoint.0.as_str(), endpoint.1)))
             .await.ok().and_then(Result::ok)
             .ok_or_else(|| RpcError::new(-32000, "TCP destination unavailable"))?;
-        tracing::info!(backend_ref = %request.params["backend_ref"].as_str().unwrap_or_default(), "FILE relay TCP connection opened");
+        tracing::info!(backend_ref = %target, session = %session_id, "FILE relay TCP connection opened");
         connections.spawn(session.transfer(socket));
         Ok::<Value, RpcError>(json!({}))
     }.await;
@@ -246,15 +235,18 @@ async fn connect_request(
         let Some(authority) = direct::request_authority(&request) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if !dispatcher.origins.contains(&authority) {
+        let database = dispatcher.database_origins.get(&authority);
+        if !dispatcher.allow_dynamic
+            && database.is_none()
+            && !dispatcher.origins.contains(&authority)
+        {
             return (StatusCode::FORBIDDEN, "CONNECT destination is not allowed").into_response();
         }
-        return direct::bridge(
-            request,
-            direct::dial_origin(&authority).await,
-            direct::Framing::FromPeer,
-        )
-        .await;
+        let stream = direct::dial_origin(&authority).await;
+        if let Some(backend) = database.filter(|_| stream.is_ok()) {
+            tracing::info!(backend_ref = %backend, %authority, "CONNECT relay TCP connection opened");
+        }
+        return direct::bridge(request, stream, direct::Framing::FromPeer).await;
     }
     if request.uri().scheme().is_some() {
         return StatusCode::FORBIDDEN.into_response();

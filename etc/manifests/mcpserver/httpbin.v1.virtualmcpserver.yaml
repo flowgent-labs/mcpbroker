@@ -6,18 +6,21 @@ metadata:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
   backends:
-    - name: httpbin
-      kind: api
-      api:
-        endpoint: https://httpbin.org
-      tunnelRef: local
-      auth:
+    auths:
+      httpbin:
         oidc:
           enabled: false
           discoveryUrl: ""
           clientId: ""
           clientSecretEnv:
           scopes: ""
+    static_services:
+      - name: httpbin
+        kind: api
+        api:
+          endpoint: https://httpbin.org
+        tunnelRef: local
+        authRef: httpbin
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.

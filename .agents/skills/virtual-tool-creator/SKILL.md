@@ -31,9 +31,9 @@ Keep step IDs unique within their pipeline. Use `$input.field` for input values,
 
 ## Backends and Credentials
 
-- List each backend by `name` in `spec.backends`. A `kind: api` backend declares `api.endpoint`. Register native tools in `spec.nativeTools` with `backendRef` and an OpenAPI document supplied by `openapiPath` or the backend under `api.openapiPath` or `api.openapi`. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `tunnelRef: local` for a direct connection or a relay backend with `tunnel.type: CONNECT` for relayed HTTP operations. Relay backends declare `tunnel.type: FILE` for file queues.
+- List each backend by `name` in `spec.backends.static_services`. Define profiles in `spec.backends.tlss` and `spec.backends.auths` and select them with `tlsRef` and `authRef`. Direct or CONNECT API backends declare `api.endpoint`. FILE APIs can omit it when the Relay Server registers the backend name. A FILE API with an endpoint can use dynamic routing on an enabled Relay Server. Register native tools in `spec.nativeTools` with `backendRef` and an OpenAPI document supplied by `openapiPath` or the backend under `api.openapiPath` or `api.openapi`. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `tunnelRef: local` for a direct connection or a relay backend with `tunnel.type: CONNECT` for relayed HTTP operations. Relay backends declare `tunnel.type: FILE` for file queues.
 - A command backend declares `tunnelRef` explicitly. Use `direct-exec` by convention with `tunnelRef: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
-- A relay backend's `auth` supplies credentials for the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
+- A relay backend's `authRef` selects credentials for the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
 - Relayed calls use standard MCP `tools/call`. Match `broker.protocol.namespace_separator` across the Broker and Relay Server, and on any additional relay hop. It defaults to `"__"`. Use `spec.tool` when the public virtual tool name differs from the upstream MCP tool name. The MCP reply exposes `content` and `structuredContent`. Use `timeout` and `maxResponseBytes` to bound the call.
 
 ## Command and Data Boundaries
@@ -76,9 +76,9 @@ use a dedicated host rule, kubeconfig and namespace allowlist.
 ClickHouse, PostgreSQL, and MongoDB use explicit `_platdev`, `_platsit` and `_platuat` tool
 and backend names. The SIT and UAT variants reference the development schemas and pipeline
 steps through YAML anchors. Set each endpoint and the corresponding read-only credentials.
-For native queries over FILE, use `tunnelRef: relay-bridge`. Register the same
-backend names under `relayer.backends` with `kind: database` and `tcp://host:port`
-endpoints matching the native database host and port. Keep database credentials in the
+For native queries through a Relay, set `tunnelRef` and register `kind: database`
+with a matching `tcp://host:port` endpoint on the Relay Server. FILE uses backend names
+for routing, and CONNECT uses exact host and port authorities. Keep database credentials in the
 Broker. ClickHouse MCP Relay registrations use `kind: api` and match the three API backend names. Match the
 PostgreSQL schema enum with its SQL table allowlist and use the MongoDB collection ACL and
 database grants to define the allowed data. Use bounded names for tables and collections
@@ -95,8 +95,9 @@ and sort choices with the available columns. Use separate controls for credentia
 namespace, SQL and collection scope.
 
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
-- MCP forwarding with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
-- Native database queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-native-query.v1.virtualmcpserver.yaml), [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
+- HTTPS MCP queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml)
+- Native TCP queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-native-query-file-relay.v1.virtualmcpserver.yaml)
+- Native TCP queries over CONNECT Relay [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query-connect-relay.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query-connect-relay.v1.virtualmcpserver.yaml)
 - Command-backed diagnostics and artifacts [Cloud Logging](resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml), [Cloud Storage](resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml), [BigQuery](resources/manifests/virtualmcpserver/gcp-bq-query.v1.virtualmcpserver.yaml), [Cloud SQL PostgreSQL](resources/manifests/virtualmcpserver/gcp-pg-query.v1.virtualmcpserver.yaml)
 - Scoped resource diagnostics and manifest input [Kubernetes](resources/manifests/virtualmcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml), [Flink](resources/manifests/virtualmcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml)
 - Native binary and multipart transfers [File transfer](resources/manifests/virtualmcpserver/native-file-transfer.v1.virtualmcpserver.yaml)

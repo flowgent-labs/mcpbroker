@@ -143,8 +143,15 @@
           }
         },
         "backends": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/backend"}
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "static_services": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/backend"}},
+            "tlss": {"type": "object", "maxProperties": 128, "additionalProperties": {"$ref": "#/$defs/backendTls"}},
+            "auths": {"type": "object", "maxProperties": 128, "additionalProperties": {
+              "oneOf": [{"$ref": "#/$defs/databaseAuth"}, {"$ref": "#/$defs/httpBackendAuth"}]
+            }}
+          }
         },
         "sqlAcls": {
           "type": "array",
@@ -188,8 +195,8 @@
         "database": {"$ref": "#/$defs/databaseBackend"},
         "tunnel": {"$ref": "#/$defs/relayTunnel"},
         "tunnelRef": {"$ref": "#/$defs/tunnelRef"},
-        "tls": {"$ref": "#/$defs/backendTls"},
-        "auth": {"type": "object"},
+        "tlsRef": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"},
+        "authRef": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"},
         "endpoint": {"type": "string", "pattern": "^https://"},
         "via": {"type": "array", "maxItems": 4, "uniqueItems": true, "items": {"type": "string"}},
         "timeout": {"type": "string"},
@@ -201,6 +208,17 @@
           "if": {"required": ["kind"], "properties": {"kind": {"const": "api"}}},
           "then": {"required": ["api"]},
           "else": {"not": {"anyOf": [{"required": ["api"]}]}}
+        },
+        {
+          "if": {
+            "required": ["kind"],
+            "properties": {"kind": {"const": "api"}},
+            "anyOf": [
+              {"not": {"required": ["tunnelRef"]}},
+              {"properties": {"tunnelRef": {"const": "local"}}}
+            ]
+          },
+          "then": {"properties": {"api": {"required": ["endpoint"]}}}
         },
         {
           "if": {"required": ["kind"], "properties": {"kind": {"const": "database"}}},
@@ -215,100 +233,9 @@
         {
           "if": {"required": ["kind"], "properties": {"kind": {"const": "relay"}}},
           "then": {
-            "required": ["tls"],
-            "properties": {"tls": {"required": ["mode"]}},
-            "not": {"anyOf": [{"required": ["tunnelRef"]}, {"required": ["via"]}]},
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "tunnel": {"required": ["type"], "properties": {"type": {"pattern": "^(?:[fF][iI][lL][eE])$"}}}
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "tls": {
-                      "properties": {"mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[pP][sS][kK])$"}}
-                    }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "tunnel": {
-                      "required": ["endpoint"],
-                      "properties": {"endpoint": {"type": "string", "pattern": "^https?://"}}
-                    },
-                    "tls": {
-                      "properties": {
-                        "mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[tT][lL][sS]|[mM][tT][lL][sS])$"}
-                      }
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {"tls": {"required": ["mode"], "properties": {"mode": {"pattern": "^(?:[pP][sS][kK])$"}}}}
-                },
-                "then": {
-                  "properties": {
-                    "tls": {
-                      "required": ["pskSecretEnv"],
-                      "properties": {"pskSecretEnv": {"type": "string", "minLength": 1}}
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "tls": {
-                      "required": ["mode"],
-                      "properties": {"mode": {"pattern": "^(?:[tT][lL][sS]|[mM][tT][lL][sS])$"}}
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "tls": {"required": ["caCert"], "properties": {"caCert": {"type": "string", "minLength": 1}}}
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "tls": {"required": ["mode"], "properties": {"mode": {"pattern": "^(?:[mM][tT][lL][sS])$"}}}
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "tls": {
-                      "required": ["clientCert", "clientKeyEnv"],
-                      "properties": {
-                        "clientCert": {"type": "string", "minLength": 1},
-                        "clientKeyEnv": {"type": "string", "minLength": 1}
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          },
-          "else": {
-            "properties": {
-              "tls": {
-                "not": {"anyOf": [{"required": ["pskSecretEnv"]}]},
-                "properties": {
-                  "mode": {"type": "string", "pattern": "^(?:[nN][oO][nN][eE]|[tT][lL][sS]|[mM][tT][lL][sS])$"}
-                }
-              }
-            }
+            "required": ["tlsRef"],
+            "not": {"anyOf": [{"required": ["tunnelRef"]}, {"required": ["via"]}]}
           }
-        },
-        {
-          "if": {"required": ["kind"], "properties": {"kind": {"const": "database"}}},
-          "then": {"properties": {"auth": {"$ref": "#/$defs/databaseAuth"}}},
-          "else": {"properties": {"auth": {"$ref": "#/$defs/httpBackendAuth"}}}
         },
         {
           "if": {"required": ["kind"], "properties": {"kind": {"const": "command"}}},
@@ -319,8 +246,8 @@
               "required": ["permissions"],
               "not": {
                 "anyOf": [
-                  {"required": ["auth"]},
-                  {"required": ["tls"]},
+                  {"required": ["authRef"]},
+                  {"required": ["tlsRef"]},
                   {"required": ["endpoint"]},
                   {"required": ["via"]}
                 ]
@@ -338,7 +265,6 @@
     "apiBackend": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["endpoint"],
       "properties": {
         "endpoint": {"type": "string", "pattern": "^https?://"},
         "stripMeta": {"type": "boolean"},

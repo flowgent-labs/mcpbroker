@@ -1,25 +1,40 @@
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
-  name: postgres-query
+  name: postgres-query-connect-relay
   annotations:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      tunnel:
-        type: FILE
-        endpoint: file:///workspace/.cache
-      tls:
-        mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
+    tlss:
+      relay-bridge:
+        mode: MTLS  # NONE | TLS | MTLS
+        certVerify: true
+        caCert: /run/certs/relay-ca.pem
+        clientCert: /run/certs/relay-client.pem
+        clientKeyEnv: RELAY_CLIENT_KEY
+      postgres_platdev:
+        mode: TLS
+        certVerify: true
         # caCert: ""
         # clientCert: ""
         # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
-      # auth:
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      postgres_platdev: &postgres_auth
+        mode: password
+        username: mcp_reader
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
+        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+      postgres_platsit:
+        <<: *postgres_auth
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
+      postgres_platuat:
+        <<: *postgres_auth
+        passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
+      # relay-bridge:
         # oidc:
         #   enabled: false
         #   discoveryUrl: ""
@@ -29,49 +44,42 @@ spec:
         # static: # Relay Bridge credentials.
         #   tokenEnv: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-    - &postgres_backend
-      name: &postgres_platdev postgres_platdev
-      kind: database
-      database: &postgres_backend_database
-        dialect: postgres
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: CONNECT
+          endpoint: https://relay.example.com
+        tlsRef: relay-bridge
+        # authRef: relay-bridge
+      - &postgres_backend
+        name: &postgres_platdev postgres_platdev
+        kind: database
+        database: &postgres_backend_database
+          dialect: postgres
         # schema: public  # Default PostgreSQL search schema.
-        endpoint: postgresql://postgres.platdev.internal:5432
-        database: operations
+          endpoint: postgresql://postgres.platdev.internal:5432
+          database: operations
         # host: db.example.com  # Alternative to endpoint.
         # port: 5432  # Used with host.
         # maxConnections: 8
         # connectTimeout: 10s
         # idleTimeout: 5m
-      tunnelRef: relay-bridge
-      tls:
-        mode: TLS
-        certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      auth: &postgres_auth
-        mode: password
-        username: mcp_reader
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
-        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-    - <<: *postgres_backend
-      name: &postgres_platsit postgres_platsit
-      database:
-        <<: *postgres_backend_database
-        endpoint: postgresql://postgres.platsit.internal:5432
-      auth:
-        <<: *postgres_auth
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
-    - <<: *postgres_backend
-      name: &postgres_platuat postgres_platuat
-      database:
-        <<: *postgres_backend_database
-        endpoint: postgresql://postgres.platuat.internal:5432
-      auth:
-        <<: *postgres_auth
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
+        tunnelRef: relay-bridge
+        tlsRef: postgres_platdev
+        authRef: postgres_platdev
+      - <<: *postgres_backend
+        name: &postgres_platsit postgres_platsit
+        authRef: postgres_platsit
+        database:
+          <<: *postgres_backend_database
+          endpoint: postgresql://postgres.platsit.internal:5432
+      - <<: *postgres_backend
+        name: &postgres_platuat postgres_platuat
+        authRef: postgres_platuat
+        database:
+          <<: *postgres_backend_database
+          endpoint: postgresql://postgres.platuat.internal:5432
   sqlAcls:
     - name: catalog_read
       expr: |

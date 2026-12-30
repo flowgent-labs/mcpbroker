@@ -1,0 +1,59 @@
+{
+  "prompt_pattern": "Run the approved database query through postgres_select_rows_platdev\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the database tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Database tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the database tool catalog."
+    }
+  },
+  "tool_names": {
+    "postgres_select_rows_platdev": "database_postgres_select_rows_platdev"
+  },
+  "steps": [
+    {
+      "id": "e2e-query",
+      "tool": "postgres_select_rows_platdev",
+      "arguments": {
+        "table": "e2e_autonomy_operations_postgres_customers",
+        "columns": [
+          "customer_id",
+          "display_name",
+          "status",
+          "version_id"
+        ],
+        "filter": {
+          "status": "active"
+        },
+        "order_columns": [
+          "version_id"
+        ],
+        "order_direction": "desc",
+        "limit": 3
+      },
+      "expect": [
+        {
+          "pattern": "Nguyen",
+          "message": "Missing expected record in postgres-query-connect-relay"
+        },
+        {
+          "pattern": "O'Reilly",
+          "message": "Missing expected record in postgres-query-connect-relay"
+        },
+        {
+          "pattern": "Perez",
+          "absent": true,
+          "message": "The filter returned an excluded record in postgres-query-connect-relay"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "PostgreSQL returned two active customer records."
+  }
+}

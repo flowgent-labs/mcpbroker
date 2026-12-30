@@ -52,7 +52,7 @@ async fn verify_clickhouse_proxy() {
     let remote = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
     let files = tempfile::tempdir().unwrap();
     let mut manifest = Manifest::parse(include_str!(
-        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
     let backend = manifest

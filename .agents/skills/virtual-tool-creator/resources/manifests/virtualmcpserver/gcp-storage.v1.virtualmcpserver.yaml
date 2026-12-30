@@ -9,12 +9,8 @@ metadata:
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      tunnel:
-        type: FILE # FILE | CONNECT
-        endpoint: file:///workspace/.cache
-      tls:
+    tlss:
+      relay-bridge:
         mode: PSK # NONE | PSK | TLS | MTLS
         # certVerify: true  # CONNECT certificate verification.
         # caCert: ""
@@ -22,7 +18,16 @@ spec:
         # clientKeyEnv: ""
         pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      auth:
+      # command-exec-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      relay-bridge:
         oidc:
           enabled: false
           # discoveryUrl: ""
@@ -32,19 +37,7 @@ spec:
         # static: # Relay Bridge credentials.
         #   tokenEnv: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-    - name: command-exec
-      kind: command
-      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      tunnelRef: relay-bridge
-      # tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      auth:
+      command-exec:
         oidc:
           enabled: false
           # discoveryUrl: ""
@@ -54,7 +47,21 @@ spec:
         # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
         #   tokenEnv: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-      fileMaxBytes: 134217728
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: FILE # FILE | CONNECT
+          endpoint: file:///workspace/.cache
+        tlsRef: relay-bridge
+        authRef: relay-bridge
+      - name: command-exec
+        kind: command
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+        tunnelRef: relay-bridge
+        # tlsRef: command-exec-tls
+        authRef: command-exec
+        fileMaxBytes: 134217728
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
       # endpoint: https://command.example.com/mcp  # CONNECT target.
       # timeout: 30s

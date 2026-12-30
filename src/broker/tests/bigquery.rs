@@ -18,13 +18,16 @@ kind: VirtualMCPServer
 metadata: {name: bigquery-fixture}
 spec:
   backends:
-    - name: warehouse
-      kind: database
-      database:
-        dialect: bigquery
-        endpoint: http://127.0.0.1:1
-        database: fixture-project
-      auth: {mode: anonymous}
+    auths:
+      warehouse: {mode: anonymous}
+    static_services:
+      - name: warehouse
+        kind: database
+        database:
+          dialect: bigquery
+          endpoint: http://127.0.0.1:1
+          database: fixture-project
+        authRef: warehouse
   sqlAcls:
     - name: readonly
       expr: sql.verb == 'select' && sql.projections == ['id']

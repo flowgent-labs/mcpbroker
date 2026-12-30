@@ -12,56 +12,63 @@ spec:
     oidc:
       enabled: false
   backends:
-    - name: file-transfer
-      kind: api
-      api:
-        endpoint: http://mock-business-customer-api-service:8080
+    # tlss:
+      # file-transfer-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+      # private-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      file-transfer:
+        oidc:
+          enabled: false
+        # static: # Upstream credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      private:
+        oidc:
+          enabled: false
+        # static: # Upstream credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+    static_services:
+      - name: file-transfer
+        kind: api
+        api:
+          endpoint: http://mock-business-customer-api-service:8080
         # stripMeta: true  # Strip forwarded MCP metadata.
         # method: GET  # Raw HTTP default.
         # path: /healthz  # Raw HTTP default.
         # openapiPath: ./openapi/service.yaml
         # openapi:   # Inline OpenAPI document instead of openapiPath.
         # enableMcpSessionForward: true
-      tunnelRef: local
-      # tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      auth:
-        oidc:
-          enabled: false
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    - name: private
-      kind: api
-      api:
-        endpoint: http://mock-business-customer-api-service:8080
-        enableMcpSessionForward: false
+        tunnelRef: local
+        # tlsRef: file-transfer-tls
+        authRef: file-transfer
+      - name: private
+        kind: api
+        api:
+          endpoint: http://mock-business-customer-api-service:8080
+          enableMcpSessionForward: false
         # stripMeta: true  # Strip forwarded MCP metadata.
         # method: GET  # Raw HTTP default.
         # path: /healthz  # Raw HTTP default.
         # openapiPath: ./openapi/service.yaml
         # openapi:   # Inline OpenAPI document instead of openapiPath.
-      tunnelRef: local
-      # tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      auth:
-        oidc:
-          enabled: false
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
+        tunnelRef: local
+        # tlsRef: private-tls
+        authRef: private
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.

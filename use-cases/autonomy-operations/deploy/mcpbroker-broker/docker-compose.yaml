@@ -25,7 +25,12 @@ x-broker-fixture: &broker-fixture
             /fixtures/virtualmcpserver.yaml > "$$manifest"
         case "$${MCPBROKER_FIXTURE_PROFILE:-}" in
             gcp)
-                sed -i -e 's/command-exec/cloud-command/g' "$$manifest"
+                sed -i -E \
+                    -e 's/command-exec/cloud-command/g' \
+                    -e 's/\betl_(dev|sit|uat)\b/e2e_autonomy_operations_gcp_diagnostics_\1/g' "$$manifest"
+                ;;
+            clickhouse)
+                sed -i -E 's/\betl_(dev|sit|uat)\b/e2e_autonomy_operations_clickhouse_api_\1/g' "$$manifest"
                 ;;
             sonarqube)
                 sed -i \
@@ -58,11 +63,12 @@ services:
     <<: *broker-fixture
     environment:
       <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: clickhouse
       MCPBROKER__BROKER__PUBLIC_MCP_URL: http://clickhouse-query-mcp:8081/mcp
     volumes:
       - *broker-config
       - *relay-workspace-mount
-      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
   gcp-bq-query-mcp:
     <<: *broker-fixture
     environment:

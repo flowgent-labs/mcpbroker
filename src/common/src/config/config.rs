@@ -268,17 +268,38 @@ broker:
                     "MCPBROKER__RELAYER__TRANSPORT__CONNECT__SERVER_ENDPOINT",
                     "http://127.0.0.1:8091",
                 ),
-                ("MCPBROKER__RELAYER__BACKENDS__WEST__KIND", "relay"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__WEST__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__ALLOW_DYNAMIC_SERVICE_ROUTING",
+                    "true",
+                ),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__NAME",
+                    "west",
+                ),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__KIND",
+                    "relay",
+                ),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__ENDPOINT",
                     "https://relay.example.org/mcp",
                 ),
-                ("MCPBROKER__RELAYER__BACKENDS__SONAR__KIND", "api"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__SONAR__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__NAME",
+                    "sonar",
+                ),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__KIND",
+                    "api",
+                ),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__ENDPOINT",
                     "https://sonar.example.org/mcp",
                 ),
-                ("MCPBROKER__RELAYER__BACKENDS__SONAR__SECRET_REF", "123"),
+                (
+                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__SECRET_REF",
+                    "123",
+                ),
             ],
         )
         .unwrap();
@@ -308,9 +329,10 @@ broker:
             config.relayer.transport.connect.server_endpoint.as_deref(),
             Some("http://127.0.0.1:8091")
         );
-        assert!(config.relayer.backends.contains_key("west"));
+        assert!(config.relayer.backends.allow_dynamic_service_routing);
+        assert!(config.relayer.backends.static_services.contains_key("west"));
         assert!(matches!(
-            &config.relayer.backends["sonar"],
+            &config.relayer.backends.static_services["sonar"],
             super::super::RelayBackend::Api(backend) if backend.secret_ref == "123"
         ));
     }
@@ -345,9 +367,9 @@ broker:
             ("relayer: {transport: {type: file}}", "expected `FILE` or `CONNECT`"),
             ("relayer: {transport: {file: {encrypt_key: old}}}", "encrypt_key"),
             ("relayer: {transport: {file: {inbox_root_on_host: .}}}", "inbox_root_on_host"),
-            ("relayer: {backends: {x: {kind: api, endpoint: 'http://example.org', permissions: {}}}}", "permissions"),
-            ("relayer: {backends: {x: {kind: relay, endpoint: 'https://example.org', auth_header: Authorization}}}", "auth_header"),
-            ("relayer: {backends: {x: {kind: command, url: 'https://example.org'}}}", "url"),
+            ("relayer: {backends: {static_services: [{name: x, kind: api, endpoint: 'http://example.org', permissions: {}}]}}", "permissions"),
+            ("relayer: {backends: {static_services: [{name: x, kind: relay, endpoint: 'https://example.org', auth_header: Authorization}]}}", "auth_header"),
+            ("relayer: {backends: {static_services: [{name: x, kind: command, url: 'https://example.org'}]}}", "url"),
         ] {
             let error = parse(source, Scope::Runtime, &[]).err().expect("invalid configuration");
             assert!(error.to_string().contains(field), "{source}: {error:#}");

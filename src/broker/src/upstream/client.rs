@@ -41,6 +41,7 @@ struct RpcRelay {
     backend_ref: String,
     via: Vec<String>,
     strip_meta: bool,
+    endpoint: Option<String>,
 }
 
 pub(super) struct Backend {
@@ -108,6 +109,8 @@ impl HttpClient {
                                 backend_ref: peer.to_owned(),
                                 via: backend.via.clone(),
                                 strip_meta: backend.strip_meta.unwrap_or(true),
+                                endpoint: (!backend.endpoint.is_empty())
+                                    .then(|| backend.endpoint.clone()),
                             },
                         );
                     }
@@ -313,6 +316,13 @@ impl HttpClient {
             session = Some(transport.initialize("mcpbroker").await?);
             let id = json!(uuid::Uuid::new_v4());
             let mut request = JsonRpcRequest::tool_call(id.clone(), tool, Value::Object(arguments));
+            if let Some(endpoint) = self
+                .rpc_relays
+                .get(&spec.backend_ref)
+                .and_then(|relay| relay.endpoint.as_deref())
+            {
+                request.set_relay_endpoint(endpoint);
+            }
             if let Some(meta) = meta.filter(|_| !strip_meta) {
                 request.params["_meta"] = Value::Object(meta.clone());
             }

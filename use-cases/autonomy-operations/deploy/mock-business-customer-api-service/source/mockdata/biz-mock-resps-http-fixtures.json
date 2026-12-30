@@ -1,0 +1,17 @@
+{
+  "ok": {
+    "status": "ok"
+  },
+  "pong": {
+    "pong": true
+  },
+  "notFound": {
+    "error": "unknown fixture path"
+  },
+  "files": {
+    "downloadHex": "00017f80ff0a",
+    "badUpload": {
+      "error": "uploaded bytes did not match the fixture"
+    }
+  }
+}

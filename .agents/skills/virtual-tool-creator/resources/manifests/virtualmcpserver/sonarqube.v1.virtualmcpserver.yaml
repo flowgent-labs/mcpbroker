@@ -9,18 +9,8 @@ metadata:
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: sonarqube
-      kind: api
-      api:
-        endpoint: https://sonarqube.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-      tunnelRef: local
-      # tls:
+    # tlss:
+      # sonarqube-tls:
         # mode: TLS  # NONE, TLS or MTLS for a direct target.
         # certVerify: true  # CONNECT certificate verification.
         # caCert: ""
@@ -28,7 +18,8 @@ spec:
         # clientKeyEnv: ""
         # pskSecretEnv: ""  # FILE relay only.
         # serverName: ""  # Must match the target hostname.
-      auth:
+    auths:
+      sonarqube:
         oidc:
           enabled: false
           discoveryUrl: https://idp.example.com/.well-known/openid-configuration
@@ -38,6 +29,20 @@ spec:
         static:
           tokenEnv: SONARQUBE_TOKEN
           # header: Authorization  # Use Cookie for a cookie-only upstream.
+    static_services:
+      - name: sonarqube
+        kind: api
+        api:
+          endpoint: https://sonarqube.example.com
+        # stripMeta: true  # Strip forwarded MCP metadata.
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+        tunnelRef: local
+        # tlsRef: sonarqube-tls
+        authRef: sonarqube
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.

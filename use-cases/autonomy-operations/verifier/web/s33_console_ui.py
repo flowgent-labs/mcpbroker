@@ -276,9 +276,11 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         resource = yaml.safe_load(editor.input_value())
         description = "Read the revised customer settlement configuration"
         resource["metadata"]["annotations"]["mcpbroker.io/description"] = description
-        resource["spec"]["backends"].extend([
+        catalog = resource["spec"]["backends"]
+        catalog.setdefault("tlss", {})["relay"] = {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}
+        catalog["static_services"].extend([
             {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
-                 "tls": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}},
+                 "tlsRef": "relay"},
             {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
         ])
         resource["spec"]["virtualTools"] = [{"name": "relay_health_probe", "pipeline": [

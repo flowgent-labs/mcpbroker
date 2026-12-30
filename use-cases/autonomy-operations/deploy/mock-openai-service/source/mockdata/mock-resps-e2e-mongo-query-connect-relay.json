@@ -1,0 +1,62 @@
+{
+  "prompt_pattern": "Run the approved database query through mongo_find_documents_platdev\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the database tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Database tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the database tool catalog."
+    }
+  },
+  "tool_names": {
+    "mongo_find_documents_platdev": "database_mongo_find_documents_platdev"
+  },
+  "steps": [
+    {
+      "id": "e2e-query",
+      "tool": "mongo_find_documents_platdev",
+      "arguments": {
+        "collection": "e2e_autonomy_operations_mongo_customers",
+        "projection": [
+          "customer_id",
+          "display_name",
+          "status",
+          "version_id"
+        ],
+        "filter": {
+          "status": "active",
+          "version_id": {
+            "gte": 1
+          }
+        },
+        "order_columns": [
+          "version_id"
+        ],
+        "order_direction": "desc",
+        "limit": 3
+      },
+      "expect": [
+        {
+          "pattern": "Nguyen",
+          "message": "Missing expected record in mongo-query-connect-relay"
+        },
+        {
+          "pattern": "O'Reilly",
+          "message": "Missing expected record in mongo-query-connect-relay"
+        },
+        {
+          "pattern": "Perez",
+          "absent": true,
+          "message": "The filter returned an excluded record in mongo-query-connect-relay"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "MongoDB returned two active customer documents."
+  }
+}

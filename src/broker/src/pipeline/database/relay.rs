@@ -9,7 +9,7 @@ use mcpbroker_common::{
         url, Backend, BackendTls,
     },
 };
-use mcpbroker_relay::{TCP_TARGET_HEADER, TCP_UPGRADE};
+use mcpbroker_relay::{ConnectTunnel, TCP_TARGET_HEADER, TCP_UPGRADE};
 use reqwest::{header, StatusCode, Url};
 use rustls::pki_types::ServerName;
 use tokio::{
@@ -31,9 +31,22 @@ struct Listener {
     task: JoinHandle<()>,
 }
 
+enum RelayHop {
+    File {
+        bridge: Url,
+        target: String,
+    },
+    Connect {
+        tunnel: ConnectTunnel,
+        authority: String,
+    },
+}
+
+trait DatabaseWire: io::AsyncRead + io::AsyncWrite + Unpin + Send {}
+impl<T: io::AsyncRead + io::AsyncWrite + Unpin + Send> DatabaseWire for T {}
+
 struct Route {
-    bridge: Url,
-    target: String,
+    hop: RelayHop,
     client: reqwest::Client,
     auth: Credentials,
     tls: Option<(TlsConnector, ServerName<'static>)>,
@@ -50,19 +63,12 @@ impl DatabaseRelay {
         secrets: &Secrets,
     ) -> Result<Self> {
         let upstream = peer.relay_upstream()?;
-        let mut bridge = url(&upstream.endpoint)?;
-        let path = format!(
-            "{}/tcp/{}",
-            bridge.path().trim_end_matches('/'),
-            backend.name
-        );
-        bridge.set_path(&path);
+        let tunnel = peer.relay_tunnel()?;
         let client = reqwest::Client::builder()
             .http1_only()
             .no_proxy()
             .connect_timeout(settings.connect_timeout)
             .redirect(reqwest::redirect::Policy::none());
-        let client = peer.relay_tunnel()?.file_client(client, secrets)?.build()?;
         let secure = dialect.tls_enabled(&settings.endpoint, backend.tls.as_ref());
         let port = settings.endpoint.port().unwrap_or(match dialect {
             DatabaseDialect::Postgres => 5432,
@@ -78,10 +84,34 @@ impl DatabaseRelay {
         let tls = secure
             .then(|| database_tls(backend.tls.as_ref(), host.trim_matches(['[', ']']), secrets))
             .transpose()?;
+        let authority = format!("{host}:{port}");
+        let (hop, client) = if peer.uses_connect() {
+            (
+                RelayHop::Connect {
+                    tunnel: ConnectTunnel::new(tunnel, settings.connect_timeout, secrets)?,
+                    authority,
+                },
+                client.build()?,
+            )
+        } else {
+            let mut bridge = url(&upstream.endpoint)?;
+            let path = format!(
+                "{}/tcp/{}",
+                bridge.path().trim_end_matches('/'),
+                backend.name
+            );
+            bridge.set_path(&path);
+            (
+                RelayHop::File {
+                    bridge,
+                    target: format!("tcp://{authority}"),
+                },
+                tunnel.file_client(client, secrets)?.build()?,
+            )
+        };
         Ok(Self {
             route: Arc::new(Route {
-                bridge,
-                target: format!("tcp://{host}:{port}"),
+                hop,
                 client,
                 auth: Credentials::with_secrets(upstream.auth, secrets),
                 tls,
@@ -95,30 +125,33 @@ impl DatabaseRelay {
     }
 
     pub(super) async fn local(&self) -> Result<SocketAddr> {
-        let listener = self.local.get_or_try_init(|| async {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-            let address = listener.local_addr()?;
-            let route = self.route.clone();
-            let capacity = self.capacity;
-            let task = tokio::spawn(async move {
-                let mut connections = JoinSet::new();
-                loop {
-                    tokio::select! {
-                        incoming = listener.accept(), if connections.len() < capacity => {
-                            let Ok((socket, _)) = incoming else { break };
-                            let route = route.clone();
-                            connections.spawn(async move {
-                                if let Err(error) = route.forward(socket).await {
-                                    tracing::debug!(%error, "database FILE relay connection ended");
-                                }
-                            });
+        let listener = self
+            .local
+            .get_or_try_init(|| async {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+                let address = listener.local_addr()?;
+                let route = self.route.clone();
+                let capacity = self.capacity;
+                let task = tokio::spawn(async move {
+                    let mut connections = JoinSet::new();
+                    loop {
+                        tokio::select! {
+                            incoming = listener.accept(), if connections.len() < capacity => {
+                                let Ok((socket, _)) = incoming else { break };
+                                let route = route.clone();
+                                connections.spawn(async move {
+                                    if let Err(error) = route.forward(socket).await {
+                                        tracing::debug!(%error, "database relay connection ended");
+                                    }
+                                });
+                            }
+                            _ = connections.join_next(), if !connections.is_empty() => {}
                         }
-                        _ = connections.join_next(), if !connections.is_empty() => {}
                     }
-                }
-            });
-            Ok::<_, anyhow::Error>(Listener { address, task })
-        }).await?;
+                });
+                Ok::<_, anyhow::Error>(Listener { address, task })
+            })
+            .await?;
         Ok(listener.address)
     }
 }
@@ -131,27 +164,40 @@ impl Drop for Listener {
 
 impl Route {
     async fn forward(&self, mut local: TcpStream) -> Result<()> {
-        let http = async {
-            let response = self
-                .client
-                .post(self.bridge.clone())
-                .headers(self.auth.headers(&self.client).await?)
-                .header(header::CONNECTION, "upgrade")
-                .header(header::UPGRADE, TCP_UPGRADE)
-                .header(TCP_TARGET_HEADER, &self.target)
-                .send()
-                .await?;
-            ensure!(
-                response.status() == StatusCode::SWITCHING_PROTOCOLS
-                    && response
-                        .headers()
-                        .get(header::UPGRADE)
-                        .is_some_and(|value| value == TCP_UPGRADE),
-                "database FILE relay rejected the connection"
-            );
-            Ok::<_, anyhow::Error>(response.upgrade().await?)
+        let mut headers = self.auth.headers(&self.client).await?;
+        let mut wire: Box<dyn DatabaseWire> = match &self.hop {
+            RelayHop::Connect { tunnel, authority } => {
+                let authorization = headers.remove(header::AUTHORIZATION);
+                ensure!(
+                    headers.is_empty(),
+                    "database CONNECT auth requires the Authorization header"
+                );
+                Box::new(tunnel.open(authority, authorization).await?)
+            }
+            RelayHop::File { bridge, target } => {
+                let upgrade = async {
+                    let response = self
+                        .client
+                        .post(bridge.clone())
+                        .headers(headers)
+                        .header(header::CONNECTION, "upgrade")
+                        .header(header::UPGRADE, TCP_UPGRADE)
+                        .header(TCP_TARGET_HEADER, target)
+                        .send()
+                        .await?;
+                    ensure!(
+                        response.status() == StatusCode::SWITCHING_PROTOCOLS
+                            && response
+                                .headers()
+                                .get(header::UPGRADE)
+                                .is_some_and(|value| value == TCP_UPGRADE),
+                        "database FILE relay rejected the connection"
+                    );
+                    Ok::<_, anyhow::Error>(response.upgrade().await?)
+                };
+                Box::new(tokio::time::timeout(self.connect_timeout, upgrade).await??)
+            }
         };
-        let mut wire = tokio::time::timeout(self.connect_timeout, http).await??;
         if let Some((tls, name)) = &self.tls {
             let handshake = async {
                 if self.postgres {

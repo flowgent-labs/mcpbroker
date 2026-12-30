@@ -193,7 +193,7 @@
     "deployer": "kubernetes"
   },
   {
-    "id": "native-database-queries",
+    "id": "postgres-query-connect-relay",
     "number": "34",
     "verifier": "verifier.virtualmcpserver.s34_database_queries.E2ES34DatabaseQueriesVerifier",
     "deployer": "kubernetes",
@@ -214,14 +214,14 @@
     "default": false
   },
   {
-    "id": "file-relay-clickhouse-query",
+    "id": "clickhouse-api-query-file-relay",
     "number": "37",
     "verifier": "verifier.virtualmcpserver.s37_file_relay_clickhouse.E2ES37FileRelayClickHouseVerifier",
     "deployer": "kubernetes",
     "default": false
   },
   {
-    "id": "file-relay-native-database-queries",
+    "id": "clickhouse-native-query-file-relay",
     "number": "38",
     "verifier": "verifier.virtualmcpserver.s38_file_relay_native_databases.E2ES38FileRelayNativeDatabasesVerifier",
     "deployer": "kubernetes",
@@ -231,6 +231,13 @@
     "id": "vms-secret-delivery",
     "number": "39",
     "verifier": "verifier.virtualmcpserver.s39_vms_secrets.E2ES39VmsSecretsVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "mongo-query-connect-relay",
+    "number": "40",
+    "verifier": "verifier.virtualmcpserver.s40_mongo_connect_relay.E2ES40MongoConnectRelayVerifier",
     "deployer": "kubernetes",
     "default": false
   }

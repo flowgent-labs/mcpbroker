@@ -57,6 +57,23 @@ impl RpcError {
 }
 
 impl JsonRpcRequest {
+    pub fn set_relay_endpoint(&mut self, endpoint: &str) {
+        self.extensions
+            .insert("_mcpbrokerEndpoint".into(), json!(endpoint));
+    }
+
+    pub fn take_relay_endpoint(&mut self) -> Result<Option<String>, RpcError> {
+        self.extensions
+            .remove("_mcpbrokerEndpoint")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| RpcError::new(-32602, "invalid dynamic service endpoint"))
+            })
+            .transpose()
+    }
+
     // This carrier only exists between the two readers of a file mailbox.
     pub fn set_relay_trace(&mut self, headers: &axum::http::HeaderMap) {
         let carrier: Map<String, Value> = ["traceparent", "tracestate"]

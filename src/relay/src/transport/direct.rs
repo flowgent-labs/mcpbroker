@@ -19,6 +19,7 @@ use tokio_rustls::{
     rustls::{self, pki_types::ServerName},
     TlsConnector,
 };
+use tracing::Instrument as _;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RPC: usize = 4 * 1024 * 1024;
@@ -59,23 +60,42 @@ pub(crate) async fn bridge(
     let Ok(mut downstream) = result else {
         return (StatusCode::BAD_GATEWAY, "CONNECT upstream unavailable").into_response();
     };
+    let authority = request_authority(&request);
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
-        if let Ok(stream) = upgrade.await {
-            let mut inbound = TokioIo::new(stream);
-            let result = match framing {
-                Framing::Raw => tokio::io::copy_bidirectional(&mut inbound, &mut downstream)
-                    .await
-                    .map(|_| ())
-                    .map_err(anyhow::Error::from),
-                Framing::ToPeer => super::frame::copy_tcp(inbound, downstream).await,
-                Framing::FromPeer => super::frame::copy_tcp(downstream, inbound).await,
-            };
-            if let Err(error) = result {
-                tracing::debug!(%error, "CONNECT relay stream closed");
+    let span = tracing::debug_span!(
+        "relay.connect",
+        authority = authority.as_deref().unwrap_or_default()
+    );
+    tokio::spawn(
+        async move {
+            if let Ok(stream) = upgrade.await {
+                let mut inbound = TokioIo::new(stream);
+                let result = match framing {
+                    Framing::Raw => tokio::io::copy_bidirectional(&mut inbound, &mut downstream)
+                        .await
+                        .map(|_| ())
+                        .map_err(anyhow::Error::from),
+                    Framing::ToPeer => super::frame::copy_tcp(inbound, downstream)
+                        .await
+                        .map(|_| ()),
+                    Framing::FromPeer => super::frame::copy_tcp(downstream, inbound).await.map(
+                        |(response_bytes, request_bytes)| {
+                            tracing::debug!(
+                                ?authority,
+                                request_bytes,
+                                response_bytes,
+                                "CONNECT relay TCP bytes transferred"
+                            );
+                        },
+                    ),
+                };
+                if let Err(error) = result {
+                    tracing::debug!(%error, "CONNECT relay stream closed");
+                }
             }
         }
-    });
+        .instrument(span),
+    );
     StatusCode::OK.into_response()
 }
 
@@ -122,6 +142,18 @@ impl DirectProxy {
             .timeout(timeout)
             .build()?;
         Ok(Self { peer, client, tls })
+    }
+
+    fn for_tunnel(
+        tunnel: &RelayTunnel,
+        timeout: Duration,
+        secrets: &mcpbroker_common::config::Secrets,
+    ) -> Result<Self> {
+        tunnel.validate()?;
+        let tls = (tunnel.tls.mode != TunnelTlsMode::None)
+            .then(|| tls_connector(&tunnel.tls, secrets))
+            .transpose()?;
+        Self::with_connector(url(tunnel.endpoint())?, tls, timeout)
     }
 
     pub(crate) async fn handle(&self, request: Request) -> Response {
@@ -230,6 +262,42 @@ impl DirectProxy {
     }
 }
 
+/// Opens a framed relay CONNECT tunnel and exposes a raw bidirectional byte stream.
+pub struct ConnectTunnel {
+    proxy: DirectProxy,
+    timeout: Duration,
+}
+
+impl ConnectTunnel {
+    pub fn new(
+        tunnel: &RelayTunnel,
+        timeout: Duration,
+        secrets: &mcpbroker_common::config::Secrets,
+    ) -> Result<Self> {
+        Ok(Self {
+            proxy: DirectProxy::for_tunnel(tunnel, timeout, secrets)?,
+            timeout,
+        })
+    }
+
+    pub async fn open(
+        &self,
+        authority: &str,
+        authorization: Option<header::HeaderValue>,
+    ) -> Result<tokio::io::DuplexStream> {
+        let framed =
+            tokio::time::timeout(self.timeout, self.proxy.connect(authority, authorization))
+                .await??;
+        let (local, raw) = tokio::io::duplex(super::frame::TCP_CHUNK_BYTES);
+        tokio::spawn(async move {
+            if let Err(error) = super::frame::copy_tcp(raw, framed).await {
+                tracing::debug!(%error, "database CONNECT stream closed");
+            }
+        });
+        Ok(local)
+    }
+}
+
 /// Local HTTP proxy for the Broker's HTTPS client, with framed streams on the relay hop.
 pub struct ConnectProxy {
     address: SocketAddr,
@@ -243,11 +311,7 @@ impl ConnectProxy {
         timeout: Duration,
         secrets: &mcpbroker_common::config::Secrets,
     ) -> Result<Self> {
-        tunnel.validate()?;
-        let tls = (tunnel.tls.mode != TunnelTlsMode::None)
-            .then(|| tls_connector(&tunnel.tls, secrets))
-            .transpose()?;
-        let proxy = DirectProxy::with_connector(url(tunnel.endpoint())?, tls, timeout)?;
+        let proxy = DirectProxy::for_tunnel(tunnel, timeout, secrets)?;
         let host = destination
             .host_str()
             .context("CONNECT destination has no host")?;
