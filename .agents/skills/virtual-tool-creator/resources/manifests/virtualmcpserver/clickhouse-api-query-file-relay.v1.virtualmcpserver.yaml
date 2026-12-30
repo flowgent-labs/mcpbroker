@@ -90,7 +90,7 @@ spec:
   virtualTools:
     - &clickhouse_columns
       name: clickhouse_select_columns_platdev
-      description: List the columns, types, and defaults for a table in an approved ClickHouse database.
+      description: List column names, types, and defaults for a ClickHouse table in platdev via the MCP API.
       annotations: &read_only
         readOnlyHint: true
       inputSchema: &clickhouse_columns_schema
@@ -137,7 +137,7 @@ spec:
             expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'
     - &clickhouse_group
       name: clickhouse_select_group_platdev
-      description: Count rows grouped by selected columns in an approved ClickHouse database.
+      description: Count matching ClickHouse rows by selected columns in platdev via the MCP API.
       annotations: *read_only
       inputSchema: &clickhouse_group_schema
         type: object
@@ -228,7 +228,7 @@ spec:
         - *result
     - &clickhouse_top
       name: clickhouse_select_top_platdev
-      description: Read matching rows from any approved ClickHouse table with bounded results and configurable ordering.
+      description: Read a limited set of filtered and sorted ClickHouse rows in platdev via the MCP API.
       annotations: *read_only
       inputSchema: &clickhouse_top_schema
         type: object
@@ -261,6 +261,7 @@ spec:
 
     - <<: *clickhouse_columns
       name: clickhouse_select_columns_platsit
+      description: List column names, types, and defaults for a ClickHouse table in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_columns_schema
         properties:
@@ -279,6 +280,7 @@ spec:
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platsit
+      description: Count matching ClickHouse rows by selected columns in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_group_schema
         properties:
@@ -290,6 +292,7 @@ spec:
         - *result
     - <<: *clickhouse_top
       name: clickhouse_select_top_platsit
+      description: Read a limited set of filtered and sorted ClickHouse rows in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_top_schema
         properties:
@@ -302,6 +305,7 @@ spec:
 
     - <<: *clickhouse_columns
       name: clickhouse_select_columns_platuat
+      description: List column names, types, and defaults for a ClickHouse table in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_columns_schema
         properties:
@@ -320,6 +324,7 @@ spec:
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platuat
+      description: Count matching ClickHouse rows by selected columns in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_group_schema
         properties:
@@ -331,6 +336,7 @@ spec:
         - *result
     - <<: *clickhouse_top
       name: clickhouse_select_top_platuat
+      description: Read a limited set of filtered and sorted ClickHouse rows in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_top_schema
         properties:

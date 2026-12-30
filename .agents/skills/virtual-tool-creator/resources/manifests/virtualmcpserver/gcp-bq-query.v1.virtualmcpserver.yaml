@@ -71,7 +71,7 @@ spec:
         authRef: command-exec
   virtualTools:
     - name: gcp_bq_select_ddl
-      description: Read one BigQuery table's metadata and DDL without executing the returned DDL.
+      description: Read BigQuery table metadata and its CREATE statement for one table in the selected dataset.
       annotations: &id001
         readOnlyHint: true
       inputSchema:
@@ -146,7 +146,7 @@ spec:
               elif (.stdout | type) != "array" then error("expected a JSON array from BigQuery")
               else .stdout end
     - name: gcp_bq_select_group
-      description: Count matching rows grouped by selected columns with configurable ordering.
+      description: Count matching BigQuery rows by selected columns in one table, with optional filters and sorting.
       annotations: *id001
       inputSchema:
         type: object
@@ -259,7 +259,7 @@ spec:
             parse: json
         - *id006
     - name: gcp_bq_select_top
-      description: Read matching rows from a selected table with bounded results and configurable ordering.
+      description: Read selected BigQuery table columns with optional filters, sorting, and a row limit.
       annotations: *id001
       inputSchema:
         type: object

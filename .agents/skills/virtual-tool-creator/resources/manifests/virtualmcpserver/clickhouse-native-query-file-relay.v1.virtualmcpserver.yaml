@@ -101,7 +101,7 @@ spec:
   virtualTools:
     - &describe
       name: clickhouse_native_select_columns_platdev
-      description: List column names and types for an approved ClickHouse table.
+      description: List column names and types for a ClickHouse table in platdev via the native database connection.
       annotations: &read_only
         readOnlyHint: true
       inputSchema:
@@ -149,7 +149,7 @@ spec:
             expr: '.rows'
     - &select
       name: clickhouse_native_select_top_platdev
-      description: Read selected columns and filter recent rows from an approved ClickHouse table.
+      description: Read selected columns from ClickHouse in platdev with equality filters, sorting, and a row limit.
       annotations: *read_only
       inputSchema:
         type: object
@@ -212,6 +212,7 @@ spec:
         - *return_rows
     - <<: *describe
       name: clickhouse_native_select_columns_platsit
+      description: List column names and types for a ClickHouse table in platsit via the native database connection.
       pipeline:
         - *columns_sql
         - <<: *columns_query
@@ -221,6 +222,7 @@ spec:
         - *return_rows
     - <<: *select
       name: clickhouse_native_select_top_platsit
+      description: Read selected columns from ClickHouse in platsit with equality filters, sorting, and a row limit.
       pipeline:
         - *rows_sql
         - <<: *rows_query
@@ -230,6 +232,7 @@ spec:
         - *return_rows
     - <<: *describe
       name: clickhouse_native_select_columns_platuat
+      description: List column names and types for a ClickHouse table in platuat via the native database connection.
       pipeline:
         - *columns_sql
         - <<: *columns_query
@@ -239,6 +242,7 @@ spec:
         - *return_rows
     - <<: *select
       name: clickhouse_native_select_top_platuat
+      description: Read selected columns from ClickHouse in platuat with equality filters, sorting, and a row limit.
       pipeline:
         - *rows_sql
         - <<: *rows_query

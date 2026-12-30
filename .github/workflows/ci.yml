@@ -1,23 +1,47 @@
 name: Pull Request
+run-name: ${{ github.event.action == 'edited' && !github.event.changes.title && 'PR metadata only' || format('PR {0}', github.event.pull_request.number) }}
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
-  group: mcpbroker-pr-${{ github.event.pull_request.number }}
+  group: ${{ github.event.action == 'edited' && !github.event.changes.title && format('mcpbroker-pr-metadata-{0}', github.run_id) || format('mcpbroker-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 env:
   RUNTIME_IMAGE: ghcr.io/${{ github.repository }}
-  FIXTURE_IMAGE: ghcr.io/${{ github.repository }}-fixtures
   MCPBROKER_E2E_DOCKER_CONTEXT: default
   MCPBROKER_E2E_KUBE_CONTEXT: default
 
 jobs:
+  classify:
+    name: Classify PR title
+    if: github.event.action != 'edited' || github.event.changes.title
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      level: ${{ steps.title.outputs.level }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          level=$(bash .github/scripts/release-level.sh "$PR_TITLE")
+          echo "level=$level" >> "$GITHUB_OUTPUT"
+          echo "Release level: $level" >> "$GITHUB_STEP_SUMMARY"
+
   build-and-test:
     name: Build and test
+    needs: classify
+    if: needs.classify.outputs.level != 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -111,25 +135,11 @@ jobs:
           outputs: type=image,name=${{ env.RUNTIME_IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=mcpbroker-amd64
           cache-to: type=gha,mode=max,scope=mcpbroker-amd64,ignore-error=true
-      - name: Publish amd64 E2E fixture image
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          target: fixtures
-          platforms: linux/amd64
-          provenance: false
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
-          push: true
-          tags: ${{ env.FIXTURE_IMAGE }}:${{ steps.versions.outputs.dirty_tag }}
-          cache-from: type=gha,scope=mcpbroker-amd64
 
   build-arm64:
     name: Build arm64 runtime
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: classify
+    if: needs.classify.outputs.level != 'none' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -207,7 +217,7 @@ jobs:
       packages: read
     env:
       MCP_BROKER_IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build-and-test.outputs.dirty_tag }}
-      MCP_BROKER_FIXTURE_IMAGE: ghcr.io/${{ github.repository }}-fixtures:${{ needs.build-and-test.outputs.dirty_tag }}
+      MCP_BROKER_FIXTURE_IMAGE: mcpbroker-fixtures:ci
       COMPOSE_PROJECT_NAME: mcpbroker-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
@@ -225,10 +235,14 @@ jobs:
       - name: Load the tested images
         run: |
           python -m pip install -r use-cases/autonomy-operations/requirements.txt
-          images=$(python use-cases/autonomy-operations/verifier/context.py mcpbroker mcpbroker-fixtures keycloak clickhouse clickhouse-mcp)
+          images=$(python use-cases/autonomy-operations/verifier/context.py mcpbroker keycloak clickhouse clickhouse-mcp)
           while IFS= read -r image; do
             docker pull "$image"
           done <<< "$images"
+      - name: Prepare a local Compose fixture image
+        run: |
+          docker build --pull=false --target fixtures --file deploy/docker/Dockerfile \
+            --build-arg "FIXTURE_BASE_IMAGE=$MCP_BROKER_IMAGE" --tag "$MCP_BROKER_FIXTURE_IMAGE" .
       - name: Run every Docker verifier
         run: bash .github/scripts/e2e.sh docker
       - uses: actions/upload-artifact@v4
@@ -347,8 +361,8 @@ jobs:
 
   comment-final:
     name: Report PR CI result
-    needs: [build-and-test, build-arm64, publish-dirty, e2e-docker, e2e-kubernetes]
-    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [classify, build-and-test, build-arm64, publish-dirty, e2e-docker, e2e-kubernetes]
+    if: always() && needs.classify.result != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: read

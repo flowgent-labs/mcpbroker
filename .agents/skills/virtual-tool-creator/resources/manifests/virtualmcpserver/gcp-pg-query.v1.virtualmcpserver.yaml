@@ -71,7 +71,7 @@ spec:
         authRef: command-exec
   virtualTools:
     - name: gcp_pg_select_columns
-      description: List the columns, types, nullability and defaults of a Cloud SQL PostgreSQL table.
+      description: List Cloud SQL PostgreSQL column types, nullability, and defaults through a BigQuery connection.
       annotations: &id002
         readOnlyHint: true
       inputSchema:
@@ -155,7 +155,7 @@ spec:
               elif (.stdout | type) != "array" then error("expected a JSON array from PostgreSQL")
               else .stdout end
     - name: gcp_pg_select_group
-      description: Count matching rows grouped by selected columns with configurable ordering.
+      description: Count matching Cloud SQL PostgreSQL rows by selected columns through a BigQuery connection.
       annotations: *id002
       inputSchema:
         type: object
@@ -278,7 +278,7 @@ spec:
             parse: json
         - *id006
     - name: gcp_pg_select_top
-      description: Read matching rows from a selected table with bounded results and configurable ordering.
+      description: Read filtered and sorted Cloud SQL PostgreSQL rows through a BigQuery connection, up to the specified limit.
       annotations: *id002
       inputSchema:
         type: object

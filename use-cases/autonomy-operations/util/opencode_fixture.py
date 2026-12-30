@@ -30,11 +30,22 @@ class OpenCodeFixture:
     @staticmethod
     def save_wire_log(log, event, destination):
         records = []
+        chunks = []
+        next_offset = 0
         for line in log.splitlines():
             if line.startswith("{"):
                 item = json.loads(line)
                 if item.get("event") == event:
-                    records.append(item)
+                    if item["offset"] != next_offset:
+                        raise ValueError(f"Incomplete {event} log near offset {next_offset}")
+                    chunks.append(item["payload"])
+                    next_offset += len(item["payload"])
+                    if item["last"]:
+                        records.append(json.loads("".join(chunks)))
+                        chunks.clear()
+                        next_offset = 0
+        if chunks:
+            raise ValueError(f"Unterminated {event} log record")
         destination.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in records))
         return records
 

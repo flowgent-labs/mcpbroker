@@ -90,7 +90,7 @@ spec:
   virtualTools:
     - &mongo_collections
       name: mongo_list_collections_platdev
-      description: List collections and views visible to the configured role within the approved collection scope.
+      description: List MongoDB collections and views visible to the approved read role in platdev.
       annotations: &read_only
         readOnlyHint: true
       inputSchema:
@@ -126,7 +126,7 @@ spec:
 
     - &mongo_find
       name: mongo_find_documents_platdev
-      description: Find matching documents with optional field selection and sorted pagination.
+      description: Find matching MongoDB documents in a named platdev collection with projection and sorted pagination.
       annotations: *read_only
       inputSchema:
         type: object
@@ -224,6 +224,7 @@ spec:
 
     - <<: *mongo_collections
       name: mongo_list_collections_platsit
+      description: List MongoDB collections and views visible to the approved read role in platsit.
       pipeline:
         - <<: *mongo_collections_step
           spec:
@@ -232,6 +233,7 @@ spec:
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platsit
+      description: Find matching MongoDB documents in a named platsit collection with projection and sorted pagination.
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step
@@ -242,6 +244,7 @@ spec:
 
     - <<: *mongo_collections
       name: mongo_list_collections_platuat
+      description: List MongoDB collections and views visible to the approved read role in platuat.
       pipeline:
         - <<: *mongo_collections_step
           spec:
@@ -250,6 +253,7 @@ spec:
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platuat
+      description: Find matching MongoDB documents in a named platuat collection with projection and sorted pagination.
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step

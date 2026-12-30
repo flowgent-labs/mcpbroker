@@ -11,7 +11,7 @@ Build a complete `mcpbroker.io/v1` `VirtualMCPServer` manifest or extend the use
 
 1. Determine the requested inputs, output shape, dependencies, and execution environment. Read the manifest's `spec.nativeTools` before referencing a native tool. For an existing MCP endpoint, use its tool catalog to verify names and schemas. Keep operation names and targets fixed in the manifest.
 2. For a new workflow, map each operation and its data dependencies before writing the pipeline. For a script translation, identify its API calls, transformations, loop boundaries, and exit conditions. Use [Bash-to-pipeline patterns](references/bash-to-pipeline-mapping.md) for translation.
-3. Define a bounded object `inputSchema` before `pipeline` on each new virtual tool. Use `additionalProperties: false`, typed values, enums for approved targets, and length, pattern, or numeric bounds for dynamic values.
+3. Describe each virtual tool in one sentence. State what it does, which target it applies to, and what it returns when that helps the caller choose. Distinguish tools with similar names, especially across environments and between inspection and write operations. Define a bounded object `inputSchema` before `pipeline`. Use `additionalProperties: false`, typed values, enums for approved targets, and length, pattern, or numeric bounds for dynamic values.
 4. Validate the manifest against the repository schema. The repository's `cargo test --workspace --locked` checks the bundled manifests, backend references, and runtime contracts. For a requested runtime check, use `mcpbroker broker --manifest <path>` and exercise `tools/list` and `tools/call` with appropriate fixtures.
 
 ## Pipeline Semantics

@@ -53,9 +53,7 @@ spec:
   virtualTools:
     - name: get_newcode_issues
       enabled: true
-      description: |
-        Get compact PR new-code findings for AI agents: Sonar issues, uncovered
-        source lines and conditions, plus duplication metrics by file.
+      description: Inspect SonarQube new-code issues, uncovered lines and conditions, and duplication for a pull request.
       inputSchema:
         type: object
         required:
@@ -572,10 +570,7 @@ spec:
               }
     - name: get_overall_issues
       enabled: true
-      description: |
-        Get all open issues for a project on a branch, optionally filtered
-        by source file path. Returns minimal fields + code snippet lines
-        to conserve AI agent tokens.
+      description: List open SonarQube issues and source snippets on a branch, with optional file and new-code filters.
       inputSchema:
         type: object
         required:

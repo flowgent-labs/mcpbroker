@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import sys
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
@@ -66,8 +67,14 @@ class McpWire(BaseHTTPRequestHandler):
             if "response" in record:
                 record["response"]["body"] = self.json_or_text(captured)
             record["durationMs"] = round((monotonic() - started) * 1000, 2)
+            payload = json.dumps(record)
             with self.lock:
-                print(json.dumps(record, ensure_ascii=True), flush=True)
+                # Keep each CRI log line well below the container log record limit.
+                for offset in range(0, len(payload), 1500):
+                    line = {"event": "mcp_http", "offset": offset, "payload": payload[offset:offset + 1500],
+                            "last": offset + 1500 >= len(payload)}
+                    sys.stdout.write(json.dumps(line) + "\n")
+                    sys.stdout.flush()
 
     do_GET = forward
     do_POST = forward

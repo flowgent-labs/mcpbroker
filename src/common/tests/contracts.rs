@@ -8,6 +8,36 @@ use mcpbroker_common::{
 use serde_json::json;
 
 #[test]
+fn catalog_virtual_tools_describe_their_operations() {
+    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver");
+    for entry in std::fs::read_dir(catalog).unwrap() {
+        let path = entry.unwrap().path();
+        if !path
+            .to_string_lossy()
+            .ends_with(".v1.virtualmcpserver.yaml")
+        {
+            continue;
+        }
+        let mut document: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        document.apply_merge().unwrap();
+        if let Some(tools) = document["spec"]["virtualTools"].as_sequence() {
+            for tool in tools {
+                assert!(
+                    tool["description"]
+                        .as_str()
+                        .is_some_and(|description| !description.trim().is_empty()),
+                    "{}: virtual tool {:?} needs a description",
+                    path.display(),
+                    tool["name"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn example_and_configuration_match_the_public_contract() {
     let config_source = include_str!("../../../etc/mcpbroker.yaml");
     let mut config_file = tempfile::NamedTempFile::new().unwrap();

@@ -311,8 +311,8 @@ spec:
         - *id006
 
     - name: k8s_flink_deployment_apply
-      description: Apply one Base64-encoded application-mode FlinkDeployment manifest in an approved lifecycle namespace.
       enabled: false
+      description: Create or update one application-mode FlinkDeployment from a reviewed Base64 manifest in an approved lifecycle namespace.
       annotations: &mutating
         readOnlyHint: false
         destructiveHint: true
@@ -419,8 +419,8 @@ spec:
             from: $result
 
     - name: k8s_flink_deployment_delete
-      description: Request deletion of a named application-mode FlinkDeployment in an approved lifecycle namespace.
       enabled: false
+      description: Request deletion of a named FlinkDeployment in an approved lifecycle namespace.
       annotations: *mutating
       inputSchema:
         type: object

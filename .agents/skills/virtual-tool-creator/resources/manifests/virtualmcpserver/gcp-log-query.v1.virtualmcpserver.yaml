@@ -71,7 +71,7 @@ spec:
         authRef: command-exec
   virtualTools:
     - name: gcp_log_query
-      description: Query Cloud Logging by UTC time range, optional resource, workload and CI filters, and a keyword; return a TFS artifact address.
+      description: Export matching Cloud Logging entries by UTC time, resource, or CI filters and return structured artifact metadata.
       inputSchema: &gcp_log_input
         type: object
         required: [project_id, account]
@@ -315,7 +315,7 @@ spec:
             from: $logs
             expr: '{exit_code, artifact}'
     - name: gcp_log_download
-      description: Download Cloud Logging entries through the command relay and return the TFS download address.
+      description: Export matching Cloud Logging entries and return a download link to the result file.
       inputSchema: *gcp_log_input
       pipeline:
         - *build_query

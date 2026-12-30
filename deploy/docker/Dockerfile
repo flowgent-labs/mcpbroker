@@ -1,6 +1,7 @@
 ARG RUST_IMAGE=rust:1.99.1-bookworm
 ARG NODE_IMAGE=node:22-bookworm-slim
 ARG RUNTIME_IMAGE=debian:bookworm-slim
+ARG FIXTURE_BASE_IMAGE=broker-runtime
 
 FROM ${RUST_IMAGE} AS broker-build
 ARG CARGO_BUILD_JOBS=2
@@ -40,7 +41,7 @@ USER 65532:65532
 ENTRYPOINT ["mcpbroker"]
 CMD ["broker", "--manifest", "etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"]
 
-FROM broker-runtime AS fixtures
+FROM ${FIXTURE_BASE_IMAGE} AS fixtures
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssl python3 \

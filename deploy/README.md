@@ -251,9 +251,11 @@ For changes to the application schema or installed CRD, follow the chart's [CRD 
 
 ## CI and release
 
-The [Pull Request workflow](../.github/workflows/ci.yml) runs the Rust, web and model fixture checks. It publishes SHA-scoped development images and a Helm chart for same-repository PRs, then runs every Docker Compose and Kubernetes verifier against those artifacts. The runtime image includes the Web console and is published for `linux/amd64` and `linux/arm64`. The separate fixture image supports the Compose test jobs.
+The PR title determines whether CI builds and tests the change and which version the merge releases. `refactor:` bumps major, `feat:` bumps minor, and `fix:` or `revert:` bumps patch. Scoped titles such as `fix(relay):` follow the same rules. All other titles, including `docs:`, `chore:` and `ci:`, skip builds, packaging and E2E. [Pull Request workflow](../.github/workflows/ci.yml)
 
-On merge, the [Release workflow](../.github/workflows/release.yml) verifies that the merged tree matches the successful PR build. It promotes the tested runtime manifests to the versioned and `latest` tags, repackages the tested chart as `mcpbroker-charts`, and attaches its archive to the GitHub release. Release cleanup is scoped to the merged PR's development tags. The workflow bumps the major version for `refactor:` PR titles, the minor version for `feat:`, and the patch version for other titles.
+For release-eligible PRs, CI runs the Rust, web and model fixture checks. Same-repository PRs publish a SHA-scoped runtime image for `linux/amd64` and `linux/arm64` and a Helm chart, then run the Docker Compose and Kubernetes verifiers. The Compose job builds its fixture image locally from the tested runtime image.
+
+On a release-eligible merge, the workflow verifies the merged tree and the successful checks for the PR head. It promotes that runtime to the versioned and `latest` tags, publishes the tested chart under the release version, and attaches its archive to the GitHub release. Cleanup deletes dirty image and chart versions for the merged PR, abandoned PRs, and older merges that already released or skipped release. It also removes the retired `mcpbroker-fixtures` GitHub package. [Release workflow](../.github/workflows/release.yml)
 
 ## Console operations and telemetry queries
 

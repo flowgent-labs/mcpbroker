@@ -53,8 +53,7 @@ spec:
         requestTimeout: 60s
   virtualTools:
     - name: get_scan_all_issues_recommends
-      description: |
-        Retrieve policy violations and Open security vulnerabilities for a scan, then enrich affected components with remediation suggestions.
+      description: Get Sonatype IQ policy violations, security vulnerabilities, and remediation suggestions for a named scan.
       annotations:
         readOnlyHint: true
         destructiveHint: false

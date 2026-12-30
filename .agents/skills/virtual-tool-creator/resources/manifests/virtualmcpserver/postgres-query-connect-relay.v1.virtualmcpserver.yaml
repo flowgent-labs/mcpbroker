@@ -98,7 +98,7 @@ spec:
   virtualTools:
     - &postgres_tables
       name: postgres_list_tables_platdev
-      description: List tables and views visible to the configured read-only role in an approved schema.
+      description: List visible PostgreSQL tables and views in the selected platdev schema.
       annotations: &read_only
         readOnlyHint: true
       inputSchema:
@@ -151,7 +151,7 @@ spec:
             expr: '.rows'
     - &postgres_describe
       name: postgres_describe_table_platdev
-      description: Inspect column order, data types, nullability, and defaults for a visible table or view.
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platdev.
       annotations: *read_only
       inputSchema:
         type: object
@@ -178,7 +178,7 @@ spec:
         - *return_rows
     - &postgres_rows
       name: postgres_select_rows_platdev
-      description: Read rows from an approved table or view with column selection, filters, and sorted pagination.
+      description: Read selected columns from a PostgreSQL table or view in platdev with filters and sorted pagination.
       annotations: *read_only
       inputSchema:
         type: object
@@ -293,6 +293,7 @@ spec:
 
     - <<: *postgres_tables
       name: postgres_list_tables_platsit
+      description: List visible PostgreSQL tables and views in the selected platsit schema.
       pipeline:
         - *postgres_list_request
         - &catalog_platsit
@@ -303,12 +304,14 @@ spec:
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platsit
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platsit.
       pipeline:
         - *postgres_describe_request
         - *catalog_platsit
         - *return_rows
     - <<: *postgres_rows
       name: postgres_select_rows_platsit
+      description: Read selected columns from a PostgreSQL table or view in platsit with filters and sorted pagination.
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step
@@ -319,6 +322,7 @@ spec:
 
     - <<: *postgres_tables
       name: postgres_list_tables_platuat
+      description: List visible PostgreSQL tables and views in the selected platuat schema.
       pipeline:
         - *postgres_list_request
         - &catalog_platuat
@@ -329,12 +333,14 @@ spec:
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platuat
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platuat.
       pipeline:
         - *postgres_describe_request
         - *catalog_platuat
         - *return_rows
     - <<: *postgres_rows
       name: postgres_select_rows_platuat
+      description: Read selected columns from a PostgreSQL table or view in platuat with filters and sorted pagination.
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step

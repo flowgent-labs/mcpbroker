@@ -53,8 +53,7 @@ spec:
   virtualTools:
     - name: find_maven_any_version
       enabled: true
-      description: |
-        Resolve up to five recent versions for a Maven artifact in the selected repository.
+      description: Find up to five recent versions of a Maven artifact in the selected Nexus repository.
       annotations:
         readOnlyHint: true
         destructiveHint: false
