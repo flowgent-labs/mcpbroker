@@ -74,7 +74,7 @@ spec:
       description: Query Cloud Logging by UTC time range, optional resource, workload and CI filters, and a keyword; return a TFS artifact address.
       inputSchema: &gcp_log_input
         type: object
-        required: [project_id]
+        required: [project_id, account]
         properties:
           start_time:
             type: string
@@ -125,6 +125,15 @@ spec:
             type: string
             description: Google Cloud project to query.
             enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+          account:
+            type: string
+            description: Approved Google Cloud account with credentials on the Relay Server.
+            enum:
+              - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           log_name:
             type: string
             description: Exact project log resource name or log ID. A bare ID uses project_id. Encode slashes in the ID as %2F.
@@ -293,6 +302,7 @@ spec:
                 - logging
                 - read
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --limit={{.query.limit}}
                 - --format=json
                 - --quiet

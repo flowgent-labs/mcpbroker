@@ -27,6 +27,8 @@ The backend's `transport` selects `local` or a named channel such as `relay-brid
 
 The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. E2E databases, datasets, tables, and MongoDB collections use the `e2e_autonomy_operations_` prefix. For example, the ClickHouse API verifier queries `e2e_autonomy_operations_clickhouse_api_dev.e2e_autonomy_operations_clickhouse_api_job_runs`.
 
+Cloud Logging, BigQuery, Cloud SQL PostgreSQL, and Cloud Storage tools pass `--project` and `--account` to every `gcloud` invocation. For an enterprise deployment, replace the `project_id` and `account` enums with approved projects and accounts. The host Relay Server runs `gcloud` with the selected account's existing credentials.
+
 Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json` and an `image` selected from the shared catalog.
 
 ## Run verification

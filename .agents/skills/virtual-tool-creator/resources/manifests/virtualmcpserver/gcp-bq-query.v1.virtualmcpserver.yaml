@@ -78,6 +78,7 @@ spec:
         type: object
         required: &id002
           - project_id
+          - account
           - dataset
           - location
           - table_name
@@ -86,6 +87,15 @@ spec:
           project_id: &id003
             type: string
             enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+          account: &gcp_account
+            type: string
+            description: Approved Google Cloud account with credentials on the Relay Server.
+            enum:
+              - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           dataset: &id004
             type: string
             enum: [etl_dev, etl_sit, etl_uat]
@@ -119,6 +129,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.input.location}}
                 - --format=json
                 - --quiet
@@ -144,6 +155,7 @@ spec:
         required: *id002
         properties:
           project_id: *id003
+          account: *gcp_account
           dataset: *id004
           location: *bq_location
           table_name: *id005
@@ -233,6 +245,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.input.location}}
                 - --format=json
                 - --quiet
@@ -255,6 +268,7 @@ spec:
         required: *id002
         properties:
           project_id: *id003
+          account: *gcp_account
           dataset: *id004
           location: *bq_location
           table_name: *id005
@@ -283,6 +297,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.input.location}}
                 - --format=json
                 - --quiet

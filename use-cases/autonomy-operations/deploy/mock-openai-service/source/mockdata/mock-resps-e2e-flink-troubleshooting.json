@@ -64,6 +64,7 @@
       "tool": "gcp_log_download",
       "arguments": {
         "project_id": "troubleshooting-fixture",
+        "account": "mcp-reader@troubleshooting-fixture.iam.gserviceaccount.com",
         "pod_name": "${pod_name}",
         "limit": 10
       },
@@ -226,6 +227,7 @@
       "tool": "gcp_log_download",
       "arguments": {
         "project_id": "troubleshooting-fixture",
+        "account": "mcp-reader@troubleshooting-fixture.iam.gserviceaccount.com",
         "namespace": "${namespace}",
         "keyword": "VISIT_GROWTH_V2_STARTED",
         "severity": "INFO",

@@ -78,6 +78,7 @@ spec:
         type: object
         required: &id003
           - project_id
+          - account
           - connection
           - table_schema
           - table_name
@@ -87,6 +88,15 @@ spec:
             type: string
             description: Project billed for the BigQuery job.
             enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+          account: &gcp_account
+            type: string
+            description: Approved Google Cloud account with credentials on the Relay Server.
+            enum:
+              - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-jobsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           connection: &pg_connection
             type: string
             description: Full resource name of an approved BigQuery connection to Cloud SQL PostgreSQL.
@@ -130,6 +140,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
@@ -155,6 +166,7 @@ spec:
         required: *id003
         properties:
           project_id: *id004
+          account: *gcp_account
           connection: *pg_connection
           table_schema: *id001
           table_name: *id001
@@ -251,6 +263,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
@@ -276,6 +289,7 @@ spec:
         required: *id003
         properties:
           project_id: *id004
+          account: *gcp_account
           connection: *pg_connection
           table_schema: *id001
           table_name: *id001
@@ -305,6 +319,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet

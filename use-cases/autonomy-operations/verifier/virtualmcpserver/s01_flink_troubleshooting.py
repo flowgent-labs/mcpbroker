@@ -45,6 +45,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
     project_root = "/work/use-cases/autonomy-operations/deploy/mock-etl-flink/source"
     build_command = "./.fixture/repair mvn -Djob.version=v2 clean package"
     recovery_marker = "VISIT_GROWTH_V2_STARTED"
+    logging_account = "mcp-reader@troubleshooting-fixture.iam.gserviceaccount.com"
 
     def deploy(self, context):
         self.release = ScenarioRelease(context.root, context.timeout)
@@ -364,6 +365,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 properties = spec["virtualTools"][0]["inputSchema"]["properties"]
                 properties["namespace"]["enum"] = [self.release.mock_namespace]
                 properties["project_id"]["enum"] = ["troubleshooting-fixture"]
+                properties["account"]["enum"] = [self.logging_account]
                 spec["virtualTools"][0]["pipeline"][-1]["spec"].pop("expr", None)
             else:
                 selected = {"k8s_flink_deployment_list", "k8s_flink_deployment_apply", "k8s_flink_deployment_delete"}
@@ -754,7 +756,9 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
 
     def _verify_log_download(self, actions):
         request = next(action for action in actions if action["step"] == "e2e-download-logs")
-        assert request["arguments"] == {"project_id": "troubleshooting-fixture", "pod_name": self.pod, "limit": 10}, request
+        assert request["arguments"] == {
+            "project_id": "troubleshooting-fixture", "account": self.logging_account, "pod_name": self.pod, "limit": 10,
+        }, request
         download = next(action["arguments"] for action in actions if action["step"] == "e2e-read-logs")
         url = urlsplit(download["url"])
         assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)
