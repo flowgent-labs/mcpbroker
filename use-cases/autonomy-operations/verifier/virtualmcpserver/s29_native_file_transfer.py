@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from util.context import BaseVerifier, Http
+from verifier.context import BaseVerifier, Http
 
 
 class E2ES29NativeFileTransferVerifier(BaseVerifier):

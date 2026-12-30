@@ -5,6 +5,7 @@ services:
       service: fixtures
     command: ["-c", "/config/mcpbroker.yaml", "relay", "--server"]
     environment:
+      relay-file-psk: ${MCPBROKER_E2E_RELAY_PSK:-}
       PATH: /config:/usr/local/bin:/usr/bin:/bin
       MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL: "1"
     volumes:

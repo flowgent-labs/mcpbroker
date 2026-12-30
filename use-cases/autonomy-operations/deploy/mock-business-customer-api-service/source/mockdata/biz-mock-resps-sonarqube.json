@@ -1,0 +1,57 @@
+{
+  "issues": {
+    "total": 2,
+    "issues": [
+      {
+        "key": "A",
+        "rule": "fixture:rule",
+        "severity": "MAJOR",
+        "type": "CODE_SMELL",
+        "message": "Fixture issue",
+        "component": "demo:src/main.rs",
+        "line": 1,
+        "textRange": {
+          "startLine": 1,
+          "endLine": 1
+        },
+        "debt": "1min"
+      },
+      {
+        "key": "B",
+        "rule": "fixture:rule",
+        "severity": "MINOR",
+        "type": "CODE_SMELL",
+        "message": "Fixture issue",
+        "component": "demo:src/main.rs",
+        "line": 1,
+        "textRange": {
+          "startLine": 1,
+          "endLine": 1
+        },
+        "debt": "1min"
+      }
+    ]
+  },
+  "snippet": {
+    "demo:src/main.rs": {
+      "sources": [
+        {
+          "line": 1,
+          "code": "<b>line-{key}</b>"
+        }
+      ]
+    }
+  },
+  "measures": {
+    "paging": {
+      "total": 0
+    },
+    "components": []
+  },
+  "credentialsRequired": {
+    "error": "expected SonarQube upstream credentials"
+  },
+  "retry": {
+    "error": "fixture retry"
+  }
+}

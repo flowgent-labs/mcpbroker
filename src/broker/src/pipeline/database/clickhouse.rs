@@ -1,10 +1,15 @@
 use std::{
+    net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
-use clickhouse::{errors::Error, types::Value as NativeValue, Options, Pool};
+use clickhouse::{
+    errors::{DriverError, Error},
+    types::Value as NativeValue,
+    Options, Pool,
+};
 use futures::TryStreamExt;
 use mcpbroker_common::config::Secrets;
 use serde_json::{json, Map, Value};
@@ -40,7 +45,11 @@ impl Drop for PoolLease<'_> {
 }
 
 impl ClickHouse {
-    pub(super) fn new(database: &Database, secrets: &Secrets) -> Result<Self> {
+    pub(super) fn new(
+        database: &Database,
+        secrets: &Secrets,
+        local: Option<SocketAddr>,
+    ) -> Result<Self> {
         let backend = &database.backend;
         let settings = &database.settings;
         let mut endpoint = settings.endpoint.clone();
@@ -52,6 +61,9 @@ impl ClickHouse {
                 .set_port(Some(if secure { 9440 } else { 9000 }))
                 .map_err(|_| DatabaseError::Connection)?;
         }
+        if let Some(local) = local {
+            endpoint = reqwest::Url::parse(&format!("tcp://{local}"))?;
+        }
         let username = backend
             .database_auth()
             .and_then(|auth| auth.username.as_deref())
@@ -61,12 +73,18 @@ impl ClickHouse {
             .database(database.name())
             .username(username)
             .password(&password)
-            .secure(secure)
+            .secure(secure && local.is_none())
             .pool_min(settings.max_connections as usize)
             .pool_max(settings.max_connections as usize)
             .send_retries(0)
             .connection_timeout(settings.connect_timeout)
             .with_setting("readonly", 1u64, true);
+        let options = if local.is_some() {
+            // A ping crosses both FILE queues and can exceed the driver's 500 ms default.
+            options.ping_timeout(settings.connect_timeout)
+        } else {
+            options
+        };
         let pool = Arc::new(Mutex::new(None::<IdlePool>));
         let weak_pool = Arc::downgrade(&pool);
         let idle_timeout = settings.idle_timeout;
@@ -150,6 +168,7 @@ fn classify(error: Error, fallback: DatabaseError) -> DatabaseError {
             DatabaseError::Authentication
         }
         Error::Server(error) if error.code == 159 => DatabaseError::Timeout,
+        Error::Driver(DriverError::Timeout) => DatabaseError::Timeout,
         Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => DatabaseError::Timeout,
         Error::Connection(_) | Error::Io(_) => DatabaseError::Connection,
         _ => fallback,

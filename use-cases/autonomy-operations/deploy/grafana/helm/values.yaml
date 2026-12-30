@@ -1,4 +1,4 @@
-image: grafana/grafana:12.1.1
+image: ""
 imagePullPolicy: Never
 prometheus:
   url: http://prometheus:9090

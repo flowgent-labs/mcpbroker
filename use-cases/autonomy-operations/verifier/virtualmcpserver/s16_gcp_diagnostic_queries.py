@@ -1,13 +1,20 @@
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, Mcp
 
 
 class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
+    @staticmethod
+    def identity(stage):
+        project = f"xxx-12345-{stage}"
+        return {"project_id": project, "account": f"mcp-reader@{project}.iam.gserviceaccount.com"}
+
     def execute(self, context):
-        bq = {"project_id": "xxx-12345-platdev", "dataset": "etl_dev", "location": "europe-west2", "table_name": "events"}
+        identity = self.identity("platdev")
+        bq = {**identity, "dataset": "e2e_autonomy_operations_gcp_diagnostics_dev", "location": "europe-west2",
+              "table_name": "e2e_autonomy_operations_gcp_diagnostics_events"}
         pg = {
-            "project_id": "xxx-12345-platdev",
+            **identity,
             "connection": "projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01",
-            "table_schema": "public", "table_name": "events",
+            "table_schema": "public", "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
         }
         for tool, arguments in [
             ("gcp_bq_select_ddl", bq),
@@ -20,6 +27,7 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
             server = "gcp-bq-query-mcp" if tool.startswith("gcp_bq_") else "gcp-pg-query-mcp"
             response = Mcp.call(context.mcp(server), tool, arguments)
             assert len(response) == 1 and response[0]["diagnostic"] == "fixture", (tool, response)
+            assert response[0]["project_id"] == arguments["project_id"] and response[0]["account"] == arguments["account"], response
             assert f'LIMIT {arguments.get("limit", 100)}' in response[0]["query"], response
             if "_select_group" in tool:
                 assert "SELECT `trace_id`, `version_id`, `business_date`," in response[0]["query"], response
@@ -50,18 +58,22 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
         assert '"version_id" >= 2 AND "version_id" < 30' in pg_top, pg_top
         assert 'ORDER BY "version_id" DESC LIMIT 500' in pg_top and pg_top.endswith("ORDER BY `version_id` DESC"), pg_top
 
-        bq_site = {**bq, "project_id": "xxx-12345-platsit", "dataset": "etl_sit", "location": "US"}
+        bq_site = {**bq, **self.identity("platsit"), "dataset": "e2e_autonomy_operations_gcp_diagnostics_sit", "location": "US"}
         site_rows = Mcp.call(context.mcp("gcp-bq-query-mcp"), "gcp_bq_select_top", bq_site)
         assert site_rows[0]["project_id"] == bq_site["project_id"] and site_rows[0]["location"] == "US", site_rows
-        assert "xxx-12345-platsit.etl_sit.events" in site_rows[0]["query"], site_rows
+        assert site_rows[0]["account"] == bq_site["account"], site_rows
+        assert "xxx-12345-platsit.e2e_autonomy_operations_gcp_diagnostics_sit.e2e_autonomy_operations_gcp_diagnostics_events" in site_rows[0]["query"], site_rows
 
-        pg_site = {**pg, "project_id": "xxx-12345-jobsit",
-                   "connection": "projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01"}
-        site_rows = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top", pg_site)
-        assert site_rows[0]["project_id"] == pg_site["project_id"] and site_rows[0]["location"] == "us-west1", site_rows
-        assert pg_site["connection"] in site_rows[0]["query"], site_rows
+        pg_uat = {**pg, **self.identity("platuat"),
+                  "connection": "projects/xxx-12345-platuat/locations/europe-west2/connections/etl-pg-uat-01"}
+        uat_rows = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top", pg_uat)
+        assert uat_rows[0]["project_id"] == pg_uat["project_id"] and uat_rows[0]["location"] == "europe-west2", uat_rows
+        assert uat_rows[0]["account"] == pg_uat["account"], uat_rows
+        assert pg_uat["connection"] in uat_rows[0]["query"], uat_rows
 
         for tool, arguments, message in [
+            ("gcp_bq_select_top", {key: value for key, value in bq.items() if key != "account"}, "invalid arguments"),
+            ("gcp_pg_select_top", {**pg, "account": "unapproved@example.com"}, "invalid arguments"),
             ("gcp_bq_select_group", {**bq, "table_name": "bad'identifier"}, "invalid arguments"),
             ("gcp_bq_select_group", {**bq, "columns": ["not_configured"]}, "invalid arguments"),
             ("gcp_pg_select_group", {**pg, "columns": ["trace_id"]}, "order_columns must be included in columns"),

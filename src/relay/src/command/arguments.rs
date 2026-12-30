@@ -39,6 +39,7 @@ pub(super) fn authorize(
         ]),
         "gcloud" => Some(&[
             "--project",
+            "--account",
             "--format",
             "--limit",
             "--quiet",
@@ -131,6 +132,7 @@ pub(super) fn authorize(
             ("gcloud", "--project") => {
                 Some(r"^(?:[A-Za-z0-9][A-Za-z0-9.-]*:)?(?:[a-z][-a-z0-9]{4,28}[a-z0-9]|[0-9]+)$")
             }
+            ("gcloud", "--account") => Some(r"^[A-Za-z0-9][A-Za-z0-9_.@+:/%=-]*$"),
             _ => None,
         };
         if let Some(pattern) = pattern {

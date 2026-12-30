@@ -4,7 +4,7 @@ export const locales = { en_US: 'EN', zh_CN: '中', zh_TW: '繁', ja_JP: '日語
 export type Locale = keyof typeof locales
 export type Theme = 'light' | 'dark' | 'system'
 export const pageTitle = {
-  dashboard: 'Dashboard', servers: 'Virtual MCP Servers', 'native-tools': 'Native Tools', 'virtual-tools': 'Virtual Tools', backends: 'Backends',
+  dashboard: 'Dashboard', servers: 'Virtual MCP Servers', 'native-tools': 'Native Tools', 'virtual-tools': 'Virtual Tools', backends: 'Backends', secrets: 'Secrets',
   workloads: 'Workloads', history: 'Deploy History', transports: 'Transports', queue: 'Queue Monitor', nodes: 'Relay Nodes',
   traces: 'Traces', metrics: 'Metrics', alerts: 'Alerts',
 } as const

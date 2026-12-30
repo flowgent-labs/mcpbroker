@@ -1,21 +1,43 @@
 """OpenAI-compatible model fixture for the multi-turn OpenCode recovery session."""
 
 import json
+import os
 import re
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
 from threading import Lock
-from time import sleep
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 
 class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
-    responses = json.loads(Path(__file__).with_name("mock-resps.json").read_text())
+    scenario_directory = Path(__file__).with_name("mockdata")
+    model_id = "e2e-troubleshooting-fixture"
+    usage = {"prompt_tokens": 16, "completion_tokens": 8, "total_tokens": 24}
     run = {}
     lock = Lock()
+    wire_lock = Lock()
+
+    @classmethod
+    def configure(cls, name, variables):
+        if not isinstance(variables, dict):
+            raise ValueError("Scenario variables must be an object")
+        if not isinstance(name, str) or not re.fullmatch(r"e2e-[a-z0-9]+(?:-[a-z0-9]+)*", name):
+            raise ValueError("Expected an e2e-* scenario name")
+        scenario_file = cls.scenario_directory / f"mock-resps-{name}.json"
+        if not scenario_file.is_file():
+            raise ValueError(f"Unknown scenario: {name}")
+        scenario = json.loads(scenario_file.read_text())
+        with cls.lock:
+            cls.run.clear()
+            cls.run.update(
+                name=name, scenario=scenario, variables=variables, actions={}, results=[],
+                completed=False, last_error=None,
+                requests={"warmup": 0, "auxiliary": 0, "matched": 0, "unmatched": 0},
+            )
 
     def send_json(self, status, response):
         data = json.dumps(response).encode()
@@ -24,6 +46,8 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        if getattr(self, "exchange", None) is not None:
+            self.exchange["response"] = {"status": status, "contentType": "application/json", "body": response}
 
     def error(self, status, message):
         self.send_json(status, {"error": {"message": message, "type": "invalid_request_error"}})
@@ -33,7 +57,9 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
         if path == "/healthz":
             self.send_json(200, {"status": "ok"})
         elif path == "/v1/models":
-            self.send_json(200, self.responses["models"])
+            self.send_json(200, {"object": "list", "data": [
+                {"id": self.model_id, "object": "model", "created": 0, "owned_by": "e2e-autonomy-operations"},
+            ]})
         elif path == "/fixture/trace":
             with self.lock:
                 actions = self.run.get("actions", {})
@@ -53,20 +79,20 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        self.exchange = None
+        started = monotonic()
         try:
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if path == "/v1/chat/completions" and os.getenv("MOCK_OPENAI_RECORD_WIRE") == "true":
+                self.exchange = {"event": "model_http", "scenario": self.run.get("name"), "request": {
+                    "method": "POST", "path": path, "contentType": self.headers.get("Content-Type"),
+                    "accept": self.headers.get("Accept"), "body": raw.decode(errors="replace"),
+                }}
+            body = json.loads(raw)
+            if self.exchange is not None:
+                self.exchange["request"]["body"] = body
             if path == "/fixture/scenario":
-                scenario = self.responses["scenarios"][body["name"]]
-                variables = body.get("variables", {})
-                if not isinstance(variables, dict):
-                    raise ValueError("Scenario variables must be an object")
-                with self.lock:
-                    self.run.clear()
-                    self.run.update(
-                        scenario=scenario, variables=variables, actions={}, results=[],
-                        completed=False, last_error=None,
-                        requests={"warmup": 0, "auxiliary": 0, "matched": 0, "unmatched": 0},
-                    )
+                self.configure(body["name"], body.get("variables", {}))
                 self.send_json(201, {"status": "ready"})
                 return
             if path != "/v1/chat/completions":
@@ -81,6 +107,11 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
                 if "requests" in self.run:
                     self.run["last_error"] = str(error)
             self.error(400, str(error))
+        finally:
+            if self.exchange is not None:
+                self.exchange["durationMs"] = round((monotonic() - started) * 1000, 2)
+                with self.wire_lock:
+                    print(json.dumps(self.exchange, ensure_ascii=True), flush=True)
 
     @staticmethod
     def text(content):
@@ -216,7 +247,7 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
             if not self.run:
                 raise ValueError("Troubleshooting fixture has not been configured")
             scenario = self.run["scenario"]
-            if body["model"] not in {model["id"] for model in self.responses["models"]["data"]}:
+            if body["model"] != self.model_id:
                 raise ValueError("Request did not select the configured fixture model")
             variables, message = self.prompt_variables(scenario, messages, tools)
             if message is not None:
@@ -236,7 +267,7 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
             if name not in tools:
                 raise ValueError(f"OpenCode tool {name} is missing at {step['id']}")
             arguments = self.render_arguments(step["arguments"], variables)
-            action = {"id": f"call_troubleshooting_{turn}", "step": step["id"], "tool": name, "arguments": arguments}
+            action = {"id": f"call_{self.run['name']}_{turn}", "step": step["id"], "tool": name, "arguments": arguments}
             if self.run["actions"].setdefault(turn, action) != action:
                 raise ValueError("Repeated request changed the planned tool call")
         return {"role": "assistant", "content": step.get("note"), "tool_calls": [{
@@ -269,9 +300,8 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
                 yield {"tool_calls": [{"index": index, "function": {"arguments": arguments[position:position + 64]}}]}
 
     def completion(self, body, message, finish):
-        metadata = self.responses["completion"]
-        response = {"id": f'{metadata["id"]}-{uuid4().hex[:16]}', "created": metadata["created"], "model": body["model"]}
-        usage = metadata["usage"]
+        response = {"id": f"chatcmpl-e2e-autonomy-operations-{uuid4().hex[:16]}", "created": 0, "model": body["model"]}
+        usage = self.usage
         if not body.get("stream"):
             self.send_json(200, {**response, "object": "chat.completion", "usage": usage,
                                  "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
@@ -286,10 +316,18 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
+        sent = []
+        if self.exchange is not None:
+            self.exchange["response"] = {"status": 200, "contentType": "text/event-stream", "frames": sent,
+                                         "done": False}
         for frame in frames:
             self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode())
             self.wfile.flush()
+            if self.exchange is not None:
+                sent.append(frame)
         self.wfile.write(b"data: [DONE]\n\n")
+        if self.exchange is not None:
+            self.exchange["response"]["done"] = True
 
 
 if __name__ == "__main__":

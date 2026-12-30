@@ -1,5 +1,8 @@
 services:
   mock-openai-service:
     profiles: [live-troubleshooting]
-    image: mcpbroker-mock-openai-service:local
-    build: .
+    image: ${MCPBROKER_E2E_MOCK_OPENAI_SERVICE_IMAGE:?resolve the E2E image catalog}
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: ${MCPBROKER_E2E_PYTHON_IMAGE:?resolve the E2E image catalog}

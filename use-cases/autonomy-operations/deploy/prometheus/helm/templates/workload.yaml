@@ -18,7 +18,7 @@ spec:
         fsGroup: 65534
       containers:
         - name: prometheus
-          image: {{ .Values.image | quote }}
+          image: {{ required "select image from verifier/context.py" .Values.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args:
             - --config.file=/etc/prometheus/prometheus.yaml

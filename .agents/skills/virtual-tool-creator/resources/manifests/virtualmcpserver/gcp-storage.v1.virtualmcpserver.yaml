@@ -1,5 +1,5 @@
 # Adapted from MCPFather's gcp-storage-example-config.yaml.
-# Edit the shared bucket enum, configure broker.artifacts, and grant the Relay identity access to those buckets.
+# Edit the shared bucket and account enums. Configure broker.artifacts and grant those identities access to the buckets.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -7,32 +7,68 @@ metadata:
   annotations:
     mcpbroker.io/description: Preview and download approved Cloud Storage objects.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+    tlss:
+      relay-bridge:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      auth:
+      # command-exec-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      relay-bridge:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
-    - name: command-exec
-      kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
-      file_max_bytes: 134217728
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      command-exec:
+        oidc:
+          enabled: false
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: FILE # FILE | CONNECT
+          endpoint: file:///workspace/.cache
+        tlsRef: relay-bridge
+        authRef: relay-bridge
+      - name: command-exec
+        kind: command
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+        tunnelRef: relay-bridge
+        # tlsRef: command-exec-tls
+        authRef: command-exec
+        fileMaxBytes: 134217728
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-      auth:
-        oidc:
-          enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
   virtualTools:
     - name: gcp_gs_cat
       description: Preview up to 64 KiB of a single GCS text object, such as manifest.json or deployed.json.
@@ -40,8 +76,15 @@ spec:
         readOnlyHint: true
       inputSchema: &id002
         type: object
-        required: [bucket, objectPath]
+        required: [account, bucket, objectPath]
         properties:
+          account:
+            type: string
+            description: Approved Google Cloud account with credentials on the Relay Server.
+            enum:
+              - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           bucket:
             type: string
             description: Approved Cloud Storage bucket.
@@ -63,12 +106,18 @@ spec:
         - id: object
           kind: command
           spec:
-            backend_ref: command-exec
+            # stdinBase64: ""
+            # timeout: 30s
+            # parse: json
+            # outputMode: inline
+            # via: []  # Extra FILE Relay hops.
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
                 - storage
                 - cat
+                - --account={{.input.account}}
                 - --range=0-65536
                 - --
                 - '{{.uri}}'
@@ -82,8 +131,7 @@ spec:
               then error("object exceeds 64 KiB; use the matching GCS download tool")
               else .stdout end
     - name: gcp_gs_download
-      description: Download a single GCS object, including binary files, and return signed TFS artifact metadata
-        instead of inline content.
+      description: Download a single GCS object, including binary files, and return signed TFS artifact metadata instead of inline content.
       annotations: *id001
       inputSchema: *id002
       pipeline:
@@ -91,12 +139,13 @@ spec:
         - id: object
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
                 - storage
                 - cp
+                - --account={{.input.account}}
                 - --quiet
                 - --verbosity=error
                 - --

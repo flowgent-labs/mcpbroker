@@ -1,65 +1,115 @@
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
-  name: clickhouse-query
+  name: clickhouse-api-query-file-relay
   annotations:
     mcpbroker.io/description: Inspect ClickHouse table metadata and run bounded read-only queries through an approved MCP backend.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+    tlss:
+      relay-bridge:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # CONNECT requires a direct relay and an approved HTTPS origin.
-      tls:
-        verify: true
-        ca_cert: ""
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      auth:
+      # clickhouse-mcp_platdev-tls:  # Target TLS for direct or CONNECT. FILE uses Relay Server settings.
+        # certVerify: true
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      relay-bridge:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
-    - &clickhouse_backend
-      name: &clickhouse_platdev clickhouse-mcp_platdev
-      kind: api
-      endpoint: https://clickhouse-mcp.platdev.internal/mcp
-      transport: relay-bridge
-      tls:
-        verify: true
-        ca_cert: ""
-      strip_meta: false
-      # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-      auth:
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      clickhouse-mcp_platdev:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
-    - <<: *clickhouse_backend
-      name: &clickhouse_platsit clickhouse-mcp_platsit
-      endpoint: https://clickhouse-mcp.platsit.internal/mcp
-    - <<: *clickhouse_backend
-      name: &clickhouse_platuat clickhouse-mcp_platuat
-      endpoint: https://clickhouse-mcp.platuat.internal/mcp
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # warehouse-native:
+        #     mode: password
+        #     username: mcp_reader
+        #     passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV  # Credential reference.
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: FILE # FILE | CONNECT
+          endpoint: file:///workspace/.cache
+        tlsRef: relay-bridge
+        authRef: relay-bridge
+      - &clickhouse_backend
+        name: &clickhouse_platdev clickhouse-mcp_platdev
+        kind: api
+        api:
+          # endpoint: https://clickhouse-mcp.platdev.internal/mcp  # Optional for FILE. Required for direct or CONNECT.
+          stripMeta: false
+        # method: GET  # Raw HTTP default.
+        # path: /healthz  # Raw HTTP default.
+        # openapiPath: ./openapi/service.yaml
+        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # enableMcpSessionForward: true
+      # Register this backend name and its target endpoint in the Relay Server.
+        tunnelRef: relay-bridge
+        # tlsRef: clickhouse-mcp_platdev-tls
+        authRef: clickhouse-mcp_platdev
+      - <<: *clickhouse_backend
+        name: &clickhouse_platsit clickhouse-mcp_platsit
+      - <<: *clickhouse_backend
+        name: &clickhouse_platuat clickhouse-mcp_platuat
+      # - name: warehouse-native
+      #   kind: database
+      #   database:
+      #     dialect: clickhouse
+      #     endpoint: tcps://clickhouse.platdev.internal:9440
+      #     database: operations
+      #     maxConnections: 8  # Connection pool limit.
+      #     connectTimeout: 10s
+      #     idleTimeout: 5m
+      #   tunnelRef: relay-bridge
+      #   authRef: warehouse-native
   virtualTools:
     - &clickhouse_columns
       name: clickhouse_select_columns_platdev
       description: List the columns, types, and defaults for a table in an approved ClickHouse database.
-      annotations: &read_only {readOnlyHint: true}
+      annotations: &read_only
+        readOnlyHint: true
       inputSchema: &clickhouse_columns_schema
         type: object
         required: &required [database, table_name, limit]
         properties: &target
-          database: &database_platdev {type: string, enum: [&dev_database etl_dev], default: *dev_database}
+          database: &database_platdev
+            type: string
+            enum: [&dev_database etl_dev]
+            default: *dev_database
           table_name: &table_name
             type: string
             maxLength: 128
             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
-          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
         additionalProperties: false
       pipeline:
         - &clickhouse_columns_sql
@@ -73,9 +123,10 @@ spec:
           id: rows
           kind: call
           spec: &clickhouse_query_spec
-            backend_ref: *clickhouse_platdev
+            backendRef: *clickhouse_platdev
             tool: run_query
-            vars: {query: $sql}
+            vars:
+              query: $sql
             timeout: 20s
             maxResponseBytes: 1048576
         - &result
@@ -107,24 +158,35 @@ spec:
           order_columns: &order_columns
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$', enum: [*default_version]}
+            items:
+              type: string
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
+              enum: [*default_version]
             uniqueItems: true
             maxItems: 8
             default: [*default_version]
-          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          order_direction: &order_direction
+            type: string
+            enum: [desc, asc]
+            default: desc
           filter: &filter
             type: object
             description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
             default: {}
             maxProperties: 16
-            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            propertyNames:
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
             additionalProperties:
               anyOf:
-                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: [string, number, boolean, 'null']
+                  maxLength: 256
                 - type: object
                   minProperties: 1
-                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
-                  additionalProperties: {type: [string, number], maxLength: 256}
+                  propertyNames:
+                    enum: [eq, ne, gt, gte, lt, lte]
+                  additionalProperties:
+                    type: [string, number]
+                    maxLength: 256
         additionalProperties: false
       pipeline:
         - &clickhouse_group_sql
@@ -132,7 +194,8 @@ spec:
           kind: jq
           spec: &query_parts
             from: $input
-            vars: {grouped: true}
+            vars:
+              grouped: true
             expr: |
               def ident: "`" + . + "`";
               def conditions:
@@ -191,7 +254,8 @@ spec:
           kind: jq
           spec:
             <<: *query_parts
-            vars: {grouped: false}
+            vars:
+              grouped: false
         - *clickhouse_query
         - *result
 
@@ -201,18 +265,25 @@ spec:
         <<: *clickhouse_columns_schema
         properties:
           <<: *target
-          database: &database_platsit {type: string, enum: [&default_platsit etl_sit], default: *default_platsit}
+          database: &database_platsit
+            type: string
+            enum: [&default_platsit etl_sit]
+            default: *default_platsit
       pipeline:
         - *clickhouse_columns_sql
         - &call_platsit
           <<: *clickhouse_query
-          spec: {<<: *clickhouse_query_spec, backend_ref: *clickhouse_platsit}
+          spec:
+            backendRef: *clickhouse_platsit
+            <<: *clickhouse_query_spec
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platsit
       inputSchema:
         <<: *clickhouse_group_schema
-        properties: {<<: *clickhouse_group_properties, database: *database_platsit}
+        properties:
+          <<: *clickhouse_group_properties
+          database: *database_platsit
       pipeline:
         - *clickhouse_group_sql
         - *call_platsit
@@ -221,7 +292,9 @@ spec:
       name: clickhouse_select_top_platsit
       inputSchema:
         <<: *clickhouse_top_schema
-        properties: {<<: *clickhouse_top_properties, database: *database_platsit}
+        properties:
+          <<: *clickhouse_top_properties
+          database: *database_platsit
       pipeline:
         - *clickhouse_top_sql
         - *call_platsit
@@ -233,18 +306,25 @@ spec:
         <<: *clickhouse_columns_schema
         properties:
           <<: *target
-          database: &database_platuat {type: string, enum: [&default_platuat etl_uat], default: *default_platuat}
+          database: &database_platuat
+            type: string
+            enum: [&default_platuat etl_uat]
+            default: *default_platuat
       pipeline:
         - *clickhouse_columns_sql
         - &call_platuat
           <<: *clickhouse_query
-          spec: {<<: *clickhouse_query_spec, backend_ref: *clickhouse_platuat}
+          spec:
+            backendRef: *clickhouse_platuat
+            <<: *clickhouse_query_spec
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platuat
       inputSchema:
         <<: *clickhouse_group_schema
-        properties: {<<: *clickhouse_group_properties, database: *database_platuat}
+        properties:
+          <<: *clickhouse_group_properties
+          database: *database_platuat
       pipeline:
         - *clickhouse_group_sql
         - *call_platuat
@@ -253,7 +333,9 @@ spec:
       name: clickhouse_select_top_platuat
       inputSchema:
         <<: *clickhouse_top_schema
-        properties: {<<: *clickhouse_top_properties, database: *database_platuat}
+        properties:
+          <<: *clickhouse_top_properties
+          database: *database_platuat
       pipeline:
         - *clickhouse_top_sql
         - *call_platuat

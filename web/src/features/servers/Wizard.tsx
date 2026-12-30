@@ -17,6 +17,7 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
   const [step, setStep] = useState(0)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [secretRef, setSecretRef] = useState('')
   const [authMode, setAuthMode] = useState('inherit')
   const [discovery, setDiscovery] = useState(settings.oidc.discovery_url)
   const [audience, setAudience] = useState(settings.oidc.audience)
@@ -29,7 +30,7 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
   const [error, setError] = useState('')
   const label = (text: string) => t(locale, text)
   const form = {
-    name, description, openapi, endpoint: endpoint || null, deployment, performance,
+    name, description, secretRef: secretRef || null, openapi, endpoint: endpoint || null, deployment, performance,
     auth: authMode === 'inherit' ? null : { oidc: { enabled: authMode === 'enabled', discovery_url: discovery, audience } },
   }
 
@@ -67,6 +68,7 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
       {step === 0 && <>
         <label>{label('Name')}<input required maxLength={63} pattern="[a-z0-9](?:[a-z0-9\x2d]*[a-z0-9])?" value={name} onChange={event => setName(event.target.value)} placeholder="my-service" /></label>
         <label>{label('Description')}<textarea rows={2} value={description} onChange={event => setDescription(event.target.value)} /></label>
+        <label>{label('Secret name')}<input maxLength={63} pattern="[a-z0-9](?:[a-z0-9\x2d]*[a-z0-9])?" value={secretRef} onChange={event => setSecretRef(event.target.value)} /></label>
         <fieldset><legend>{label('Authentication')}</legend>
           <label>OIDC<select value={authMode} onChange={event => setAuthMode(event.target.value)}>
             <option value="inherit">{label('Inherit settings')}</option><option value="disabled">{label('Disabled')}</option><option value="enabled">{label('Enabled')}</option>

@@ -1,7 +1,7 @@
 services:
   clickhouse-server:
     profiles: [live-troubleshooting]
-    image: clickhouse/clickhouse-server:25.8
+    image: ${MCPBROKER_E2E_CLICKHOUSE_IMAGE:?resolve the E2E image catalog}
     pull_policy: never
     environment:
       CLICKHOUSE_USER: fixture
@@ -10,7 +10,7 @@ services:
     volumes:
       - ./source/00-init.dml.sql:/docker-entrypoint-initdb.d/00-init.dml.sql:ro
     healthcheck:
-      test: ["CMD", "clickhouse-client", "--user", "fixture", "--password", "fixture-writer", "--query", "SELECT count() FROM e2e_autonomy_troubleshooting.e2e_website_visit_log"]
+      test: ["CMD", "clickhouse-client", "--user", "fixture", "--password", "fixture-writer", "--query", "SELECT count() FROM e2e_autonomy_operations_flink.e2e_autonomy_operations_flink_website_visit_log"]
       interval: 5s
       timeout: 4s
       retries: 15

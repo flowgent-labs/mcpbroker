@@ -1,53 +1,40 @@
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{url, Upstream, UpstreamAuth};
-use crate::config::{CommandPermissions, TransportKind};
+use super::{url, BackendTunnel, RelayTunnel, Upstream, UpstreamAuth};
+use crate::config::{CommandPermissions, Secrets, TransportKind};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    try_from = "super::backend_spec::BackendSpec",
+    into = "super::backend_spec::BackendSpec"
+)]
 pub struct Backend {
     pub name: String,
     pub kind: BackendKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub dialect: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     pub host: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_connections: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_timeout: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_timeout: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub path: Option<String>,
     pub openapi_path: Option<std::path::PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub openapi: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transport: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<BackendTunnel>,
     pub tls: Option<BackendTls>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub strip_meta: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<BackendAuth>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_ref: Option<String>,
+    pub tls_ref: Option<String>,
     pub enable_mcp_session_forward: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relay_protocol: Option<TransportKind>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_max_bytes: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<BackendPermissions>,
 }
 
@@ -61,26 +48,22 @@ pub enum BackendKind {
     Command,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum BackendAuth {
     Database(DatabaseAuth),
-    Http(UpstreamAuth),
+    Http(#[serde(with = "super::backend_spec::http_auth")] UpstreamAuth),
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DatabaseAuth {
     pub mode: DatabaseAuthMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub password_env: Option<String>,
-    #[serde(
-        rename = "secretRef",
-        alias = "secret_ref",
-        skip_serializing_if = "Option::is_none"
-    )]
+    pub password_ref: Option<String>,
+    #[serde(rename = "secretRef", skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
 }
 
@@ -97,7 +80,7 @@ pub enum DatabaseAuthMode {
 
 impl DatabaseAuth {
     pub fn credential_ref(&self) -> Option<&str> {
-        self.password_env.as_deref().or(self.secret_ref.as_deref())
+        self.password_ref.as_deref().or(self.secret_ref.as_deref())
     }
 }
 
@@ -125,15 +108,40 @@ impl Backend {
     }
 
     pub fn uses_connect(&self) -> bool {
-        self.relay_protocol.unwrap_or_default() == TransportKind::Connect
+        self.relay_tunnel()
+            .is_ok_and(|tunnel| tunnel.kind == TransportKind::Connect)
     }
 
     pub fn relay_name(&self) -> Option<&str> {
-        self.transport.as_deref().filter(|name| *name != "local")
+        match &self.tunnel {
+            Some(BackendTunnel::Reference(name)) if name != "local" => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn relay_tunnel(&self) -> Result<&RelayTunnel> {
+        match &self.tunnel {
+            Some(BackendTunnel::Relay(tunnel)) => Ok(tunnel),
+            _ => anyhow::bail!("relay backend requires a tunnel object"),
+        }
     }
 
     pub fn upstream(&self) -> Result<Upstream> {
-        url(&self.endpoint)?;
+        self.upstream_at(&self.endpoint)
+    }
+
+    pub fn relay_upstream(&self) -> Result<Upstream> {
+        let tunnel = self.relay_tunnel()?;
+        let endpoint = if tunnel.file_socket()?.is_some() {
+            "http://localhost/"
+        } else {
+            tunnel.endpoint()
+        };
+        self.upstream_at(endpoint)
+    }
+
+    fn upstream_at(&self, endpoint: &str) -> Result<Upstream> {
+        url(endpoint)?;
         let auth = self.http_auth().cloned().unwrap_or_default();
         if let Some(name) = &auth.header {
             let header = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
@@ -154,7 +162,7 @@ impl Backend {
             );
         }
         Ok(Upstream {
-            endpoint: self.endpoint.clone(),
+            endpoint: endpoint.to_owned(),
             enable_mcp_session_forward: self.enable_mcp_session_forward.unwrap_or(true),
             auth,
         })
@@ -162,7 +170,7 @@ impl Backend {
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackendPermissions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_envs: Option<Vec<String>>,
@@ -263,13 +271,21 @@ impl BackendTls {
                     "backend TLS client_key must be a PEM private key or environment variable name"
                 );
             } else {
-                self.identity()?;
+                self.identity(&Secrets::default())?;
             }
         }
         Ok(())
     }
 
-    pub fn configure(&self, mut builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
+    pub fn configure(&self, builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
+        self.configure_with_secrets(builder, &Secrets::default())
+    }
+
+    pub fn configure_with_secrets(
+        &self,
+        mut builder: reqwest::ClientBuilder,
+        secrets: &Secrets,
+    ) -> Result<reqwest::ClientBuilder> {
         ensure!(
             self.verify,
             "backend TLS certificate verification is required"
@@ -280,24 +296,25 @@ impl BackendTls {
             }
         }
         if !self.client_cert.is_empty() {
-            builder = builder.identity(self.identity()?);
+            builder = builder.identity(self.identity(secrets)?);
         }
         Ok(builder)
     }
 
-    fn identity(&self) -> Result<reqwest::Identity> {
+    fn identity(&self, secrets: &Secrets) -> Result<reqwest::Identity> {
         let pem = format!(
             "{}
 {}",
             self.client_cert,
-            self.client_key_pem()?
+            self.client_key_pem(secrets)?
         );
         reqwest::Identity::from_pem(pem.as_bytes()).context("invalid backend TLS client identity")
     }
 
-    pub fn client_key_pem(&self) -> Result<std::borrow::Cow<'_, str>> {
+    pub fn client_key_pem(&self, secrets: &Secrets) -> Result<std::borrow::Cow<'_, str>> {
         match self.client_key_env() {
-            Some(name) => Ok(std::env::var(name)
+            Some(name) => Ok(secrets
+                .resolve(name)
                 .with_context(|| format!("read backend TLS client key {name}"))?
                 .into()),
             None => Ok(self.client_key.as_str().into()),

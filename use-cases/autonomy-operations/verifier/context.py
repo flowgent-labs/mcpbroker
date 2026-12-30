@@ -1,5 +1,9 @@
+"""Runtime context, verifier lifecycle, and image catalog for autonomy operations."""
+
+import argparse
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import cache
 import json
 from pathlib import Path
 import os
@@ -10,8 +14,166 @@ import urllib.request
 from uuid import uuid4
 
 
+_local_images = {
+    "mcpbroker": "mcpbroker:local",
+    "mcpbroker-fixtures": "mcpbroker-fixtures:local",
+    "mock-etl-flink": "mcpbroker-mock-etl-flink:local",
+    "mock-etl-flink-repair": "mcpbroker-mock-etl-flink-repair:local",
+    "mock-openai-service": "mcpbroker-mock-openai-service:local",
+    "mock-gcp-logging-service": "mcpbroker-mock-gcp-logging-service:local",
+    "mock-gcp-storage-service": "mcpbroker-mock-gcp-storage-service:local",
+    "mock-gcp-bigquery-service": "mcpbroker-mock-gcp-bigquery-service:local",
+}
+
+official_mirror_images = {
+    **_local_images,
+    "clickhouse": "clickhouse/clickhouse-server:25.8",
+    "clickhouse-native": "clickhouse/clickhouse-server:25.8.33.6",
+    "clickhouse-mcp": "ghcr.io/clickhouse/mcp-clickhouse:0.7",
+    "postgres": "postgres:18.3",
+    "mongodb": "mongo:8.0",
+    "flink-operator": "ghcr.io/apache/flink-kubernetes-operator:1.13.0",
+    "flink": "flink:2.2.2-java17",
+    "opencode": "ghcr.io/anomalyco/opencode:2.0.0",
+    "envoy": "envoyproxy/envoy:distroless-v1.36.4",
+    "python": "python:3.12.12-slim-bookworm",
+    "jdk": "eclipse-temurin:22.0.2_9-jdk-jammy",
+    "maven": "maven:3.9.9-eclipse-temurin-17",
+    "keycloak": "quay.io/keycloak/keycloak:26.7.0",
+    "prometheus": "prom/prometheus:v3.5.0",
+    "grafana": "grafana/grafana:12.1.1",
+    "jaeger": "jaegertracing/all-in-one:1.76.0",
+    "rust-builder": "rust:1.99.1-bookworm",
+    "node-builder": "node:22-bookworm-slim",
+    "runtime-base": "debian:bookworm-slim",
+}
+
+china_mirror_images = {
+    **_local_images,
+    "clickhouse": "registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8",
+    "clickhouse-native": "registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6",
+    "clickhouse-mcp": "registry.cn-shenzhen.aliyuncs.com/wl4g/ghcr.io_clickhouse_mcp-clickhouse:0.7",
+    "postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3",
+    "mongodb": "registry.cn-shenzhen.aliyuncs.com/wl4g/mongo:8.0",
+    "flink-operator": "registry.cn-shenzhen.aliyuncs.com/wl4g/ghcr.io_apache_flink-kubernetes-operator:1.13.0",
+    "flink": "registry.cn-shenzhen.aliyuncs.com/wl4g/flink:2.2.2-java17",
+    "opencode": "registry.cn-shenzhen.aliyuncs.com/wl4g/ghcr.io_anomalyco_opencode:2.0.0",
+    "envoy": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4",
+    "python": "registry.cn-shenzhen.aliyuncs.com/wl4g/python:3.12.12-slim-bookworm",
+    "jdk": "registry.cn-shenzhen.aliyuncs.com/wl4g/eclipse-temurin:22.0.2_9-jdk-jammy",
+    "maven": "registry.cn-shenzhen.aliyuncs.com/wl4g/maven:3.9.9-eclipse-temurin-17",
+    "keycloak": "registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0",
+    "prometheus": "registry.cn-shenzhen.aliyuncs.com/wl4g/prom_prometheus:v3.5.0",
+    "grafana": "registry.cn-shenzhen.aliyuncs.com/wl4g/grafana_grafana:12.1.1",
+    "jaeger": "registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0",
+    "rust-builder": "registry.cn-shenzhen.aliyuncs.com/wl4g/rust:1.99.1-bookworm",
+    "node-builder": "registry.cn-shenzhen.aliyuncs.com/wl4g/node:22-bookworm-slim",
+    "runtime-base": "registry.cn-shenzhen.aliyuncs.com/wl4g/debian:bookworm-slim",
+}
+
+
+class E2EImagesDefinitions:
+    REGIONS = ("overseas", "domestic")
+    OVERRIDES = {
+        "mcpbroker": ("MCP_BROKER_E2E_IMAGE", "MCP_BROKER_IMAGE"),
+        "mcpbroker-fixtures": ("MCP_BROKER_FIXTURE_IMAGE",),
+        "clickhouse-native": ("MCPBROKER_E2E_CLICKHOUSE_IMAGE",),
+        "mongodb": ("MCPBROKER_E2E_MONGO_IMAGE",),
+        "postgres": ("MCPBROKER_E2E_POSTGRES_IMAGE",),
+        "rust-builder": ("MCP_BROKER_RUST_IMAGE",),
+        "node-builder": ("MCP_BROKER_NODE_IMAGE",),
+        "runtime-base": ("MCP_BROKER_RUNTIME_IMAGE",),
+    }
+
+    @staticmethod
+    @cache
+    def detect_in_cn_gfw():
+        """Check direct access to the official registry without local proxy settings."""
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open("https://registry-1.docker.io/v2/", timeout=5):
+                return False
+        except urllib.error.HTTPError as failure:
+            return failure.code not in (401, 429)
+        except OSError:
+            return True
+
+    @classmethod
+    def region(cls):
+        flag = os.getenv("IN_CN_GFW")
+        if flag is not None:
+            if flag not in ("true", "false"):
+                raise ValueError("IN_CN_GFW must be true or false")
+            return "domestic" if flag == "true" else "overseas"
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            return "overseas"
+        region = os.getenv("MCPBROKER_E2E_IMAGE_REGION")
+        if region is not None:
+            if region not in cls.REGIONS:
+                raise ValueError("MCPBROKER_E2E_IMAGE_REGION must be overseas or domestic")
+            return region
+        return "domestic" if cls.detect_in_cn_gfw() else "overseas"
+
+    @staticmethod
+    def env_name(component):
+        return f'MCPBROKER_E2E_{component.upper().replace("-", "_")}_IMAGE'
+
+    @classmethod
+    def reference(cls, component, region=None):
+        selected = region if region is not None else cls.region()
+        if selected not in cls.REGIONS:
+            raise ValueError(f"Unknown E2E image region {selected!r}. Choose {' or '.join(cls.REGIONS)}.")
+        images = china_mirror_images if selected == "domestic" else official_mirror_images
+        if component not in images:
+            raise ValueError(f"Unknown E2E image component {component!r}")
+        for name in (cls.env_name(component), *cls.OVERRIDES.get(component, ())):
+            if value := os.getenv(name):
+                return value
+        return images[component]
+
+    @staticmethod
+    def is_published(reference):
+        return reference not in _local_images.values() and (
+            reference in official_mirror_images.values() or reference in china_mirror_images.values()
+        )
+
+    @classmethod
+    def compose_environment(cls, region=None):
+        selected = region if region is not None else cls.region()
+        return {
+            "IN_CN_GFW": "true" if selected == "domestic" else "false",
+            **{cls.env_name(name): cls.reference(name, selected) for name in official_mirror_images},
+        }
+
+    @classmethod
+    def main(cls):
+        parser = argparse.ArgumentParser(description="Resolve E2E images for Docker, Helm and CI.")
+        selection = parser.add_mutually_exclusive_group()
+        selection.add_argument("--compose-env", action="store_true", help="Print variables for docker compose --env-file.")
+        selection.add_argument("--in-cn-gfw", action="store_true", help="Print the effective IN_CN_GFW value.")
+        parser.add_argument("--region", choices=cls.REGIONS)
+        parser.add_argument("components", nargs="*", metavar="COMPONENT")
+        args = parser.parse_args()
+        if (args.compose_env or args.in_cn_gfw) and args.components:
+            parser.error("the selected mode takes no component names")
+        if not (args.compose_env or args.in_cn_gfw or args.components):
+            parser.error("supply one or more components or select a mode")
+        try:
+            region = args.region or cls.region()
+            if args.in_cn_gfw:
+                print("true" if region == "domestic" else "false")
+            elif args.compose_env:
+                for key, value in cls.compose_environment(region).items():
+                    print(f"{key}={value}")
+            else:
+                for component in args.components:
+                    print(cls.reference(component, region))
+        except ValueError as error:
+            parser.error(str(error))
+
+
 @dataclass
-class Context:
+class VerificationContext:
     root: Path
     server: str | None
     evidence: Path
@@ -201,3 +363,7 @@ class BrowserSession:
                     context.close()
             finally:
                 browser.close()
+
+
+if __name__ == "__main__":
+    E2EImagesDefinitions.main()

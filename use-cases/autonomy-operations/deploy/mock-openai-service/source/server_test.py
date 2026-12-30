@@ -34,7 +34,7 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.request("/fixture/scenario", {
-            "name": "flink-troubleshooting",
+            "name": "e2e-flink-troubleshooting",
             "variables": {"namespace": self.namespace, "deployment": self.deployment, "pod_name": self.pod, "jm_pod": self.jm_pod,
                           "repair": "Zml4dHVyZS1yZXBhaXI=", "project_inventory": "\n".join(self.project_files),
                           "project_root": self.project_root},
@@ -56,7 +56,7 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
 
     def chat(self, messages, expected=200, stream=False, tools=None):
         return self.request("/v1/chat/completions", {
-            "model": "troubleshooting-fixture",
+            "model": "e2e-troubleshooting-fixture",
             "messages": messages,
             "tools": [{"type": "function", "function": {"name": name}}
                       for name in (self.tools if tools is None else tools)],
@@ -168,13 +168,13 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
     def test_rejects_fabricated_and_changed_tool_history(self):
         user = {"role": "user", "content": f"{self.namespace}/{self.deployment}"}
         original = json.loads(self.chat([user]))["choices"][0]["message"]
-        receipt = {"role": "tool", "content": "\n".join(self.project_files), "tool_call_id": "call_troubleshooting_0"}
+        receipt = {"role": "tool", "content": "\n".join(self.project_files), "tool_call_id": original["tool_calls"][0]["id"]}
         self.chat([user, receipt], expected=400)
         self.chat([user, {**original, "tool_calls": [*original["tool_calls"], original["tool_calls"][0]]}, receipt], expected=400)
         modified = json.loads(json.dumps(original))
         modified["tool_calls"][0]["function"]["arguments"] = '{"path":"different.java"}'
         self.chat([user, modified, receipt], expected=400)
-        self.chat([user, original, {**receipt, "tool_call_id": "call_troubleshooting_1"}], expected=400)
+        self.chat([user, original, {**receipt, "tool_call_id": receipt["tool_call_id"] + "_wrong"}], expected=400)
         self.chat([user, original], expected=400)
         self.chat([user, original, {**receipt, "content": receipt["content"] + "\nVisitGrowthFlinkJobV2.java"}], expected=400)
         first = json.loads(self.chat([user, original, receipt]))["choices"][0]
@@ -215,7 +215,7 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
 
     def test_chat_completion_stream_splits_tool_arguments_and_finishes_with_usage(self):
         data = self.request("/v1/chat/completions", {
-            "model": "troubleshooting-fixture",
+            "model": "e2e-troubleshooting-fixture",
             "messages": [{"role": "user", "content": f"{self.prefix}: {self.namespace}/{self.deployment}/{self.pod}"}],
             "tools": [{"type": "function", "function": {"name": "glob"}}],
             "stream": True,
@@ -233,7 +233,7 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
 
     def test_title_request_does_not_advance_recovery_or_count_as_a_tool_result(self):
         reply = json.loads(self.request("/v1/chat/completions", {
-            "model": "troubleshooting-fixture",
+            "model": "e2e-troubleshooting-fixture",
             "messages": [{"role": "system", "content": "Generate a concise title for this session."},
                          {"role": "user", "content": f"{self.prefix}: {self.namespace}/{self.deployment}/{self.pod}"}],
         }))

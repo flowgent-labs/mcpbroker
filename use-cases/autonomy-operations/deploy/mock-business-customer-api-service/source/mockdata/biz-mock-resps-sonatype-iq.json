@@ -1,0 +1,16 @@
+{
+  "/iq/api/v2/applications/payments/reports/settlement-scan/policy": {
+    "application": {
+      "id": "settlement"
+    },
+    "components": []
+  },
+  "/iq/api/v2/reports/applications/settlement/history": {
+    "reports": [
+      {
+        "scanId": "settlement-scan",
+        "stage": "release"
+      }
+    ]
+  }
+}

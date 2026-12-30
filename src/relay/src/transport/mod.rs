@@ -1,5 +1,7 @@
 pub(crate) mod direct;
 pub mod file_queue;
+mod frame;
+mod record;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -8,7 +10,10 @@ use async_trait::async_trait;
 
 use mcpbroker_common::{
     config::{RelayConfig, Secrets, TransportKind},
-    model::rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+    model::{
+        rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+        FilePsk, TunnelTlsMode,
+    },
 };
 
 use file_queue::FileQueueProvider;
@@ -20,6 +25,11 @@ pub struct Delivery {
 
 #[async_trait]
 pub trait RelayTransport: Send + Sync {
+    #[doc(hidden)]
+    fn streams(&self) -> Option<&file_queue::StreamMailbox> {
+        None
+    }
+
     async fn send(&self, request: JsonRpcRequest) -> Result<Option<JsonRpcResponse>>;
     async fn poll(&self) -> Result<Vec<Delivery>>;
     async fn complete(&self, delivery: &Delivery, response: Option<&JsonRpcResponse>)
@@ -43,6 +53,7 @@ pub trait TransportProvider: Send + Sync {
     async fn servers(&self) -> Result<Vec<Workspace>>;
     async fn open(&self, workspace: &Workspace) -> Result<Transport>;
     fn interval(&self) -> Duration;
+    fn psk_confirmation(&self) -> Result<Option<FilePsk>>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -61,10 +72,36 @@ pub fn provider<'a>(
         TransportKind::File => Ok(Box::new(FileQueueProvider::new(
             &config.transport.file,
             &config.bridge,
-            secrets
-                .resolve_optional(&config.transport.file.secret_ref)?
-                .unwrap_or_default(),
+            file_key(&config.transport.file, secrets)?,
         ))),
         TransportKind::Connect => bail!("CONNECT transport uses the HTTP relay listener"),
     }
+}
+
+pub(super) fn file_key(
+    config: &mcpbroker_common::config::FileQueueConfig,
+    secrets: &Secrets,
+) -> Result<String> {
+    if config.mode == TunnelTlsMode::None {
+        return Ok(String::new());
+    }
+    if !config.psk_secret_ref.is_empty() {
+        for label in config.psk_secret_ref.split('.') {
+            mcpbroker_common::model::validate_name(label)?;
+        }
+        let key = secrets.resolve(&config.psk_secret_ref).or_else(|_| {
+            std::fs::read_to_string(
+                std::path::Path::new("/var/run/secrets/mcpbroker")
+                    .join(&config.psk_secret_ref)
+                    .join("key"),
+            )
+            .map_err(anyhow::Error::from)
+        })?;
+        let key = key.trim_end_matches(['\r', '\n']);
+        anyhow::ensure!(!key.is_empty(), "FILE tunnel PSK is empty");
+        return Ok(key.to_owned());
+    }
+    Ok(secrets
+        .resolve_optional(&config.secret_ref)?
+        .unwrap_or_default())
 }

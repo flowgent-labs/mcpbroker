@@ -9,8 +9,13 @@ mod server;
 pub mod transport;
 mod upstream;
 
+pub const TCP_UPGRADE: &str = "mcpbroker-tcp/1";
+pub const TCP_TARGET_HEADER: &str = "x-mcpbroker-tcp-endpoint";
+const TCP_OPEN: &str = "relay/tcp/open";
+
 pub use bridge::run as run_bridge_with_metrics;
 pub use server::run as run_server_with_metrics;
+pub use transport::direct::{ConnectProxy, ConnectTunnel};
 pub use transport::{file_queue::FileQueueTransport, Delivery, RelayTransport};
 
 pub async fn run_bridge(

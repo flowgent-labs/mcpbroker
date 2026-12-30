@@ -100,7 +100,12 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         Ok(false)
     }
 
-    async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
+    async fn start(
+        &self,
+        manifest: &Manifest,
+        config: &Config,
+        secret: Option<&super::SecretMount>,
+    ) -> Result<String> {
         let client = Client::try_default().await?;
         let settings = &config.broker.deploy;
         ensure!(
@@ -111,6 +116,7 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         let workload = workload_name(vms, settings)?;
         let service = service_name(&workload);
         let files = format!("{workload}-files");
+        let credentials = format!("{workload}-credentials");
         let port = settings
             .gateway_port
             .map(|port| format!(":{port}"))
@@ -161,7 +167,21 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         if !settings.workload_secret_name.is_empty() {
             env_from.push(json!({"secretRef":{"name":settings.workload_secret_name}}));
         }
-        let mut resources = vec![
+        let mut volumes = vec![json!({"name":"instance","secret":{"secretName":files}})];
+        let mut mounts =
+            vec![json!({"name":"instance","mountPath":"/etc/mcpbroker-instance","readOnly":true})];
+        let mut resources = Vec::new();
+        if let Some(secret) = secret {
+            resources.push((&SECRET, credentials.as_str(), SECRET.object(
+                &credentials, vms, json!({"type":"Opaque","data":{"credentials.env":STANDARD.encode(&secret.contents)}}),
+            )));
+            volumes.push(
+                json!({"name":"credentials","secret":{"secretName":credentials,
+                "items":[{"key":"credentials.env","path":"credentials.env"}]}}),
+            );
+            mounts.push(json!({"name":"credentials","mountPath":secret.path,"subPath":"credentials.env","readOnly":true}));
+        }
+        resources.extend([
             (&SECRET, files.as_str(), SECRET.object(&files, vms, json!({"type":"Opaque","data":{"config.yaml":STANDARD.encode(rendered),"manifest.yaml":STANDARD.encode(manifest)}}))),
             (&DEPLOYMENT, workload.as_str(), DEPLOYMENT.object(&workload, vms, json!({
                 "spec":{"replicas":config.broker.deployment.replica_count,"selector":{"matchLabels":selector},"template":{"metadata":{"labels":selector},"spec":{
@@ -170,12 +190,12 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
                         "command":["mcpbroker"],"args":["--config","/etc/mcpbroker-instance/config.yaml","broker","--manifest","/etc/mcpbroker-instance/manifest.yaml"],"envFrom":env_from,
                         "ports":container_ports,
                         "readinessProbe":{"httpGet":{"path":"/healthz","port":"mcp"}},
-                        "volumeMounts":[{"name":"instance","mountPath":"/etc/mcpbroker-instance","readOnly":true}]}],
-                    "volumes":[{"name":"instance","secret":{"secretName":files}}]
+                        "volumeMounts":mounts}],
+                    "volumes":volumes
                 }}}
             }))),
             (&SERVICE, service.as_str(), service_object),
-        ];
+        ]);
         if gateway_enabled {
             let mut parent = json!({"name":settings.gateway_name});
             if let Some(namespace) = &settings.gateway_namespace {
@@ -253,11 +273,13 @@ impl BrokerDeployer for EnvoyKubernetesBrokerDeployer {
         let workload = workload_name(name, settings)?;
         let service = service_name(&workload);
         let files = format!("{workload}-files");
+        let credentials = format!("{workload}-credentials");
         for (resource, resource_name) in [
             (&ROUTE, &workload),
             (&SERVICE, &service),
             (&DEPLOYMENT, &workload),
             (&SECRET, &files),
+            (&SECRET, &credentials),
         ] {
             let api = resource.api(&client, namespace);
             if let Some(existing) = api.get_opt(resource_name).await? {

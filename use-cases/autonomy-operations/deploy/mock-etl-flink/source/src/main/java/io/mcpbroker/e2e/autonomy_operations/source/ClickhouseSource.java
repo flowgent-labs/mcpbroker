@@ -15,7 +15,7 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 public final class ClickhouseSource {
     private static final String READ_VISITS = """
         SELECT period, visits
-        FROM e2e_autonomy_troubleshooting.e2e_website_visit_log
+        FROM e2e_autonomy_operations_flink.e2e_autonomy_operations_flink_website_visit_log
         ORDER BY period, visit_date, channel
         FORMAT TabSeparated
         """;

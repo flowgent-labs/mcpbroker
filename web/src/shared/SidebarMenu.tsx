@@ -4,7 +4,7 @@ import { t } from './i18n'
 import './menus.css'
 
 const groups = [
-  { name: 'MCP Servers', icon: Server, pages: ['servers', 'native-tools', 'virtual-tools', 'backends'] },
+  { name: 'MCP Servers', icon: Server, pages: ['servers', 'native-tools', 'virtual-tools', 'backends', 'secrets'] },
   { name: 'Deployments', icon: Boxes, pages: ['workloads', 'history'] },
   { name: 'Relay', icon: Radio, pages: ['transports', 'queue', 'nodes'] },
   { name: 'Observability', icon: Activity, pages: ['traces', 'metrics', 'alerts'] },

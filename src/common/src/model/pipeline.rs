@@ -26,7 +26,7 @@ pub struct VirtualTool {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Step {
     pub id: String,
     pub kind: StepKind,
@@ -58,7 +58,7 @@ pub struct StepSpec {
     pub args: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
-    #[serde(rename = "backend_ref", skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub backend_ref: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub method: String,
@@ -66,35 +66,25 @@ pub struct StepSpec {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<Query>,
-    #[serde(
-        rename = "sql_acl_ref",
-        alias = "sql_acl",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub sql_acl_ref: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub parameters: Value,
-    #[serde(rename = "allowed_tables", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_tables: Option<Vec<String>>,
-    #[serde(rename = "denied_tables", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub denied_tables: Option<Vec<String>>,
-    #[serde(rename = "allowed_columns", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_columns: Option<Vec<String>>,
-    #[serde(rename = "denied_columns", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub denied_columns: Option<Vec<String>>,
-    #[serde(rename = "allowed_functions", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_functions: Option<Vec<String>>,
-    #[serde(rename = "denied_functions", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub denied_functions: Option<Vec<String>>,
-    #[serde(
-        rename = "require_explicit_columns",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub require_explicit_columns: Option<bool>,
-    #[serde(
-        rename = "allowed_collections",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_collections: Option<Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Value>,
@@ -108,17 +98,13 @@ pub struct StepSpec {
     pub expr: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invoke: Option<CommandInvoke>,
-    #[serde(alias = "stdin_base64", skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub stdin_base64: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
-    #[serde(alias = "max_response_bytes", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_response_bytes: Option<usize>,
-    #[serde(
-        rename = "output_mode",
-        alias = "outputMode",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub output_mode: String,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub output: Value,
@@ -473,7 +459,7 @@ pub(super) fn validate_pipeline(
                     "command output_mode requires inline or file and cannot be combined with output"
                 );
                 let backend = backend.context("command backend is required")?;
-                if let Some((relay, peer)) = manifest.transport_relay(backend)? {
+                if let Some((relay, peer)) = manifest.tunnel_relay(backend)? {
                     ensure!(
                         step.spec.via.is_empty() || backend.via.is_empty(),
                         "configure command relay hops on the backend or step"

@@ -188,6 +188,20 @@ impl DatabaseDialect {
                 );
             }
         }
+        if let Some(schema) = &backend.schema {
+            ensure!(
+                self == Self::Postgres,
+                "database.schema is supported by PostgreSQL"
+            );
+            ensure!(
+                schema.len() <= 63
+                    && schema.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && schema
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "database.schema must be a PostgreSQL identifier"
+            );
+        }
         let Some(auth) = backend.database_auth() else {
             ensure!(self != Self::Postgres, "PostgreSQL requires database auth");
             return Ok(());
@@ -198,7 +212,7 @@ impl DatabaseDialect {
             "invalid database auth username"
         );
         ensure!(
-            auth.password_env.is_none() || auth.secret_ref.is_none(),
+            auth.password_ref.is_none() || auth.secret_ref.is_none(),
             "database auth accepts one credential reference"
         );
         if let Some(reference) = auth.credential_ref() {

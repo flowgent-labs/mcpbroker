@@ -5,7 +5,7 @@ import json
 import os
 from time import monotonic, time
 
-from util.context import BaseVerifier, Mcp
+from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.grafana import GrafanaOverview
 from util.kubernetes import ScenarioRelease
 from util.logging import StructuredLogs
@@ -21,7 +21,7 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
         self.release.open(self.release.relay_namespace)
         self.relay = self.release.workload("relay")
         self.bridge_host = self.release.hostname(self.relay + "-bridge", self.release.relay_namespace)
-        image = os.getenv("MCP_BROKER_E2E_IMAGE", "mcpbroker:local")
+        image = E2EImagesDefinitions.reference("mcpbroker")
         self.release.upload_image(image)
         repository, tag = image.rsplit(":", 1)
         broker = context.root.parents[1] / "deploy/helm/mcpbroker"
@@ -30,6 +30,8 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
                           "--set", f"mcpbroker.image.repository={repository}",
                           "--set-string", f"mcpbroker.image.tag={tag}",
                           "--set", "mcpbroker.image.pullPolicy=Never",
+                          "--set-string", f"secrets.kubernetes.workloadSecretName={FileRelay.workload_secret_name}",
+                          "--set", "mcpbroker.config.broker.deploy.workload_env[0]=RELAY_PSK",
                           "--set", "gateway.enabled=false",
                           "--set", "mcpbroker.config.broker.allowed_upstream_hosts[0]=" + self.bridge_host,
                           "--set", "mcpbroker.config.broker.deploy.kubernetes_workload_prefix=" + self.release.prefix,
@@ -50,12 +52,14 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
     def manifest(self, name):
         return {
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
-            "spec": {"deployment": "k8s_envoy", "backends": [
-                {"name": "relay-bridge", "kind": "relay", "endpoint": f"http://{self.bridge_host}:8080/", "relay_protocol": "FILE"},
-                {"name": "latency-probe", "kind": "command", "transport": "relay-bridge"},
-            ], "virtualTools": [{"name": "probe", "pipeline": [
+            "spec": {"deployment": "k8s_envoy", "backends": {
+                "tlss": {"relay": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}}, "static_services": [
+                {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
+                 "tlsRef": "relay"},
+                {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
+            ]}, "virtualTools": [{"name": "probe", "pipeline": [
                 {"id": "result", "kind": "command", "spec": {
-                    "backend_ref": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
+                    "backendRef": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
                 {"id": "done", "kind": "return", "spec": {"from": "$result", "expr": ".exit_code"}},
             ]}]},
         }

@@ -1,4 +1,4 @@
-image: clickhouse/clickhouse-server:25.8
+image: ""
 env:
   CLICKHOUSE_USER: "fixture"
   CLICKHOUSE_PASSWORD: "fixture-writer"

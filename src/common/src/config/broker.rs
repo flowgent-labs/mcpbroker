@@ -23,6 +23,9 @@ pub struct BrokerConfig {
     pub tfs: Option<ArtifactConfig>,
     pub allowed_origins: Vec<String>,
     pub allowed_upstream_hosts: Option<Vec<String>>,
+    #[serde(skip_serializing)]
+    pub master_key: String,
+    pub secret_mount_dir: PathBuf,
     pub deploy: DeployConfig,
     pub deployment: DeploymentConfig,
     pub controller: ControllerConfig,
@@ -44,10 +47,27 @@ impl Default for BrokerConfig {
             tfs: None,
             allowed_origins: Vec::new(),
             allowed_upstream_hosts: None,
+            master_key: String::new(),
+            secret_mount_dir: "/run/secrets/mcpbroker/broker".into(),
             deploy: DeployConfig::default(),
             deployment: DeploymentConfig::default(),
             controller: ControllerConfig::default(),
         }
+    }
+}
+
+impl BrokerConfig {
+    pub fn secret_path(&self, name: &str) -> anyhow::Result<PathBuf> {
+        crate::model::validate_name(name)?;
+        anyhow::ensure!(
+            self.secret_mount_dir.is_absolute()
+                && self.secret_mount_dir.components().all(|part| !matches!(
+                    part,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )),
+            "broker.secret_mount_dir must be an absolute directory"
+        );
+        Ok(self.secret_mount_dir.join(format!("{name}.env")))
     }
 }
 

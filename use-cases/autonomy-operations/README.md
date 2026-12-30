@@ -6,7 +6,7 @@ An internal troubleshooting agent investigates a failed settlement job. It corre
 
 | MCP server | Troubleshooting task |
 | --- | --- |
-| [ClickHouse](deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml) | Inspect table columns, group rows, and read a bounded result through a named upstream MCP tool. |
+| [ClickHouse](deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml) | Inspect table columns, group rows, and read a bounded result through a named upstream MCP tool. |
 | [BigQuery](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-bq-query.v1.virtualmcpserver.yaml) | Compare table metadata, trace counts, and recent ETL rows. |
 | [Cloud Logging](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-log-query.v1.virtualmcpserver.yaml) | Find matching workload logs and collect a JSON artifact. |
 | [Cloud SQL PostgreSQL](deploy/mcpbroker-api/config/manifests/mcpserver/gcp-pg-query.v1.virtualmcpserver.yaml) | Inspect source-side records through a configured read-only BigQuery connection. |
@@ -25,9 +25,11 @@ Each backend declares `auth.oidc`. Set `enabled: true`, `discovery_url`, `client
 
 The backend's `transport` selects `local` or a named channel such as `relay-bridge`. ClickHouse declares its target URL independently and sends MCP calls through the bridge. Both the upstream and the channel can declare TLS and authentication settings. [Backend and Relay configuration](../../deploy/README.md#relay)
 
-The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. ClickHouse tools take an explicit database and table, such as `etl_dev.job_runs`.
+The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. E2E databases, datasets, tables, and MongoDB collections use the `e2e_autonomy_operations_` prefix. For example, the ClickHouse API verifier queries `e2e_autonomy_operations_clickhouse_api_dev.e2e_autonomy_operations_clickhouse_api_job_runs`.
 
-Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json`.
+Cloud Logging, BigQuery, and Cloud SQL PostgreSQL tools pass `--project` and `--account` to `gcloud`. Cloud Storage selects the object by its `gs://` URI and passes `--account` to select credentials. Replace the applicable enums with the approved values for your deployment. The host Relay Server uses the selected account's existing credentials.
+
+Keycloak imports the [test realm](deploy/keycloak/config/mcpbroker-e2e-realm.json) on startup. It issues signed client-credentials tokens for the management API and the SonarQube upstream. The authorization scenarios check the correct audience and scope, reject a token minted for an unrelated audience, and reject a valid token that lacks `broker.manage`. The [Keycloak Helm chart](deploy/keycloak/helm/Chart.yaml) accepts the same realm with `--set-file realmConfig=deploy/keycloak/config/mcpbroker-e2e-realm.json` and an `image` selected from the shared catalog.
 
 ## Run verification
 
@@ -38,7 +40,16 @@ python3 use-cases/autonomy-operations/runner.py --scenario clickhouse-settlement
 python3 use-cases/autonomy-operations/runner.py --rounds 3 --skip-image-build --cleanup-after-run
 ```
 
-Use `docker compose -f deploy/docker-compose.yaml up -d` in this directory to start the stack separately. The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
+To start the Compose stack separately, resolve the image catalog from this directory.
+
+```sh
+image_env=$(mktemp)
+python3 verifier/context.py --compose-env > "$image_env"
+MCPBROKER_E2E_RELAY_PSK=$(openssl rand -hex 32) \
+  docker compose --env-file "$image_env" -f deploy/docker-compose.yaml up -d
+```
+
+The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
 
 ### Reports and evidence
 
@@ -85,7 +96,7 @@ Kubernetes runs use fixed, test-owned namespaces so the workloads are easy to fi
 | `e2e-mcpbroker-mock` | Cloud Logging, Cloud Storage and OpenAI fixtures, real ClickHouse and ClickHouse MCP, Flink Operator and the OpenCode repair Job. |
 | `e2e-mcpbroker-gateway` | Dedicated Envoy Gateway installation when the test suite supplies the GatewayClass. An existing externally managed class can also be selected. |
 
-Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Their Relay backends explicitly select `relay_protocol: FILE`, the file-queue default. Scenario 02 selects `CONNECT` in its own manifest. Native tool groups reference OpenAPI files under the catalog's `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
+Virtual server manifests live in the [API catalog](deploy/mcpbroker-api/config/manifests/mcpserver). Their Relay backends explicitly select `tunnel.type: FILE`, the file-queue default. Scenario 02 selects `CONNECT` in its own manifest. Native tool groups reference OpenAPI files under the catalog's `openapi/` directory. The API fixture mounts the schema directory and imports the manifests selected by each verifier. SonarQube and Nexus keep their pipeline-only native operations out of `tools/list` through `expose.excludes`.
 
 Scenario 01 deploys V1 first and confirms the parsing failure. It checks that invalid Base64 repair requests leave V1 unchanged. OpenCode then examines the source and logs, writes the V2 source, requests a build and an upload, and applies the reviewed V2 manifest through real `kubectl`. It verifies recovery before deleting the fixture resource. [FlinkDeployment fixture](deploy/mcpbroker-relay-server/config/flink-deployment.yaml)
 
@@ -110,7 +121,7 @@ python3 use-cases/autonomy-operations/runner.py --deployer kubernetes -s 01,02,2
 
 Scenario 01 requires the Broker image, an Envoy GatewayClass and the official images pinned in the verifier. The default class is `e2e-mcpbroker`. CI installs the official Envoy chart with the [E2E Helm post-renderer](deploy/envoy-gateway/helm/post_renderer.py). Fetch missing images through `~/mirror-pull.sh`. The installed OpenCode image is `ghcr.io/anomalyco/opencode:2.0.0`. The OpenAI-compatible provider scripts the troubleshooting turns, including streaming tool calls, against the prompt and observed tool results. Cloud Logging and GCS mocks implement the REST operations used by the scenario. [Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) · [Cloud Storage Objects get](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get) · [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create)
 
-The OpenAI fixture matches `namespace/deployment`, `namespace/pod`, or `namespace/deployment/pod` against the verifier's runtime values. The [`mock-resps.json`](deploy/mock-openai-service/source/mock-resps.json) conversation checks advertised tool names, the order and arguments of assistant calls, and the paired tool results. Valid retries reuse the same call ID. The session disables automatic compaction and source formatting so each request carries the complete tool history and the write tool preserves the supplied source. The model returns the final summary after the build, upload, apply, recovery-log, and query evidence is confirmed. The transcript and confirmed call IDs are stored in the run's `evidence/s01/` directory. The Flink Relay uses a short-lived namespace-scoped service account and shares a disposable workspace with the broker workloads.
+The OpenAI fixture matches `namespace/deployment`, `namespace/pod`, or `namespace/deployment/pod` against the verifier's runtime values. The [Flink conversation](deploy/mock-openai-service/source/mockdata/mock-resps-e2e-flink-troubleshooting.json) checks advertised tool names, the order and arguments of assistant calls, and the paired tool results. Valid retries reuse the same call ID. The session disables automatic compaction and source formatting so each request carries the complete tool history and the write tool preserves the supplied source. The model returns the final summary after the build, upload, apply, recovery-log, and query evidence is confirmed. The transcript and confirmed call IDs are stored in the run's `evidence/s01/` directory. The Flink Relay uses a short-lived namespace-scoped service account and shares a disposable workspace with the broker workloads.
 
 The [website growth job](deploy/mock-etl-flink/source/pom.xml) uses JDK 22 and Flink 2.2.2. The starter workspace contains V1 and the [developer repair request](deploy/mock-etl-flink/config/repair-request.md). OpenCode first enumerates the Maven project with `glob`. The model fixture checks that the listing includes every visible source path and rejects truncated results. OpenCode reads V1 from the discovered path, keeping the directory listing and V1 contents in the same conversation. After diagnosis, it reads the repair request. The model returns the complete V2 source in a `write` call to the discovered package directory, then requests `mvn -Djob.version=v2 clean package`. The build container runs Maven against its bundled dependency cache and uploads the JAR through the fixture `gcloud storage cp` command. The verifier checks the JAR's source digest and collects the V2 startup log for OpenCode to retrieve through Cloud Logging. [OpenCode tools](https://opencode.ai/docs/tools/#glob)
 
@@ -129,15 +140,39 @@ Infrastructure panels show CPU, resident memory, and scrape availability per dae
 
 ### Native database E2E
 
-Scenario `34` starts real PostgreSQL and MongoDB instances in a dedicated Colima Kubernetes namespace and uses the local Broker binary to exercise both canonical manifests over MCP. It seeds customer and order data, verifies discovery, filtering, projection, and pagination, and checks that the configured ACLs deny access to protected tables and collections.
+Scenarios `34` and `40` start real PostgreSQL and MongoDB in separate Kubernetes namespaces. OpenCode calls each canonical VMS through the Broker, Relay Bridge, and Relay Server. PostgreSQL uses mTLS on both Relay network hops and verifies two distinct client identities. MongoDB uses `NONE` on both hops inside its isolated namespace. Each verifier checks exact query rows, both directions of native TCP traffic, and destination rejection. PostgreSQL also verifies that both listeners reject clients without a certificate.
 
-Use the local images `registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3` and `registry.cn-shenzhen.aliyuncs.com/wl4g/mongo:8.0`. Import missing images through the mirror. Set `MCP_BROKER_BINARY` to select a rebuilt binary if it lives outside `target/debug`.
+Preload PostgreSQL, MongoDB, OpenCode, and Python from the E2E image catalog and provide a current MCPBroker runtime image. The model fixture resolves each `e2e-*` scenario directly to its own [mockdata](deploy/mock-openai-service/source/mockdata) conversation. The harness reads the actual MCP tool result from the OpenCode transcript.
+
+For the Flink and four database scenarios, `model-http.jsonl` contains the model request bodies and emitted SSE frames. `mcp-http.jsonl` contains the request and response bodies that OpenCode exchanged with the configured MCP endpoints. `tool-receipts.json` links each tool call ID to its arguments, output, and model receipt. FILE scenarios export decoded control requests and responses. Native database transport logs record protocol, peer identities when authenticated, and byte counts.
 
 ```sh
-python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 34 --no-build --skip-clean
+python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 34,40 --no-build --skip-clean
 ```
-
 
 Scenario `35` runs ClickHouse over its native socket and verifies SQL ACL denial, row counts, and a sanitized authentication failure. Build with `cargo build --locked --features db-clickhouse` and run the same command with `--scenario 35`. Its fixture image is `registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6`.
 
 Scenario `36` installs the standalone BigQuery mock in an isolated namespace. The Broker's BigQuery SDK submits a query, polls the pending job, and reads all 40 rows over paginated v2 responses. The verifier separately checks that a rejected SQL query causes zero upstream calls. Build with `cargo build --locked --features db-bigquery` and run the same command with `--scenario 36`. [BigQuery wire contract and fixture](deploy/mock-gcp-bigquery-service/README.md)
+
+### ClickHouse over FILE Relay
+
+Scenario `37` starts with OpenCode and sends the canonical query through the Broker and FILE Relay Bridge. The Bridge and host Relay Server exchange records with explicit `PSK` mode. The Server reaches the official ClickHouse MCP service over verified HTTPS, and that service queries ClickHouse on port 8123. The verifier decrypts both queue files with `mcpbroker console relay`, correlates the SQL request and returned rows by JSON-RPC ID, and checks ClickHouse's own query log and wrong-key rejection.
+
+The same scenario also calls ClickHouse using a separate VMS API service with an explicit endpoint and no static Relay Server registration. Scenario `38` enables dynamic routing for native TCP and checks the database address carried in the FILE session.
+
+Use the ClickHouse image from scenario `35`, `ghcr.io/clickhouse/mcp-clickhouse:0.7`, and a locally available MCPBroker runtime image. Set `MCP_BROKER_E2E_IMAGE` to select the runtime image and `MCP_BROKER_BINARY` to select the host Relay executable when needed.
+
+```sh
+python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 37 --no-build --skip-clean
+```
+
+### Native ClickHouse over FILE Relay
+
+Scenario `38` sends the OpenCode request to a Broker and FILE Relay Bridge in an egress-isolated pod. The shared volume uses explicit `PSK` mode and carries the native TCP stream to a host Relay Server, which connects to ClickHouse on port 9000. The verifier uses `mcpbroker console relay` to pair the decrypted TCP opening and acknowledgment with the payload session, checks both payload directions and query rows, and verifies wrong-key rejection and live following.
+
+Preload the ClickHouse image from scenario `35`. Build the runtime image and host broker with `db-clickhouse` enabled.
+
+```sh
+make build-image MCPBROKER_CARGO_FEATURES=db-clickhouse
+make e2e-k8s E2E_K8S_SCENARIOS=38
+```

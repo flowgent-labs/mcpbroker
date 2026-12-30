@@ -41,6 +41,7 @@ struct RpcRelay {
     backend_ref: String,
     via: Vec<String>,
     strip_meta: bool,
+    endpoint: Option<String>,
 }
 
 pub(super) struct Backend {
@@ -81,6 +82,7 @@ impl HttpClient {
         spec: &ManifestSpec,
         http: &HttpRoleConfig,
         config: &BrokerConfig,
+        secrets: &mcpbroker_common::config::Secrets,
         separator: NamespaceSeparator,
         metrics: Arc<Metrics>,
     ) -> Result<Self> {
@@ -97,9 +99,9 @@ impl HttpClient {
         for backend in &spec.backends {
             let name = &backend.name;
             if backend.kind == BackendKind::Relay {
-                upstreams.insert(name.clone(), backend.upstream()?);
+                upstreams.insert(name.clone(), backend.relay_upstream()?);
             } else if backend.kind == BackendKind::Api {
-                if let Some((peer, relay)) = spec.transport_relay(backend)? {
+                if let Some((peer, relay)) = spec.tunnel_relay(backend)? {
                     if !relay.uses_connect() {
                         rpc_relays.insert(
                             name.clone(),
@@ -107,6 +109,8 @@ impl HttpClient {
                                 backend_ref: peer.to_owned(),
                                 via: backend.via.clone(),
                                 strip_meta: backend.strip_meta.unwrap_or(true),
+                                endpoint: (!backend.endpoint.is_empty())
+                                    .then(|| backend.endpoint.clone()),
                             },
                         );
                     }
@@ -120,20 +124,30 @@ impl HttpClient {
                 let backend = spec.backend(&name);
                 let tls = backend.and_then(|backend| backend.tls.as_ref());
                 let tunnel = if let Some(backend) = backend {
-                    spec.transport_relay(backend)?
+                    spec.tunnel_relay(backend)?
                         .filter(|(_, relay)| relay.uses_connect())
-                        .map(|(_, relay)| Tunnel::new(relay, tls))
+                        .map(|(_, relay)| Tunnel::new(relay, backend, secrets))
                         .transpose()?
                 } else {
                     None
                 };
-                let tls_client = tls
-                    .map(|tls| {
-                        tls.configure(builder())?
-                            .build()
-                            .map_err(anyhow::Error::from)
-                    })
-                    .transpose()?;
+                let tls_client = match backend {
+                    Some(relay) if relay.kind == BackendKind::Relay && !relay.uses_connect() => {
+                        Some(
+                            relay
+                                .relay_tunnel()?
+                                .file_client(builder(), secrets)?
+                                .build()?,
+                        )
+                    }
+                    _ => tls
+                        .map(|tls| {
+                            tls.configure_with_secrets(builder(), secrets)?
+                                .build()
+                                .map_err(anyhow::Error::from)
+                        })
+                        .transpose()?,
+                };
                 let policies = middleware
                     .http_client_pool
                     .iter()
@@ -153,7 +167,7 @@ impl HttpClient {
                     name,
                     Backend {
                         endpoint: url(&upstream.endpoint)?,
-                        credentials: Credentials::new(upstream.auth),
+                        credentials: Credentials::with_secrets(upstream.auth, secrets),
                         session_forward: upstream.enable_mcp_session_forward,
                         client: tls_client,
                         policies,
@@ -302,6 +316,13 @@ impl HttpClient {
             session = Some(transport.initialize("mcpbroker").await?);
             let id = json!(uuid::Uuid::new_v4());
             let mut request = JsonRpcRequest::tool_call(id.clone(), tool, Value::Object(arguments));
+            if let Some(endpoint) = self
+                .rpc_relays
+                .get(&spec.backend_ref)
+                .and_then(|relay| relay.endpoint.as_deref())
+            {
+                request.set_relay_endpoint(endpoint);
+            }
             if let Some(meta) = meta.filter(|_| !strip_meta) {
                 request.params["_meta"] = Value::Object(meta.clone());
             }

@@ -15,16 +15,26 @@ use mcpbroker_common::{
         trace,
     },
     config::{RelayConfig, Secrets, TransportKind},
-    model::{rpc::JsonRpcRequest, NamespaceSeparator},
+    model::{
+        rpc::{JsonRpcRequest, JsonRpcResponse, RpcError},
+        NamespaceSeparator,
+    },
     route::server::serve,
     utils::shutdown::shutdown,
 };
-use tokio::task::JoinHandle;
+use serde_json::{json, Value};
+use tokio::{
+    net::TcpStream,
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
 use tracing::Instrument as _;
+use uuid::Uuid;
 
 use crate::{
     dispatch::Dispatch,
-    transport::{self, direct, TransportProvider, Workspace},
+    transport::{self, direct, file_queue::StreamMailbox, TransportProvider, Workspace},
+    TCP_OPEN,
 };
 
 pub async fn run(
@@ -113,7 +123,9 @@ async fn start_worker(
     );
     Ok(tokio::spawn(async move {
         let _monitor = monitor;
+        let mut connections = JoinSet::new();
         loop {
+            while connections.try_join_next().is_some() {}
             match transport.poll().await {
                 Ok(deliveries) => {
                     for mut delivery in deliveries {
@@ -127,7 +139,22 @@ async fn start_worker(
                         if let Ok(request) = &mut delivery.request {
                             trace::parent(&span, &request.take_relay_trace());
                         }
-                        let response = dispatcher.handle(&delivery.request).instrument(span).await;
+                        let response = async {
+                            match &delivery.request {
+                                Ok(request) if request.method == TCP_OPEN => {
+                                    open_tcp(
+                                        request,
+                                        transport.streams(),
+                                        &dispatcher,
+                                        &mut connections,
+                                    )
+                                    .await
+                                }
+                                _ => dispatcher.handle(&delivery.request).await,
+                            }
+                        }
+                        .instrument(span)
+                        .await;
                         while let Err(error) =
                             transport.complete(&delivery, response.as_ref()).await
                         {
@@ -141,6 +168,34 @@ async fn start_worker(
             tokio::time::sleep(interval).await;
         }
     }))
+}
+
+async fn open_tcp(
+    request: &JsonRpcRequest,
+    streams: Option<&StreamMailbox>,
+    dispatcher: &Dispatch,
+    connections: &mut JoinSet<()>,
+) -> Option<JsonRpcResponse> {
+    let id = request.id.clone()?;
+    let result = async {
+        let mailbox = streams.ok_or_else(|| RpcError::new(-32000, "TCP mailbox not configured"))?;
+        let target = request.params["backend_ref"].as_str()
+            .ok_or_else(|| RpcError::new(-32602, "missing TCP backend name"))?;
+        let endpoint = request.params["endpoint"].as_str()
+            .ok_or_else(|| RpcError::new(-32602, "missing TCP endpoint"))?;
+        let endpoint = dispatcher.tcp_target(target, endpoint)?;
+        let session_id = request.params["session"].as_str().and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| RpcError::new(-32602, "invalid TCP session"))?;
+        let session = mailbox.claim(session_id).await
+            .map_err(|_| RpcError::new(-32000, "TCP session unavailable"))?;
+        let socket = timeout(std::time::Duration::from_secs(5), TcpStream::connect((endpoint.0.as_str(), endpoint.1)))
+            .await.ok().and_then(Result::ok)
+            .ok_or_else(|| RpcError::new(-32000, "TCP destination unavailable"))?;
+        tracing::info!(backend_ref = %target, session = %session_id, "FILE relay TCP connection opened");
+        connections.spawn(session.transfer(socket));
+        Ok::<Value, RpcError>(json!({}))
+    }.await;
+    Some(JsonRpcResponse::new(id, result))
 }
 
 async fn run_connect(
@@ -180,10 +235,18 @@ async fn connect_request(
         let Some(authority) = direct::request_authority(&request) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if !dispatcher.origins.contains(&authority) {
+        let database = dispatcher.database_origins.get(&authority);
+        if !dispatcher.allow_dynamic
+            && database.is_none()
+            && !dispatcher.origins.contains(&authority)
+        {
             return (StatusCode::FORBIDDEN, "CONNECT destination is not allowed").into_response();
         }
-        return direct::bridge(request, direct::dial_origin(&authority).await).await;
+        let stream = direct::dial_origin(&authority).await;
+        if let Some(backend) = database.filter(|_| stream.is_ok()) {
+            tracing::info!(backend_ref = %backend, %authority, "CONNECT relay TCP connection opened");
+        }
+        return direct::bridge(request, stream, direct::Framing::FromPeer).await;
     }
     if request.uri().scheme().is_some() {
         return StatusCode::FORBIDDEN.into_response();

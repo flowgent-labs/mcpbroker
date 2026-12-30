@@ -8,7 +8,7 @@ import org.apache.flink.api.connector.sink2.WriterInitContext;
 
 public final class ClickhouseSink implements Sink<Double> {
     private static final String INSERT = """
-        INSERT INTO e2e_autonomy_troubleshooting.e2e_website_visit_growth
+        INSERT INTO e2e_autonomy_operations_flink.e2e_autonomy_operations_flink_website_visit_growth
         VALUES (%s)
         """;
 

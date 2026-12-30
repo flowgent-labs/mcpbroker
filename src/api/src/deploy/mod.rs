@@ -6,7 +6,7 @@ pub use docker::DockerBrokerDeployer;
 pub use host::HostBrokerDeployer;
 pub use kubernetes::EnvoyKubernetesBrokerDeployer;
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
@@ -18,11 +18,21 @@ use mcpbroker_common::{
 
 #[async_trait]
 pub trait BrokerDeployer: Send + Sync {
-    async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String>;
+    async fn start(
+        &self,
+        manifest: &Manifest,
+        config: &Config,
+        secret: Option<&SecretMount>,
+    ) -> Result<String>;
     async fn stop(&self, name: &str, config: &Config) -> Result<()>;
     async fn running(&self, _name: &str, _config: &Config) -> Result<bool> {
         anyhow::bail!("workload inspection is unavailable for this deployer")
     }
+}
+
+pub struct SecretMount {
+    pub path: PathBuf,
+    pub contents: String,
 }
 
 #[derive(Default)]

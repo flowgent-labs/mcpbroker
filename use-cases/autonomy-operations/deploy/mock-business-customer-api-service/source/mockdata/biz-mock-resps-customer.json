@@ -1,0 +1,17 @@
+{
+  "configurations": {
+    "cust-1001": {
+      "region": "eu-west-1",
+      "settlementCurrency": "EUR",
+      "settlementTimeZone": "Europe/Paris"
+    },
+    "cust-2001": {
+      "region": "us-east-1",
+      "settlementCurrency": "USD",
+      "settlementTimeZone": "America/New_York"
+    }
+  },
+  "notFound": {
+    "code": "CUSTOMER_NOT_FOUND"
+  }
+}

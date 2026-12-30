@@ -18,22 +18,22 @@ Build a complete `mcpbroker.io/v1` `VirtualMCPServer` manifest or extend the use
 
 | Step | Use |
 | --- | --- |
-| `call` | Forward to a named API backend using `spec.backend_ref`. Use a fixed MCP `tool` with `vars`, an OpenAPI `tool` with `args` (use `{}` for no arguments), or HTTP `method` and `path`. |
-| `sql` | Query a named database backend after evaluating `spec.sql_acl_ref` from `spec.sql_acls`. Supply `query` and configure table, column, or function restrictions as needed. Explicit projections are required by default. PostgreSQL supports bound text `parameters`. |
-| `mongo` | Run a bounded MongoDB `find` or discover collections. Use `spec.sql_acl_ref` and supply `allowed_collections` and a `query` object. |
+| `call` | Forward to a named API backend using `spec.backendRef`. Use a fixed MCP `tool` with `vars`, an OpenAPI `tool` with `args` (use `{}` for no arguments), or HTTP `method` and `path`. |
+| `sql` | Query a named database backend after evaluating `spec.sqlAclRef` from `spec.sqlAcls`. Supply `query` and configure table, column, or function restrictions as needed. Explicit projections are required by default. PostgreSQL supports bound text `parameters`. |
+| `mongo` | Run a bounded MongoDB `find` or discover collections. Use `spec.sqlAclRef` and supply `allowedCollections` and a `query` object. |
 | `command` | Execute `spec.invoke.command` and its argv through a named command backend. |
 | `jq` | Transform data from `spec.from` using `spec.expr` and optional `spec.vars`. |
 | `return` | Finish the pipeline, optionally applying a jq expression. |
 
-Use the `for_each` modifier on an action to process an array with bounded concurrency. Set `preserveOrder` when output order matters. Use `before` for per-item setup and `select` to project each result.
+Use the `forEach` modifier on an action to process an array with bounded concurrency. Set `preserveOrder` when output order matters. Use `before` for per-item setup and `select` to project each result.
 
 Keep step IDs unique within their pipeline. Use `$input.field` for input values, `$stepId.field` for earlier results, and `$item.field` for foreach bindings. Command argv and environment values also support scalar templates such as `'--project={{.input.project}}'`.
 
 ## Backends and Credentials
 
-- List each backend by `name` in `spec.backends`. A `kind: api` backend declares its real `endpoint`. Register native tools in `spec.nativeTools` with `backend_ref` and an OpenAPI document supplied by `openapi_path` or the backend. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `transport: local` for a direct connection or a relay backend with `relay_protocol: CONNECT` for relayed HTTP operations. Relay backends default to `relay_protocol: FILE` for file queues.
-- A command backend declares `transport` explicitly. Use `direct-exec` by convention with `transport: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
-- A relay backend's `auth` authenticates the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
+- List each backend by `name` in `spec.backends.static_services`. Define profiles in `spec.backends.tlss` and `spec.backends.auths` and select them with `tlsRef` and `authRef`. Direct or CONNECT API backends declare `api.endpoint`. FILE APIs can omit it when the Relay Server registers the backend name. A FILE API with an endpoint can use dynamic routing on an enabled Relay Server. Register native tools in `spec.nativeTools` with `backendRef` and an OpenAPI document supplied by `openapiPath` or the backend under `api.openapiPath` or `api.openapi`. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `tunnelRef: local` for a direct connection or a relay backend with `tunnel.type: CONNECT` for relayed HTTP operations. Relay backends declare `tunnel.type: FILE` for file queues.
+- A command backend declares `tunnelRef` explicitly. Use `direct-exec` by convention with `tunnelRef: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
+- A relay backend's `authRef` selects credentials for the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
 - Relayed calls use standard MCP `tools/call`. Match `broker.protocol.namespace_separator` across the Broker and Relay Server, and on any additional relay hop. It defaults to `"__"`. Use `spec.tool` when the public virtual tool name differs from the upstream MCP tool name. The MCP reply exposes `content` and `structuredContent`. Use `timeout` and `maxResponseBytes` to bound the call.
 
 ## Command and Data Boundaries
@@ -47,8 +47,13 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 ## Shared Examples
 
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
+Show optional settings as short comments beside the applicable configuration in each example.
+For static HTTP credentials, show `tokenEnv` and `header` alongside `auth.oidc`.
+For FILE PSK, show `pskSecretEnv` naming the key in the VMS Secret's dotenv file.
 
-Use one tool name when a backend credential covers multiple approved targets. For Cloud Logging,
+Use one tool name when a backend credential covers multiple approved targets. Cloud Logging, BigQuery, and Cloud SQL PostgreSQL require `project_id` and `account`. Cloud Storage uses the bucket and object path to select the target and requires `account` to select credentials. Edit the applicable enums for the deployment. The Relay Server must already have Google Cloud CLI credentials for the selected account. A custom `allowed_flags.gcloud` list must include the flags used by its tools.
+
+For Cloud Logging,
 edit the shared `project_id`, `location`, `cluster_name`, `namespace`, and CI repository choices.
 The selected `project_id` sets the project that the CLI reads. For BigQuery, edit the shared
 `project_id`, `dataset` and `location` choices.
@@ -73,7 +78,10 @@ use a dedicated host rule, kubeconfig and namespace allowlist.
 ClickHouse, PostgreSQL, and MongoDB use explicit `_platdev`, `_platsit` and `_platuat` tool
 and backend names. The SIT and UAT variants reference the development schemas and pipeline
 steps through YAML anchors. Set each endpoint and the corresponding read-only credentials.
-ClickHouse Relay upstream registrations must match the three API backend names. Match the
+For native queries through a Relay, set `tunnelRef` and register `kind: database`
+with a matching `tcp://host:port` endpoint on the Relay Server. FILE uses backend names
+for routing, and CONNECT uses exact host and port authorities. Keep database credentials in the
+Broker. ClickHouse MCP Relay registrations use `kind: api` and match the three API backend names. Match the
 PostgreSQL schema enum with its SQL table allowlist and use the MongoDB collection ACL and
 database grants to define the allowed data. Use bounded names for tables and collections
 discovered at runtime.
@@ -89,8 +97,9 @@ and sort choices with the available columns. Use separate controls for credentia
 namespace, SQL and collection scope.
 
 - Native-tool composition and HTTP responses [SonarQube](resources/manifests/virtualmcpserver/sonarqube.v1.virtualmcpserver.yaml), [Sonatype IQ](resources/manifests/virtualmcpserver/sonatype-iq.v1.virtualmcpserver.yaml), [Sonatype Nexus](resources/manifests/virtualmcpserver/sonatype-nexus.v1.virtualmcpserver.yaml)
-- MCP forwarding with mapped arguments and bounded queries [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-query.v1.virtualmcpserver.yaml)
-- Direct database queries [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query.v1.virtualmcpserver.yaml)
+- HTTPS MCP queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml)
+- Native TCP queries over FILE Relay [ClickHouse](resources/manifests/virtualmcpserver/clickhouse-native-query-file-relay.v1.virtualmcpserver.yaml)
+- Native TCP queries over CONNECT Relay [PostgreSQL](resources/manifests/virtualmcpserver/postgres-query-connect-relay.v1.virtualmcpserver.yaml), [MongoDB](resources/manifests/virtualmcpserver/mongo-query-connect-relay.v1.virtualmcpserver.yaml)
 - Command-backed diagnostics and artifacts [Cloud Logging](resources/manifests/virtualmcpserver/gcp-log-query.v1.virtualmcpserver.yaml), [Cloud Storage](resources/manifests/virtualmcpserver/gcp-storage.v1.virtualmcpserver.yaml), [BigQuery](resources/manifests/virtualmcpserver/gcp-bq-query.v1.virtualmcpserver.yaml), [Cloud SQL PostgreSQL](resources/manifests/virtualmcpserver/gcp-pg-query.v1.virtualmcpserver.yaml)
 - Scoped resource diagnostics and manifest input [Kubernetes](resources/manifests/virtualmcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml), [Flink](resources/manifests/virtualmcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml)
 - Native binary and multipart transfers [File transfer](resources/manifests/virtualmcpserver/native-file-transfer.v1.virtualmcpserver.yaml)

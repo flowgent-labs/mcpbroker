@@ -3,7 +3,7 @@
 from time import monotonic, sleep
 from urllib.parse import urlencode
 
-from util.context import Http
+from verifier.context import E2EImagesDefinitions, Http
 
 
 class Prometheus:
@@ -14,9 +14,11 @@ class Prometheus:
 
     @classmethod
     def deploy(cls, release):
-        release.upload_image("prom/prometheus:v3.5.0")
+        image = E2EImagesDefinitions.reference("prometheus")
+        release.upload_image(image)
         name = release.workload("prometheus")
         release.helm("upgrade", "--install", name, str(release.case / "deploy/prometheus/helm"),
+                     "--set-string", f"image={image}",
                      "--set", f"namespaces={{{release.namespace},{release.relay_namespace}}}", "--wait", "--timeout", "150s")
         return cls(release.start_forward("service/" + name, 9090, health="/-/ready"))
 

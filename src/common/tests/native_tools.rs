@@ -77,17 +77,18 @@ kind: VirtualMCPServer
 metadata: {name: catalog-fixture}
 spec:
   backends:
-    - {name: issues, kind: api, endpoint: 'https://issues.example.test'}
-    - {name: status, kind: api, endpoint: 'https://status.example.test', openapi_path: './openapi/status.json'}
+    static_services:
+      - {name: issues, kind: api, api: {endpoint: 'https://issues.example.test'}}
+      - {name: status, kind: api, api: {endpoint: 'https://status.example.test', openapiPath: './openapi/status.json'}}
   nativeTools:
-    - backend_ref: issues
-      openapi_path: ./openapi/issues.yaml
+    - backendRef: issues
+      openapiPath: ./openapi/issues.yaml
       expose: {includes: [get_issues_list]}
-    - backend_ref: status
+    - backendRef: status
   virtualTools:
     - name: inspect_issue
       pipeline:
-        - {id: issue, kind: call, spec: {backend_ref: issues, tool: get_issue_detail, args: {}}}
+        - {id: issue, kind: call, spec: {backendRef: issues, tool: get_issue_detail, args: {}}}
         - {id: done, kind: return, spec: {from: '$issue'}}
 "#;
     let manifest_path = root.join("catalog-fixture.yaml");
@@ -108,9 +109,9 @@ spec:
     let stored = store.get("catalog-fixture").await.unwrap().unwrap();
     let snapshot = serde_json::to_value(stored.manifest().unwrap()).unwrap();
     let spec = &snapshot["spec"];
-    assert_eq!(spec["nativeTools"][1]["backend_ref"], "status");
+    assert_eq!(spec["nativeTools"][1]["backendRef"], "status");
     assert_eq!(
-        spec["backends"][0]["endpoint"],
+        spec["backends"]["static_services"][0]["api"]["endpoint"],
         "https://issues.example.test"
     );
     assert_eq!(spec["virtualTools"][0]["name"], "inspect_issue");
@@ -118,7 +119,7 @@ spec:
     assert_eq!(spec["resolvedNativeTools"][0]["exposed"], false);
     assert_eq!(spec["resolvedNativeTools"][1]["name"], "get_issues_list");
     assert_eq!(spec["resolvedNativeTools"][2]["name"], "http_status");
-    assert_eq!(spec["resolvedNativeTools"][2]["backend_ref"], "status");
+    assert_eq!(spec["resolvedNativeTools"][2]["backendRef"], "status");
     drop(store);
 
     std::fs::remove_file(yaml_path).unwrap();
@@ -144,10 +145,10 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"example"},
         "spec":{
             "expose":{"excludes":["get_private_item"]},
-            "backends":[
-                {"name":"default","kind":"api","endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])},
-                {"name":"bridge","kind":"relay","endpoint":"https://bridge.example.test"}
-            ]
+            "backends":{"tlss":{"relay":{"mode":"NONE"}},"static_services":[
+                {"name":"default","kind":"api","api":{"endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])}},
+                {"name":"bridge","kind":"relay","tunnel":{"type":"FILE"},"tlsRef":"relay"}
+            ]}
         }
     });
     let work = tempfile::tempdir().unwrap();
@@ -162,27 +163,27 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
 
     for (group, message) in [
         (
-            json!({"backend_ref":"missing"}),
+            json!({"backendRef":"missing"}),
             "must name an HTTP API backend",
         ),
         (
-            json!({"backend_ref":"bridge"}),
+            json!({"backendRef":"bridge"}),
             "must name an HTTP API backend",
         ),
         (
-            json!({"backend_ref":"default","expose":{"includes":["get_public_item"],"excludes":["get_public_item"]}}),
+            json!({"backendRef":"default","expose":{"includes":["get_public_item"],"excludes":["get_public_item"]}}),
             "both contain get_public_item",
         ),
         (
-            json!({"backend_ref":"default","expose":{"includes":["GetPublicItem"]}}),
+            json!({"backendRef":"default","expose":{"includes":["GetPublicItem"]}}),
             "snake_case",
         ),
         (
-            json!({"backend_ref":"default","openapi_path":"missing.yaml"}),
+            json!({"backendRef":"default","openapiPath":"missing.yaml"}),
             "missing.yaml",
         ),
         (
-            json!({"backend_ref":"default","openapi_path":"broken.json"}),
+            json!({"backendRef":"default","openapiPath":"broken.json"}),
             "expected OpenAPI 2.0 or 3.x",
         ),
     ] {

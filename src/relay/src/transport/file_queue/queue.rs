@@ -9,7 +9,10 @@ use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use mcpbroker_common::{
     config::{FileQueueConfig, Secrets},
-    model::rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
+    model::{
+        rpc::{id_key, JsonRpcRequest, JsonRpcResponse},
+        TunnelTlsMode,
+    },
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
@@ -42,16 +45,16 @@ impl FileQueueTransport {
         side: Side,
         timeout: Duration,
     ) -> Result<Self> {
-        let key = secrets
-            .resolve_optional(&config.secret_ref)?
-            .unwrap_or_default();
+        let key = super::super::file_key(config, secrets)?;
+        let mailbox_key = (config.mode == TunnelTlsMode::None || !config.psk_secret_ref.is_empty())
+            .then(|| key.clone());
         Self::open_with_options(
             &key,
             project,
             dir,
             side,
             (timeout, config.poll_interval),
-            None,
+            mailbox_key,
         )
         .await
     }
@@ -114,6 +117,10 @@ impl Drop for Waiting<'_> {
 
 #[async_trait]
 impl RelayTransport for FileQueueTransport {
+    fn streams(&self) -> Option<&super::StreamMailbox> {
+        self.files.streams.as_ref()
+    }
+
     async fn sample(&self) -> Result<Option<mcpbroker_common::apm::metrics::QueueSample>> {
         let offset = self.files.state.lock().await.offset;
         Ok(Some(self.files.input.sample(offset).await?))
@@ -160,8 +167,8 @@ impl RelayTransport for FileQueueTransport {
             "only the server can poll requests"
         );
         let cursor = self.files.state.lock().await;
-        let lines = self.files.input.lines(cursor.offset, 32).await?;
-        Ok(lines
+        let records = self.files.input.records(cursor.offset, 32).await?;
+        Ok(records
             .into_iter()
             .map(|(receipt, line)| Delivery {
                 request: JsonRpcRequest::parse(&line),
@@ -212,7 +219,7 @@ async fn responses(files: &Files, waiters: &Waiters) -> Result<()> {
     if let Some(offset) = cursor.published {
         cursor.commit(offset)?;
     }
-    for (receipt, bytes) in files.input.lines(cursor.offset, 64).await? {
+    for (receipt, bytes) in files.input.records(cursor.offset, 64).await? {
         match serde_json::from_slice::<JsonRpcResponse>(&bytes) {
             Ok(response) if response.jsonrpc == "2.0" => {
                 if let Some(key) = id_key(&response.id) {

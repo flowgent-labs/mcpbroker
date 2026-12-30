@@ -22,7 +22,10 @@ fn example_and_configuration_match_the_public_contract() {
         Some(sqlite_url)
     );
     assert_eq!(document["server"].as_mapping().unwrap().len(), 3);
-    assert_eq!(document["broker"].as_mapping().unwrap().len(), 3);
+    assert_eq!(
+        document["broker"]["secret_mount_dir"].as_str(),
+        Some("/run/secrets/mcpbroker/broker")
+    );
     assert_eq!(
         document["broker"]["deploy"]["allowed_modes"][0].as_str(),
         Some("host")
@@ -102,16 +105,19 @@ fn example_and_configuration_match_the_public_contract() {
             resource.file_name().unwrap(),
             format!("{name}.v1.virtualmcpserver.yaml").as_str()
         );
-        for backend in document["spec"]["backends"].as_sequence().unwrap() {
+        let catalog = &document["spec"]["backends"];
+        for backend in catalog["static_services"].as_sequence().unwrap() {
             let name = backend["name"].as_str().unwrap();
             assert!(
-                backend["auth"]["oidc"]["enabled"].as_bool().is_some(),
+                catalog["auths"][backend["authRef"].as_str().unwrap()]["oidc"]["enabled"]
+                    .as_bool()
+                    .is_some(),
                 "{}: backend {name:?} must declare auth.oidc.enabled",
                 resource.display()
             );
             if backend["kind"].as_str() == Some("relay") {
                 assert_eq!(
-                    backend["relay_protocol"].as_str(),
+                    backend["tunnel"]["type"].as_str(),
                     Some("FILE"),
                     "{}: relay backend {name:?}",
                     resource.display()
@@ -121,8 +127,15 @@ fn example_and_configuration_match_the_public_contract() {
     }
     manifests.extend(resources);
     for (name, enabled) in [
-        ("postgres-query", cfg!(feature = "db-postgres")),
-        ("mongo-query", cfg!(feature = "db-mongodb")),
+        (
+            "postgres-query-connect-relay",
+            cfg!(feature = "db-postgres"),
+        ),
+        ("mongo-query-connect-relay", cfg!(feature = "db-mongodb")),
+        (
+            "clickhouse-native-query-file-relay",
+            cfg!(feature = "db-clickhouse"),
+        ),
     ] {
         if enabled {
             manifests.push(shared_catalog.join(format!("{name}.v1.virtualmcpserver.yaml")));
@@ -151,17 +164,17 @@ fn http_steps_select_a_named_backend() {
     let manifest = Manifest::parse(source).unwrap();
     let document = serde_json::to_value(manifest).unwrap();
     assert_eq!(
-        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backend_ref"],
+        document["spec"]["virtualTools"][0]["pipeline"][1]["spec"]["backendRef"],
         "sonatype-iq"
     );
     for (reference, error) in [
         (
-            "backend_ref: missing",
+            "backendRef: missing",
             "spec.backend_ref must reference kind: api",
         ),
         ("upstream: sonatype-iq", "unknown field `upstream`"),
     ] {
-        let source = source.replacen("backend_ref: sonatype-iq", reference, 1);
+        let source = source.replacen("backendRef: sonatype-iq", reference, 1);
         let err = Manifest::parse(&source)
             .err()
             .expect("reject invalid backend reference");
@@ -170,9 +183,74 @@ fn http_steps_select_a_named_backend() {
 }
 
 #[test]
+fn backend_profiles_are_resolved_and_preserved_by_name() {
+    let source = r#"
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata: {name: profiles}
+spec:
+  backends:
+    auths:
+      reader:
+        static: {tokenEnv: READER_TOKEN}
+      unused:
+        static: {tokenEnv: OTHER_TOKEN}
+    tlss:
+      verified: {mode: TLS, certVerify: true}
+    static_services:
+      - name: first
+        kind: api
+        api: {endpoint: 'https://first.example.org'}
+        authRef: reader
+        tlsRef: verified
+      - name: second
+        kind: api
+        api: {endpoint: 'https://second.example.org'}
+        authRef: reader
+        tlsRef: verified
+"#;
+    let manifest = Manifest::parse(source).unwrap();
+    let document = serde_json::to_value(&manifest).unwrap();
+    let catalog = &document["spec"]["backends"];
+    assert_eq!(
+        catalog["auths"]["unused"]["static"]["tokenEnv"],
+        "OTHER_TOKEN"
+    );
+    for service in catalog["static_services"].as_array().unwrap() {
+        let name = service["name"].as_str().unwrap();
+        assert_eq!(service["authRef"], "reader");
+        assert_eq!(service["tlsRef"], "verified");
+        assert!(service.get("auth").is_none() && service.get("tls").is_none());
+        assert!(manifest
+            .spec
+            .backend(name)
+            .unwrap()
+            .http_auth()
+            .unwrap()
+            .configured());
+    }
+    assert!(Manifest::from_resource(document).is_ok());
+    for (old, new, message) in [
+        ("tlsRef: verified", "tlsRef: missing", "unknown tlsRef"),
+        ("authRef: reader", "authRef: missing", "unknown authRef"),
+        (
+            "tlsRef: verified",
+            "tls: {mode: TLS}",
+            "through authRef and tlsRef",
+        ),
+    ] {
+        assert!(format!(
+            "{:#}",
+            Manifest::parse(&source.replace(old, new)).err().unwrap()
+        )
+        .contains(message));
+    }
+}
+
+#[test]
 fn backend_transport_selects_an_explicit_route() {
     let source = include_str!(
-        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml"
     );
     let mut manifest = Manifest::parse(source).unwrap();
     let spec = &manifest.spec;
@@ -180,36 +258,93 @@ fn backend_transport_selects_an_explicit_route() {
     for environment in environments {
         let backend = format!("clickhouse-mcp_{environment}");
         assert!(!spec.effective_upstreams().unwrap().contains_key(&backend));
+        assert!(spec.backend(&backend).unwrap().endpoint.is_empty());
         let (name, relay) = spec
-            .transport_relay(spec.backend(&backend).unwrap())
+            .tunnel_relay(spec.backend(&backend).unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(name, "relay-bridge");
-        assert_eq!(relay.endpoint, "http://127.0.0.1:8080/");
-        assert_eq!(relay.relay_protocol, Some(TransportKind::File));
+        let tunnel = relay.relay_tunnel().unwrap();
+        assert_eq!(tunnel.endpoint(), "file:///workspace/.cache");
+        assert_eq!(tunnel.kind, TransportKind::File);
     }
     let default =
-        Manifest::parse(&source.replace("      relay_protocol: FILE # FILE | CONNECT\n", ""))
+        Manifest::parse(&source.replace("          endpoint: file:///workspace/.cache\n", ""))
             .unwrap();
-    assert!(!default.spec.backend("relay-bridge").unwrap().uses_connect());
-    assert!(
-        Manifest::parse(&source.replace("relay_protocol: FILE", "relay_protocol: connect"))
-            .is_err()
-    );
-    assert!(Manifest::parse(&source.replace(
-        "transport: relay-bridge",
-        "transport: clickhouse-mcp_platdev"
+    let tunnel = default
+        .spec
+        .backend("relay-bridge")
+        .unwrap()
+        .relay_tunnel()
+        .unwrap();
+    assert_eq!(tunnel.endpoint(), "file:///var/run/mcpbroker/relay/file_q");
+    let mixed = source
+        .replace("type: FILE", "type: fIlE")
+        .replace("mode: PSK", "mode: pSk");
+    Manifest::parse(&mixed).unwrap();
+    let schema = serde_json::from_str(include_str!(
+        "../../../etc/manifests/schema/virtualmcpserver.v1.schema.json"
     ))
-    .is_err());
-    assert!(
-        Manifest::parse(&source.replace("transport: relay-bridge", "transport: absent")).is_err()
-    );
+    .unwrap();
+    let mut mixed: serde_yaml::Value = serde_yaml::from_str(&mixed).unwrap();
+    mixed.apply_merge().unwrap();
+    jsonschema::validator_for(&schema)
+        .unwrap()
+        .validate(&serde_json::to_value(mixed).unwrap())
+        .unwrap();
+
+    for (from, to) in [
+        ("type: FILE", "type: unknown"),
+        ("mode: PSK", "mode: TLS"),
+        (
+            "        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.\n",
+            "",
+        ),
+        ("file:///workspace/.cache", "ftp://relay.example.com/"),
+        (
+            "tunnelRef: relay-bridge",
+            "tunnelRef: clickhouse-mcp_platdev",
+        ),
+        ("tunnelRef: relay-bridge", "tunnelRef: absent"),
+    ] {
+        assert!(source.contains(from), "missing fixture field: {from}");
+        assert!(
+            Manifest::parse(&source.replace(from, to)).is_err(),
+            "{from} -> {to}"
+        );
+    }
     assert!(Manifest::parse(&source.replace("relay-bridge", "relay-proxy")).is_err());
     assert!(Manifest::parse(&source.replace(
-        "backend_ref: *clickhouse_platdev",
-        "backend_ref: relay-bridge"
+        "backendRef: *clickhouse_platdev",
+        "backendRef: relay-bridge"
     ))
     .is_err());
+
+    let mut direct = manifest.clone();
+    let api = direct
+        .spec
+        .backends
+        .iter_mut()
+        .find(|backend| backend.name == "clickhouse-mcp_platdev")
+        .unwrap();
+    api.tunnel = Some(mcpbroker_common::model::BackendTunnel::Reference(
+        "local".into(),
+    ));
+    assert!(direct.validate().is_err());
+    assert!(jsonschema::validator_for(&schema)
+        .unwrap()
+        .validate(&serde_json::to_value(&direct).unwrap())
+        .is_err());
+
+    let mut file_with_endpoint = manifest.clone();
+    file_with_endpoint
+        .spec
+        .backends
+        .iter_mut()
+        .find(|backend| backend.name == "clickhouse-mcp_platdev")
+        .unwrap()
+        .endpoint = "https://ignored.example.org/mcp".into();
+    file_with_endpoint.validate().unwrap();
 
     manifest
         .spec
@@ -217,7 +352,19 @@ fn backend_transport_selects_an_explicit_route() {
         .iter_mut()
         .find(|backend| backend.name == "relay-bridge")
         .unwrap()
-        .relay_protocol = Some(TransportKind::Connect);
+        .tunnel = Some(serde_yaml::from_str(
+        "{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS, ca_cert: /certs/ca.pem}}",
+    ).unwrap());
+    assert!(manifest.validate().is_err());
+    for environment in environments {
+        manifest
+            .spec
+            .backends
+            .iter_mut()
+            .find(|backend| backend.name == format!("clickhouse-mcp_{environment}"))
+            .unwrap()
+            .endpoint = format!("https://clickhouse-mcp.{environment}.internal/mcp");
+    }
     manifest.validate().unwrap();
     let upstreams = manifest.spec.effective_upstreams().unwrap();
     for environment in environments {
@@ -229,6 +376,27 @@ fn backend_transport_selects_an_explicit_route() {
 }
 
 #[test]
+fn relay_tunnel_modes_require_their_own_credentials() {
+    use mcpbroker_common::model::RelayTunnel;
+
+    for (source, valid) in [
+        ("{type: FILE, tls: {mode: NONE}}", true),
+        ("{type: FILE, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", true),
+        ("{type: FILE, tls: {mode: PSK}}", false),
+        ("{type: FILE, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", false),
+        ("{type: FILE, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem, client_key_env: CLIENT_TLS_KEY}}", false),
+        ("{type: CONNECT, endpoint: http://127.0.0.1:8081, tls: {mode: NONE}}", true),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", true),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem, client_key_env: CLIENT_TLS_KEY}}", true),
+    ] {
+        assert_eq!(serde_yaml::from_str::<RelayTunnel>(source).unwrap().validate().is_ok(), valid, "{source}");
+    }
+}
+
+#[test]
 fn command_permissions_and_tls_follow_the_backend_kind() {
     let source = r#"
 apiVersion: mcpbroker.io/v1
@@ -236,42 +404,43 @@ kind: VirtualMCPServer
 metadata: {name: backend-contract}
 spec:
   backends:
-    - name: relay-bridge
-      kind: relay
-      endpoint: https://relay.example.com/mcp
-      tls: {enabled: true, verify: true, server_name: relay.example.com}
-    - name: direct-upstream
-      kind: api
-      endpoint: https://service.example.com/mcp
-      transport: local
-    - name: remote-command
-      kind: command
-      transport: relay-bridge
-      timeout: 30s
-      file_max_bytes: 4096
-      permissions:
-        prefix_envs: [KUBE_, KUBECONFIG]
-        allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
-        deny: ['Read(./.env)']
-    - name: local-command
-      kind: command
-      transport: local
-      permissions: {allow: ['Bash(echo *)']}
+    tlss:
+      relay-bridge: {mode: PSK, pskSecretEnv: RELAY_PSK}
+      direct-upstream: {mode: TLS, certVerify: true, serverName: service.example.com}
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel: {type: FILE}
+        tlsRef: relay-bridge
+      - name: direct-upstream
+        kind: api
+        api:
+          endpoint: https://service.example.com/mcp
+        tunnelRef: local
+        tlsRef: direct-upstream
+      - name: remote-command
+        kind: command
+        tunnelRef: relay-bridge
+        timeout: 30s
+        fileMaxBytes: 4096
+        permissions:
+          prefixEnvs: [KUBE_, KUBECONFIG]
+          allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
+          deny: ['Read(./.env)']
+      - name: local-command
+        kind: command
+        tunnelRef: local
+        permissions: {allow: ['Bash(echo *)']}
 "#;
     let manifest = Manifest::parse(source).unwrap();
-    assert_eq!(
-        manifest
-            .spec
-            .backend("local-command")
-            .unwrap()
-            .transport
-            .as_deref(),
-        Some("local")
-    );
+    assert!(matches!(
+        &manifest.spec.backend("local-command").unwrap().tunnel,
+        Some(mcpbroker_common::model::BackendTunnel::Reference(name)) if name == "local"
+    ));
     assert!(
         manifest
             .spec
-            .backend("relay-bridge")
+            .backend("direct-upstream")
             .unwrap()
             .tls
             .as_ref()
@@ -286,41 +455,45 @@ spec:
 
     for (from, to, message) in [
         (
-            "      transport: relay-bridge\n",
+            "        tunnelRef: relay-bridge\n",
             "",
-            "command backend requires transport",
+            "command backend requires tunnel",
         ),
         (
-            "      transport: local\n      permissions",
-            "      transport: local\n      auth: {}\n      permissions",
+            "        tunnelRef: local\n        permissions",
+            "        tunnelRef: local\n        authRef: missing\n        permissions",
+            "unknown authRef",
+        ),
+        (
+            "        tunnelRef: local\n        permissions",
+            "        tunnelRef: local\n        tlsRef: direct-upstream\n        permissions",
             "local command cannot configure",
         ),
         (
-            "      transport: local\n      permissions",
-            "      transport: local\n      tls: {}\n      permissions",
-            "local command cannot configure",
+            "        kind: relay\n",
+            "        kind: relay\n        tunnelRef: local\n",
+            "cannot configure tunnelRef",
         ),
         (
-            "      kind: relay\n",
-            "      kind: relay\n      transport: local\n",
-            "relay cannot specify transport",
-        ),
-        (
-            "server_name: relay.example.com",
-            "server_name: wrong.example.com",
+            "serverName: service.example.com",
+            "serverName: wrong.example.com",
             "TLS server_name",
         ),
         (
-            "verify: true",
-            "verify: false",
+            "certVerify: true",
+            "certVerify: false",
             "certificate verification is required",
         ),
         (
-            "verify: true",
-            "verify: true, client_cert: invalid",
+            "certVerify: true",
+            "certVerify: true, clientCert: invalid",
             "requires both client_cert and client_key",
         ),
-        ("verify: true", "verify: true, ca_cert: invalid", "ca_cert"),
+        (
+            "certVerify: true",
+            "certVerify: true, caCert: invalid",
+            "ca_cert",
+        ),
         ("Bash(echo *)", "Bash(echo", "command permission"),
     ] {
         let error = Manifest::parse(&source.replace(from, to))
@@ -358,7 +531,11 @@ async fn bundled_examples_import_into_the_local_catalog() {
     import_manifests(&store, &cases, config.broker.protocol.namespace_separator)
         .await
         .unwrap();
-    let entry = store.get("clickhouse-query").await.unwrap().unwrap();
+    let entry = store
+        .get("clickhouse-api-query-file-relay")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(entry.status, "imported");
 }
 
@@ -470,13 +647,13 @@ fn command_backend_serializes_with_its_canonical_name() {
     let manifest = Manifest::parse(source).unwrap();
     let canonical = serde_json::to_value(manifest).unwrap();
     let command = &canonical["spec"]["virtualTools"][0]["pipeline"][1]["spec"];
-    assert_eq!(command["backend_ref"], "command-exec");
+    assert_eq!(command["backendRef"], "command-exec");
     assert_eq!(command["invoke"]["command"], "gcloud");
-    assert_eq!(command["output_mode"], "file");
+    assert_eq!(command["outputMode"], "file");
 
-    for legacy in ["backend", "target"] {
+    for legacy in ["backend", "target", "backend_ref"] {
         let source = source.replace(
-            "backend_ref: command-exec",
+            "backendRef: command-exec",
             &format!("{legacy}: command-exec"),
         );
         let error = Manifest::parse(&source).err().expect("reject legacy field");
@@ -558,19 +735,20 @@ relayer:
       mbox_host_path: /srv/team/mailbox
       poll_interval: 40ms
   backends:
-    command-exec:
-      kind: command
-      permissions:
-        allow: ["Bash(kubectl version --client)"]
-        deny: []
-    sample:
-      kind: upstream
-      url: https://example.org/mcp
-      secret_ref: UPSTREAM_FIXTURE_TOKEN
-    west:
-      kind: relay
-      endpoint: https://relay.example.org/mcp
-      timeout: 45s
+    static_services:
+      - name: command-exec
+        kind: command
+        permissions:
+          allow: ["Bash(kubectl version --client)"]
+          deny: []
+      - name: sample
+        kind: api
+        endpoint: https://example.org/mcp
+        secret_ref: UPSTREAM_FIXTURE_TOKEN
+      - name: west
+        kind: relay
+        endpoint: https://relay.example.org/mcp
+        timeout: 45s
   bridge:
     listen: 127.0.0.1:8090
     poll_interval: 20ms
@@ -595,11 +773,11 @@ logging:
     assert_eq!(relay.bridge.poll_interval.unwrap().as_millis(), 20);
     assert_eq!(relay.bridge.listen.port(), 8090);
     use mcpbroker_common::config::RelayBackend;
-    assert!(matches!(&relay.backends["command-exec"],
+    assert!(matches!(&relay.backends.static_services["command-exec"],
         RelayBackend::Command(command) if command.permissions.as_ref().unwrap().deny == Some(Vec::new())));
-    assert!(matches!(&relay.backends["sample"],
-        RelayBackend::Upstream(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
-    assert!(matches!(&relay.backends["west"],
+    assert!(matches!(&relay.backends.static_services["sample"],
+        RelayBackend::Api(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
+    assert!(matches!(&relay.backends.static_services["west"],
         RelayBackend::Relay(peer) if peer.timeout.unwrap().as_secs() == 45));
     assert_eq!(config.logging.level, "INFO");
 }

@@ -7,31 +7,68 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect Cloud SQL PostgreSQL through a BigQuery connection.
 spec:
+  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    - name: relay-bridge
-      kind: relay
-      endpoint: http://127.0.0.1:8080/
-      relay_protocol: FILE # FILE | CONNECT
+    tlss:
+      relay-bridge:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      auth:
+      # command-exec-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      relay-bridge:
         oidc:
           enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
-    - name: command-exec
-      kind: command
-      # IMPORTANT: Built-in transport: local executes in the Broker process. Prefer direct-exec for a local command backend.
-      transport: relay-bridge
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      command-exec:
+        oidc:
+          enabled: false
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretEnv: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # endpoint: https://command.example.com/mcp  # CONNECT target.
+      # timeout: 30s
+      # fileMaxBytes: 1048576
+      # permissions:
+      #   prefixEnvs: [APP_]
+      #   allow: ['Bash(echo *)']
+      #   deny: ['Read(./.env)']
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: FILE # FILE | CONNECT
+          endpoint: file:///workspace/.cache
+        tlsRef: relay-bridge
+        authRef: relay-bridge
+      - name: command-exec
+        kind: command
+      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+        tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-      auth:
-        oidc:
-          enabled: false
-          discovery_url: ""
-          client_id: ""
-          client_secret_env: null
-          scopes: ""
+        # tlsRef: command-exec-tls
+        authRef: command-exec
   virtualTools:
     - name: gcp_pg_select_columns
       description: List the columns, types, nullability and defaults of a Cloud SQL PostgreSQL table.
@@ -39,36 +76,46 @@ spec:
         readOnlyHint: true
       inputSchema:
         type: object
-        required: &id005
+        required: &id003
           - project_id
+          - account
           - connection
           - table_schema
           - table_name
           - limit
         properties:
-          project_id: &id006
+          project_id: &id004
             type: string
             description: Project billed for the BigQuery job.
-            enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+            enum: [xxx-12345-platdev, xxx-12345-platsit, xxx-12345-platuat]
+          account: &gcp_account
+            type: string
+            description: Approved Google Cloud account with credentials on the Relay Server.
+            enum:
+              - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
+              - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           connection: &pg_connection
             type: string
             description: Full resource name of an approved BigQuery connection to Cloud SQL PostgreSQL.
             pattern: '^projects/[a-z][a-z0-9-]+/locations/[A-Za-z0-9-]+/connections/[A-Za-z0-9_-]+$'
             enum:
               - projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01
-              - projects/xxx-12345-jobdev/locations/europe-west2/connections/jobs-pg-dev-01
               - projects/xxx-12345-platsit/locations/europe-west2/connections/etl-pg-sit-01
-              - projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01
               - projects/xxx-12345-platuat/locations/europe-west2/connections/etl-pg-uat-01
           table_schema: &id001
             type: string
             maxLength: 63
             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
           table_name: *id001
-          limit: &limit {type: integer, minimum: 1, maximum: 500, default: 100}
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
         additionalProperties: false
       pipeline:
-        - &id003
+        - &id005
           id: pg_connection
           kind: jq
           spec:
@@ -77,7 +124,11 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            # stdinBase64: ""
+            # timeout: 30s
+            # outputMode: inline
+            # via: []  # Extra FILE Relay hops.
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
@@ -85,18 +136,15 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
                 - --no-use-legacy-sql
                 - --
-                - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.input.connection}}', ''' SELECT
-                  column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable,
-                  CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns
-                  WHERE table_catalog = current_database() AND table_schema = '{{.input.table_schema}}' AND
-                  table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position LIMIT {{.input.limit}}
+                - SELECT * EXCEPT (ordinal_position) FROM EXTERNAL_QUERY('{{.input.connection}}', ''' SELECT column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable, CAST(column_default AS text) AS column_default, ordinal_position FROM information_schema.columns WHERE table_catalog = current_database() AND table_schema = '{{.input.table_schema}}' AND table_name = '{{.input.table_name}}' ''') ORDER BY ordinal_position LIMIT {{.input.limit}}
             parse: json
-        - &id004
+        - &id006
           id: done
           kind: return
           spec:
@@ -111,9 +159,10 @@ spec:
       annotations: *id002
       inputSchema:
         type: object
-        required: *id005
+        required: *id003
         properties:
-          project_id: *id006
+          project_id: *id004
+          account: *gcp_account
           connection: *pg_connection
           table_schema: *id001
           table_name: *id001
@@ -130,32 +179,44 @@ spec:
           order_columns: &order_columns
             type: array
             description: Sort columns in priority order. Edit the item enum for your schema. Pass [] for unspecified order.
-            items: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', enum: [*default_version]}
+            items:
+              type: string
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'
+              enum: [*default_version]
             uniqueItems: true
             maxItems: 8
             default: [*default_version]
-          order_direction: &order_direction {type: string, enum: [desc, asc], default: desc}
+          order_direction: &order_direction
+            type: string
+            enum: [desc, asc]
+            default: desc
           filter: &filter
             type: object
             description: AND scalar matches and comparisons such as gte. Use null to match SQL NULL.
             default: {}
             maxProperties: 16
-            propertyNames: {pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+            propertyNames:
+              pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
             additionalProperties:
               anyOf:
-                - {type: [string, number, boolean, 'null'], maxLength: 256}
+                - type: [string, number, boolean, 'null']
+                  maxLength: 256
                 - type: object
                   minProperties: 1
-                  propertyNames: {enum: [eq, ne, gt, gte, lt, lte]}
-                  additionalProperties: {type: [string, number], maxLength: 256}
+                  propertyNames:
+                    enum: [eq, ne, gt, gte, lt, lte]
+                  additionalProperties:
+                    type: [string, number]
+                    maxLength: 256
         additionalProperties: false
       pipeline:
-        - *id003
+        - *id005
         - id: projection
           kind: jq
           spec: &query_parts
             from: $input
-            vars: {grouped: true}
+            vars:
+              grouped: true
             expr: |
               def postgres_ident: "\"" + . + "\"";
               def bigquery_ident: "`" + . + "`";
@@ -190,7 +251,7 @@ spec:
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             invoke:
               command: gcloud
               args:
@@ -198,6 +259,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
@@ -214,15 +276,16 @@ spec:
                   LIMIT {{.input.limit}} ''')
                   {{.projection.bigquery_order}}
             parse: json
-        - *id004
+        - *id006
     - name: gcp_pg_select_top
       description: Read matching rows from a selected table with bounded results and configurable ordering.
       annotations: *id002
       inputSchema:
         type: object
-        required: *id005
+        required: *id003
         properties:
-          project_id: *id006
+          project_id: *id004
+          account: *gcp_account
           connection: *pg_connection
           table_schema: *id001
           table_name: *id001
@@ -233,16 +296,17 @@ spec:
           filter: *filter
         additionalProperties: false
       pipeline:
-        - *id003
+        - *id005
         - id: projection
           kind: jq
           spec:
             <<: *query_parts
-            vars: {grouped: false}
+            vars:
+              grouped: false
         - id: rows
           kind: command
           spec:
-            backend_ref: command-exec
+            backendRef: command-exec
             parse: json
             invoke:
               command: gcloud
@@ -251,6 +315,7 @@ spec:
                 - bq
                 - query
                 - --project={{.input.project_id}}
+                - --account={{.input.account}}
                 - --location={{.pg_connection}}
                 - --format=json
                 - --quiet
@@ -264,4 +329,4 @@ spec:
                   {{.projection.where}}
                   {{.projection.postgres_order}} LIMIT {{.input.limit}} ''')
                   {{.projection.bigquery_order}}
-        - *id004
+        - *id006

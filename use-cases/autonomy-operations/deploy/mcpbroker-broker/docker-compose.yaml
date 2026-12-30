@@ -4,6 +4,7 @@ x-broker-environment: &broker-environment
   MCPBROKER__BROKER__ARTIFACTS__SECRET_REF: MCPBROKER_ARTIFACT_SIGNING_KEY
   MCPBROKER__RELAYER: "{}"
   MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
+  RELAY_PSK: ${MCPBROKER_E2E_RELAY_PSK:-}
 
 x-broker-fixture: &broker-fixture
   extends:
@@ -18,13 +19,18 @@ x-broker-fixture: &broker-fixture
 
         # Redirect the checked-in manifest to the isolated Compose services.
         sed \
-            -e 's|http://127.0.0.1:8080/|http://mcpbroker-relay-bridge:8080/|' \
+            -e 's|file:///workspace/.cache|http://mcpbroker-relay-bridge:8080/|' \
             -e 's|https://iq.example.com|http://mock-business-customer-api-service:8080/iq|' \
             -e 's|https://nexus.example.com|http://mock-business-customer-api-service:8080/nexus|' \
             /fixtures/virtualmcpserver.yaml > "$$manifest"
         case "$${MCPBROKER_FIXTURE_PROFILE:-}" in
             gcp)
-                sed -i -e 's/command-exec/cloud-command/g' "$$manifest"
+                sed -i -E \
+                    -e 's/command-exec/cloud-command/g' \
+                    -e 's/\betl_(dev|sit|uat)\b/e2e_autonomy_operations_gcp_diagnostics_\1/g' "$$manifest"
+                ;;
+            clickhouse)
+                sed -i -E 's/\betl_(dev|sit|uat)\b/e2e_autonomy_operations_clickhouse_api_\1/g' "$$manifest"
                 ;;
             sonarqube)
                 sed -i \
@@ -33,16 +39,16 @@ x-broker-fixture: &broker-fixture
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
                     -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
                     -e '/^        env: SONARQUBE_TOKEN$$/d' \
-                    -e '/^[[:space:]]\{10,\}backend_ref: sonarqube$$/ {
+                    -e '/^[[:space:]]\{10,\}backendRef: sonarqube$$/ {
                           N
-                          s/^\([[:space:]]\{10,\}\)backend_ref: sonarqube\n\1method: GET$$/&\n\1retry: fixture-sonar/
+                          s/^\([[:space:]]\{10,\}\)backendRef: sonarqube\n\1method: GET$$/&\n\1retry: fixture-sonar/
                         }' "$$manifest"
                 cat >> "$$manifest" <<'EOF'
           middleware:
             retry:
               fixture-sonar:
-                max_retries: 1
-                max_elapsed_time: 5s
+                maxRetries: 1
+                maxElapsedTime: 5s
         EOF
                 ;;
         esac
@@ -57,11 +63,12 @@ services:
     <<: *broker-fixture
     environment:
       <<: *broker-environment
+      MCPBROKER_FIXTURE_PROFILE: clickhouse
       MCPBROKER__BROKER__PUBLIC_MCP_URL: http://clickhouse-query-mcp:8081/mcp
     volumes:
       - *broker-config
       - *relay-workspace-mount
-      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
+      - ../mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml:/fixtures/virtualmcpserver.yaml:ro
   gcp-bq-query-mcp:
     <<: *broker-fixture
     environment:

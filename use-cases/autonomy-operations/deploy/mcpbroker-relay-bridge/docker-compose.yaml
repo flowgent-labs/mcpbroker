@@ -4,6 +4,8 @@ services:
       file: ../compose-images.yaml
       service: runtime
     command: ["-c", "/config.yaml", "relay", "--bridge"]
+    environment:
+      relay-file-psk: ${MCPBROKER_E2E_RELAY_PSK:-}
     volumes:
       - ./config/mcpbroker.yaml:/config.yaml:ro
       - relay-workspace:/workspace

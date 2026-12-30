@@ -44,6 +44,11 @@ spec:
           spec:
             type: object
             properties:
+              secretRef:
+                type: string
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                description: Name of a VMS secret in MCPBroker.
               description:
                 type: string
               deployment:
@@ -60,19 +65,19 @@ spec:
                     properties:
                       enabled:
                         type: boolean
-                      discovery_url:
+                      discoveryUrl:
                         type: string
-                      client_id:
+                      clientId:
                         type: string
                       scopes:
                         type: string
                       audience:
                         type: string
-                      required_scope:
+                      requiredScope:
                         type: string
-                      enable_client_token_claim_forward:
+                      enableClientTokenClaimForward:
                         type: boolean
-                      additional_client_token_claim_forward:
+                      additionalClientTokenClaimForward:
                         type: array
                         items:
                           type: string
@@ -80,19 +85,19 @@ spec:
               performance:
                 type: object
                 properties:
-                  read_timeout_seconds:
+                  readTimeoutSeconds:
                     type: integer
                     minimum: 0
                     nullable: true
-                  write_timeout_seconds:
+                  writeTimeoutSeconds:
                     type: integer
                     minimum: 0
                     nullable: true
-                  idle_timeout_seconds:
+                  idleTimeoutSeconds:
                     type: integer
                     minimum: 0
                     nullable: true
-                  max_concurrency:
+                  maxConcurrency:
                     type: integer
                     minimum: 1
                     nullable: true
@@ -100,12 +105,12 @@ spec:
                 type: array
                 items:
                   type: object
-                  required: [backend_ref]
+                  required: [backendRef]
                   properties:
-                    backend_ref:
+                    backendRef:
                       type: string
                       minLength: 1
-                    openapi_path:
+                    openapiPath:
                       type: string
                       minLength: 1
                     expose:
@@ -186,7 +191,7 @@ spec:
                           kind:
                             type: string
                             enum: [call, sql, mongo, command, jq, return]
-                          for_each:
+                          forEach:
                             type: object
                             required: [in]
                             properties:
@@ -245,7 +250,7 @@ spec:
                                 type: string
                               expr:
                                 type: string
-                              backend_ref:
+                              backendRef:
                                 type: string
                                 minLength: 1
                               invoke:
@@ -263,42 +268,40 @@ spec:
                                     type: object
                                     additionalProperties:
                                       x-kubernetes-preserve-unknown-fields: true
-                              sql_acl_ref:
+                              sqlAclRef:
                                 type: string
                                 minLength: 1
-                              sql_acl:
-                                type: string
-                                minLength: 1
-                                description: Alias for sql_acl_ref.
+
+                                description: Alias for sqlAclRef.
                               parameters:
                                 x-kubernetes-preserve-unknown-fields: true
-                              allowed_tables:
+                              allowedTables:
                                 type: array
                                 items:
                                   type: string
-                              denied_tables:
+                              deniedTables:
                                 type: array
                                 items:
                                   type: string
-                              allowed_columns:
+                              allowedColumns:
                                 type: array
                                 items:
                                   type: string
-                              denied_columns:
+                              deniedColumns:
                                 type: array
                                 items:
                                   type: string
-                              allowed_functions:
+                              allowedFunctions:
                                 type: array
                                 items:
                                   type: string
-                              denied_functions:
+                              deniedFunctions:
                                 type: array
                                 items:
                                   type: string
-                              require_explicit_columns:
+                              requireExplicitColumns:
                                 type: boolean
-                              allowed_collections:
+                              allowedCollections:
                                 type: array
                                 minItems: 1
                                 items:
@@ -334,32 +337,32 @@ spec:
                                 x-kubernetes-preserve-unknown-fields: true
                               timeout:
                                 type: string
-                              output_mode:
+                              outputMode:
                                 type: string
                                 enum: [inline, file]
                               output:
                                 x-kubernetes-preserve-unknown-fields: true
                         oneOf:
-                          - properties:
-                              kind:
-                                enum: [sql, mongo]
-                              spec:
-                                required: [query]
-                          - properties:
-                              kind:
-                                enum: [call, command, jq, return]
+                        - properties:
+                            kind:
+                              enum: [sql, mongo]
+                            spec:
+                              required: [query]
+                        - properties:
+                            kind:
+                              enum: [call, command, jq, return]
                         x-kubernetes-validations:
-                          - rule: "(self.kind in ['call', 'sql', 'mongo', 'command']) == has(self.spec.backend_ref)"
-                            message: Call, SQL, MongoDB, and command steps require backend_ref.
-                          - rule: "(self.kind == 'command') == has(self.spec.invoke)"
-                            message: Command steps require invoke.
-                          - rule: "self.kind in ['sql', 'mongo'] ? has(self.spec.sql_acl_ref) != has(self.spec.sql_acl) : !has(self.spec.sql_acl_ref) && !has(self.spec.sql_acl)"
-                            message: SQL and MongoDB steps require one SQL ACL reference.
-                          - rule: "self.kind == 'sql' || (!has(self.spec.allowed_tables) && !has(self.spec.denied_tables) && !has(self.spec.allowed_columns) && !has(self.spec.denied_columns) && !has(self.spec.allowed_functions) && !has(self.spec.denied_functions) && !has(self.spec.require_explicit_columns))"
-                            message: SQL restrictions are only supported on SQL steps.
-                          - rule: "(self.kind == 'mongo') == has(self.spec.allowed_collections)"
-                            message: MongoDB steps require allowed_collections.
-              sql_acls:
+                        - rule: (self.kind in ['call', 'sql', 'mongo', 'command']) == has(self.spec.backendRef)
+                          message: Call, SQL, MongoDB, and command steps require backendRef.
+                        - rule: (self.kind == 'command') == has(self.spec.invoke)
+                          message: Command steps require invoke.
+                        - rule: (self.kind in ['sql', 'mongo']) == has(self.spec.sqlAclRef)
+                          message: SQL and MongoDB steps require one SQL ACL reference.
+                        - rule: self.kind == 'sql' || (!has(self.spec.allowedTables) && !has(self.spec.deniedTables) && !has(self.spec.allowedColumns) && !has(self.spec.deniedColumns) && !has(self.spec.allowedFunctions) && !has(self.spec.deniedFunctions) && !has(self.spec.requireExplicitColumns))
+                          message: SQL restrictions are only supported on SQL steps.
+                        - rule: (self.kind == 'mongo') == has(self.spec.allowedCollections)
+                          message: MongoDB steps require allowedCollections.
+              sqlAcls:
                 type: array
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
@@ -374,167 +377,310 @@ spec:
                       type: string
                       minLength: 1
               backends:
-                type: array
-                x-kubernetes-list-type: map
-                x-kubernetes-list-map-keys: [name]
-                items:
-                  type: object
-                  required: [name, kind]
-                  properties:
-                    name:
-                      type: string
-                      maxLength: 128
-                      pattern: '^[A-Za-z0-9_-]+$'
-                    kind:
-                      type: string
-                      enum: [api, database, command, relay]
-                    dialect:
-                      type: string
-                      minLength: 1
-                    database:
-                      type: string
-                      minLength: 1
-                    endpoint:
-                      type: string
-                      pattern: '^(https?|postgres(ql)?|mongodb|tcps?)://'
-                    host:
-                      type: string
-                      minLength: 1
-                    port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                    max_connections:
-                      type: integer
-                      minimum: 1
-                    connect_timeout:
-                      type: string
-                    idle_timeout:
-                      type: string
-                    openapi_path:
-                      type: string
-                      minLength: 1
-                    openapi:
+                type: object
+                properties:
+                  tlss:
+                    type: object
+                    maxProperties: 128
+                    additionalProperties:
                       type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                    transport:
-                      type: string
-                      pattern: '^[A-Za-z0-9_-]+$'
-                    tls:
-                      type: object
+                      properties:
+                        mode:
+                          type: string
+                          maxLength: 4
+                          pattern: ^(?:[nN][oO][nN][eE]|[pP][sS][kK]|[tT][lL][sS]|[mM][tT][lL][sS])$
+                        pskSecretEnv:
+                          type: string
+                          maxLength: 128
+                          pattern: ^[A-Z_][A-Z0-9_]*$
+                        caCert:
+                          type: string
+                        clientCert:
+                          type: string
+                        clientKeyEnv:
+                          type: string
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                        serverName:
+                          type: string
+                        certVerify:
+                          type: boolean
                       x-kubernetes-validations:
-                        - rule: "!has(self.verify) || self.verify"
-                          message: Backend TLS certificate verification is required.
-                      properties:
-                        enabled:
-                          type: boolean
-                        verify:
-                          type: boolean
-                        ca_cert:
-                          type: string
-                        client_cert:
-                          type: string
-                        client_key:
-                          type: string
-                        server_name:
-                          type: string
-                    strip_meta:
-                      type: boolean
-                    auth:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                    enable_mcp_session_forward:
-                      type: boolean
-                    relay_protocol:
-                      type: string
-                      enum: [FILE, CONNECT]
-                      description: Relay transport. Omit to use FILE.
-                    via:
-                      type: array
-                      maxItems: 4
-                      items:
-                        type: string
-                    timeout:
-                      type: string
-                    file_max_bytes:
-                      type: integer
-                      minimum: 1
-                    permissions:
+                      - rule: '!has(self.certVerify) || self.certVerify'
+                        message: TLS certificate verification is required.
+                      - rule: "!has(self.mode) || !self.mode.matches('(?i)^mtls$') || (has(self.clientCert) && size(self.clientCert) > 0 && has(self.clientKeyEnv) && size(self.clientKeyEnv) > 0)"
+                        message: MTLS requires clientCert and clientKeyEnv.
+                  auths:
+                    type: object
+                    maxProperties: 128
+                    additionalProperties:
                       type: object
                       properties:
-                        prefix_envs:
+                        oidc:
+                          type: object
+                          properties:
+                            enabled:
+                              type: boolean
+                            discoveryUrl:
+                              type: string
+                            clientId:
+                              type: string
+                            clientSecretEnv:
+                              type: string
+                              nullable: true
+                            clientSecretFile:
+                              type: string
+                              nullable: true
+                            scopes:
+                              type: string
+                        static:
+                          type: object
+                          properties:
+                            tokenEnv:
+                              type: string
+                            header:
+                              type: string
+                        mode:
+                          type: string
+                          enum:
+                          - password
+                          - scram
+                          - mtls
+                          - adc
+                          - service_account
+                          - anonymous
+                        username:
+                          type: string
+                          minLength: 1
+                        passwordRef:
+                          type: string
+                          minLength: 1
+                        secretRef:
+                          type: string
+                          minLength: 1
+                  static_services:
+                    type: array
+                    maxItems: 128
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - kind
+                      properties:
+                        name:
+                          type: string
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9_-]+$
+                        kind:
+                          type: string
+                          enum:
+                          - api
+                          - database
+                          - command
+                          - relay
+                        api:
+                          type: object
+                          properties:
+                            endpoint:
+                              type: string
+                              pattern: ^https?://
+                            stripMeta:
+                              type: boolean
+                            method:
+                              type: string
+                              minLength: 1
+                            path:
+                              type: string
+                              pattern: ^/($|[^/])
+                            openapiPath:
+                              type: string
+                              minLength: 1
+                            openapi:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+                            enableMcpSessionForward:
+                              type: boolean
+                        database:
+                          type: object
+                          required:
+                          - dialect
+                          properties:
+                            dialect:
+                              type: string
+                              minLength: 1
+                              maxLength: 10
+                            endpoint:
+                              type: string
+                              pattern: ^(https?|postgres(ql)?|mongodb|tcps?)://
+                            database:
+                              type: string
+                              minLength: 1
+                            host:
+                              type: string
+                              minLength: 1
+                            port:
+                              type: integer
+                              minimum: 1
+                              maximum: 65535
+                            maxConnections:
+                              type: integer
+                              minimum: 1
+                            connectTimeout:
+                              type: string
+                              minLength: 1
+                            idleTimeout:
+                              type: string
+                              minLength: 1
+                            schema:
+                              type: string
+                              minLength: 1
+                        tunnel:
+                          type: object
+                          required:
+                          - type
+                          properties:
+                            type:
+                              type: string
+                              maxLength: 7
+                              pattern: ^(?:[fF][iI][lL][eE]|[cC][oO][nN][nN][eE][cC][tT])$
+                            endpoint:
+                              type: string
+                              pattern: ^(file:///|https?://)
+                        tunnelRef:
+                          type: string
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9_-]+$
+                        tlsRef:
+                          type: string
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9_-]+$
+                        authRef:
+                          type: string
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9_-]+$
+                        endpoint:
+                          type: string
+                          pattern: ^https://
+                        via:
                           type: array
+                          maxItems: 4
                           items:
                             type: string
-                        allow:
-                          type: array
-                          items:
-                            type: string
-                        deny:
-                          type: array
-                          items:
-                            type: string
-                  x-kubernetes-validations:
-                    - rule: "self.kind == 'command' ? has(self.transport) : self.kind == 'database' ? has(self.dialect) && (self.dialect == 'bigquery' || has(self.endpoint) || has(self.host)) : has(self.endpoint)"
-                      message: Database backends require a dialect and native backends require an endpoint or host. API and relay backends require endpoint, and command backends require transport.
-                    - rule: "self.kind != 'database' || !has(self.endpoint) || (!has(self.host) && !has(self.port))"
-                      message: Configure either endpoint or host and port.
-                    - rule: "self.kind == 'database' ? has(self.dialect) : !has(self.dialect) && !has(self.database)"
-                      message: Database backends require dialect.
-                    - rule: "self.kind != 'relay' || (!has(self.transport) && !has(self.via))"
-                      message: Relay backends cannot select another transport.
-                    - rule: "self.kind == 'relay' || !has(self.relay_protocol)"
-                      message: relay_protocol is reserved for relay backends.
-                    - rule: "self.kind == 'api' || !has(self.strip_meta)"
-                      message: strip_meta is reserved for API backends.
-                    - rule: "self.kind == 'command' || (!has(self.permissions) && !has(self.file_max_bytes))"
-                      message: permissions and file_max_bytes are reserved for command backends.
-                    - rule: "self.kind != 'command' || !has(self.transport) || self.transport != 'local' || (has(self.permissions) && !has(self.auth) && !has(self.tls) && !has(self.endpoint) && !has(self.via))"
-                      message: Local commands require permissions and cannot specify auth, TLS, endpoint or via.
+                        timeout:
+                          type: string
+                        fileMaxBytes:
+                          type: integer
+                          minimum: 1
+                        permissions:
+                          type: object
+                          properties:
+                            prefixEnvs:
+                              type: array
+                              items:
+                                type: string
+                            allow:
+                              type: array
+                              items:
+                                type: string
+                            deny:
+                              type: array
+                              items:
+                                type: string
+                      x-kubernetes-validations:
+                      - rule: (self.kind == 'api') == has(self.api)
+                        message: Only API backends require api.
+                      - rule: (self.kind == 'database') == has(self.database)
+                        message: Only database backends require database.
+                      - rule: (self.kind == 'relay') == has(self.tunnel)
+                        message: Only relay backends require tunnel.
+                      - rule: self.kind != 'relay' || (!has(self.tunnelRef) && !has(self.via) && has(self.tlsRef))
+                        message: Relay backends require tlsRef and cannot use tunnelRef or via.
+                      - rule: self.kind != 'command' || has(self.tunnelRef)
+                        message: Command backends require tunnelRef.
+                      - rule: self.kind == 'command' || (!has(self.endpoint) && !has(self.permissions) && !has(self.fileMaxBytes))
+                        message: Endpoint, permissions and fileMaxBytes are reserved for command backends at this level.
+                      - rule: '!has(self.database) || !has(self.database.endpoint) || (!has(self.database.host) && !has(self.database.port))'
+                        message: Configure either database.endpoint or database.host and port.
+                      - rule: >-
+                          !has(self.database) ||
+                          (self.database.dialect.matches('(?i)^bigquery$')
+                          ? !has(self.database.host) && !has(self.database.port)
+                          : has(self.database.endpoint) || has(self.database.host))
+                        message: Native databases require database.endpoint or database.host, including through a relay.
+                      - rule: '!has(self.api) || !has(self.api.openapi) || !has(self.api.openapiPath)'
+                        message: Configure only one OpenAPI document or path.
+                x-kubernetes-validations:
+                - rule: >-
+                    !has(self.static_services) || self.static_services.all(b,
+                    (!has(b.tlsRef) || (has(self.tlss) && b.tlsRef in self.tlss)) &&
+                    (!has(b.authRef) || (has(self.auths) && b.authRef in self.auths &&
+                    (b.kind == 'database') == has(self.auths[b.authRef].mode))))
+                  message: tlsRef and authRef must name profiles in backends. Only database services use database auth profiles.
+                - rule: >-
+                    !has(self.static_services) || self.static_services.all(b,
+                    b.kind != 'relay' || (has(b.tunnel) && has(b.tlsRef) && has(self.tlss) &&
+                    b.tlsRef in self.tlss && has(self.tlss[b.tlsRef].mode) &&
+                    (b.tunnel.type.matches('(?i)^file$')
+                    ? (self.tlss[b.tlsRef].mode.matches('(?i)^none$') ||
+                    (self.tlss[b.tlsRef].mode.matches('(?i)^psk$') && has(self.tlss[b.tlsRef].pskSecretEnv)))
+                    : (has(b.tunnel.endpoint) && (self.tlss[b.tlsRef].mode.matches('(?i)^none$') ||
+                    (self.tlss[b.tlsRef].mode.matches('(?i)^m?tls$') &&
+                    has(self.tlss[b.tlsRef].caCert) && size(self.tlss[b.tlsRef].caCert) > 0))))))
+                  message: FILE profiles require NONE or PSK with pskSecretEnv. CONNECT requires an endpoint and NONE or TLS with caCert.
+                - rule: >-
+                    !has(self.static_services) || self.static_services.all(b, b.kind != 'api' || !has(b.api) ||
+                    (!has(b.tunnelRef) || b.tunnelRef == 'local'
+                    ? has(b.api.endpoint)
+                    : self.static_services.exists(r, r.kind == 'relay' && r.name == b.tunnelRef && has(r.tunnel) &&
+                    (r.tunnel.type.matches('(?i)^file$')
+                    ? !has(b.tlsRef) && !has(b.api.openapi) && !has(b.api.openapiPath)
+                    : has(b.api.endpoint) && b.api.endpoint.startsWith('https://')))))
+                  message: Direct API services require api.endpoint. CONNECT requires HTTPS. FILE uses Relay Server TLS and forwards MCP calls.
               middleware:
                 type: object
                 properties:
-                  http_client_pool:
+                  httpClientPool:
                     type: object
                     additionalProperties:
                       type: object
                       properties:
-                        max_idle_conns:
+                        maxIdleConns:
                           type: integer
                           minimum: 1
-                        max_idle_conns_per_host:
+                        maxIdleConnsPerHost:
                           type: integer
                           minimum: 1
-                        max_conns_per_host:
+                        maxConnsPerHost:
                           type: integer
                           minimum: 1
-                        idle_conn_timeout:
+                        idleConnTimeout:
                           type: string
-                        dial_timeout:
+                        dialTimeout:
                           type: string
-                        keep_alive:
+                        keepAlive:
                           type: string
-                        tls_handshake_timeout:
+                        tlsHandshakeTimeout:
                           type: string
-                        response_header_timeout:
+                        responseHeaderTimeout:
                           type: string
-                        request_timeout:
+                        requestTimeout:
                           type: string
-                        force_http2:
+                        forceHttp2:
                           type: boolean
                   retry:
                     type: object
                     additionalProperties:
                       type: object
                       properties:
-                        max_retries:
+                        maxRetries:
                           type: integer
                           minimum: 0
-                        initial_backoff:
+                        initialBackoff:
                           type: string
-                        max_backoff:
+                        maxBackoff:
                           type: string
-                        max_elapsed_time:
+                        maxElapsedTime:
                           type: string
                         multiplier:
                           type: number
@@ -547,18 +693,18 @@ spec:
                           type: array
                           items:
                             type: string
-                        retry_on:
+                        retryOn:
                           type: object
                           properties:
-                            network_errors:
+                            networkErrors:
                               type: boolean
-                            status_codes:
+                            statusCodes:
                               type: array
                               items:
                                 type: integer
                                 minimum: 100
                                 maximum: 599
-                        respect_retry_after:
+                        respectRetryAfter:
                           type: boolean
           status:
             type: object

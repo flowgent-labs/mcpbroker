@@ -83,7 +83,7 @@ class ScenarioRelease:
         return f"{service}.{namespace}.svc.cluster.local"
 
     def upload_image(self, image, *, refresh=False):
-        Docker.run("image", "inspect", image, timeout=self.timeout)
+        Docker.ensure_image(image, timeout=self.timeout)
         nodes = json.loads(Kubernetes.run("get", "nodes", "-o", "json"))["items"]
         if len(nodes) != 1:
             raise RuntimeError("E2E requires a single Kubernetes node for locally loaded images")
@@ -104,8 +104,8 @@ class ScenarioRelease:
         finally:
             archive.unlink(missing_ok=True)
 
-    def start_forward(self, resource, remote, health="/healthz", namespace=None):
-        local = Host.available_port()
+    def start_forward(self, resource, remote, health="/healthz", namespace=None, *, local_port=None):
+        local = local_port if local_port is not None else Host.available_port()
         url = f"http://127.0.0.1:{local}"
         args = ["kubectl", "--context", Kubernetes.context, "-n", namespace or self.namespace, "port-forward", resource,
                 f"{local}:{remote}", "--pod-running-timeout=90s"]

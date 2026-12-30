@@ -179,10 +179,9 @@ impl ControlPlane {
 
     pub(super) async fn provision(&self, manifest: &Manifest) -> ApiResult<()> {
         let name = &manifest.metadata.name;
-        let deployer = self.deployers.select(manifest.spec.deployment);
         self.record_workload(manifest, "provisioning", None, None)
             .await?;
-        match deployer.start(manifest, &self.config).await {
+        match self.start_workload(manifest).await {
             Ok(endpoint) => {
                 let changed = self
                     .store
@@ -211,6 +210,24 @@ impl ControlPlane {
                 ))
             }
         }
+    }
+
+    pub(super) async fn start_workload(&self, manifest: &Manifest) -> Result<String> {
+        let secret = if let Some(reference) = &manifest.spec.secret_ref {
+            Some(crate::deploy::SecretMount {
+                path: self.config.broker.secret_path(reference)?,
+                contents: self
+                    .store
+                    .secret_env(reference, &self.config.broker.master_key)
+                    .await?,
+            })
+        } else {
+            None
+        };
+        self.deployers
+            .select(manifest.spec.deployment)
+            .start(manifest, &self.config, secret.as_ref())
+            .await
     }
 
     pub(super) async fn deprovision(&self, manifest: &Manifest) -> ApiResult<()> {

@@ -18,13 +18,17 @@ kind: VirtualMCPServer
 metadata: {name: bigquery-fixture}
 spec:
   backends:
-    - name: warehouse
-      kind: database
-      dialect: bigquery
-      database: fixture-project
-      endpoint: http://127.0.0.1:1
-      auth: {mode: anonymous}
-  sql_acls:
+    auths:
+      warehouse: {mode: anonymous}
+    static_services:
+      - name: warehouse
+        kind: database
+        database:
+          dialect: bigquery
+          endpoint: http://127.0.0.1:1
+          database: fixture-project
+        authRef: warehouse
+  sqlAcls:
     - name: readonly
       expr: sql.verb == 'select' && sql.projections == ['id']
   virtualTools:
@@ -38,9 +42,9 @@ spec:
         - id: results
           kind: sql
           spec:
-            backend_ref: warehouse
-            sql_acl_ref: readonly
-            allowed_tables: [fixture-project.analytics.events]
+            backendRef: warehouse
+            sqlAclRef: readonly
+            allowedTables: [fixture-project.analytics.events]
             query: '$input.query'
             timeout: 5s
         - id: done

@@ -1,20 +1,18 @@
 from urllib.request import urlopen
 
-from util.context import BaseVerifier, Http, Mcp
+from verifier.context import BaseVerifier, Http, Mcp
 
 
 class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
     def execute(self, context):
-        for tool, args in [
-            ("gcp_gs_cat", {"bucket": "xxx-etl-sit", "objectPath": "jobs/deployed.json"}),
-            ("gcp_gs_cat", {"bucket": "xxx-etl-dev", "objectPath": "jobs/deployed.json"}),
-        ]:
-            assert Mcp.call(context.broker, tool, args) == {"status": "fixture"}, tool
-        for tool, args in [
-            ("gcp_gs_download", {"bucket": "xxx-etl-sit", "objectPath": "jobs/flink job.jar"}),
-            ("gcp_gs_download", {"bucket": "xxx-etl-dev", "objectPath": "jobs/flink job.jar"}),
-        ]:
-            result = Mcp.call(context.broker, tool, args)
+        targets = [{
+            "account": f"mcp-reader@xxx-12345-plat{stage}.iam.gserviceaccount.com",
+            "bucket": f"xxx-etl-{stage}",
+        } for stage in ("sit", "dev", "uat")]
+        for target in targets:
+            preview = Mcp.call(context.broker, "gcp_gs_cat", {**target, "objectPath": "jobs/deployed.json"})
+            assert preview == {"status": "fixture"}, preview
+            result = Mcp.call(context.broker, "gcp_gs_download", {**target, "objectPath": "jobs/flink job.jar"})
             assert result["stream"] == "stdout" and result["size_bytes"] == 11, result
             for _ in range(2):
                 with urlopen(result["url"], timeout=10) as response:
@@ -22,15 +20,23 @@ class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
                     assert response.headers["X-Content-Type-Options"] == "nosniff"
                     assert response.read() == b"PK\x00\xfffixture"
             Http.request(result["url"] + "invalid", expected=404)
+        for arguments, field in (
+            ({"bucket": targets[0]["bucket"]}, "account"),
+            ({**targets[0], "project_id": "xxx-12345-platsit"}, "project_id"),
+        ):
+            error = Mcp.rpc(context.broker, "tools/call", {
+                "name": "gcp_gs_cat", "arguments": {**arguments, "objectPath": "jobs/deployed.json"},
+            })["error"]
+            assert error["code"] == -32602 and field in error["message"], error
         for filename, reason in (("oversized.bin", "artifact_too_large"), ("incomplete.bin", "execution_failed")):
             result = Mcp.rpc(context.broker, "tools/call", {
                 "name": "gcp_gs_download",
-                "arguments": {"bucket": "xxx-etl-sit", "objectPath": "jobs/" + filename},
+                "arguments": {**targets[0], "objectPath": "jobs/" + filename},
             })["result"]
             detail = result["content"][0]["text"]
             assert result["isError"] and reason in detail and "?artifact=" not in detail, result
         result = Mcp.rpc(context.broker, "tools/call", {
             "name": "gcp_gs_cat",
-            "arguments": {"bucket": "xxx-etl-sit", "objectPath": "jobs/large.txt"},
+            "arguments": {**targets[0], "objectPath": "jobs/large.txt"},
         })["result"]
         assert result["isError"] and "exceeds 64 KiB" in result["content"][0]["text"], result

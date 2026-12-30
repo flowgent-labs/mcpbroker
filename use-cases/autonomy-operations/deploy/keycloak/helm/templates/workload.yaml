@@ -24,7 +24,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: keycloak
-          image: {{ .Values.image | quote }}
+          image: {{ required "select image from verifier/context.py" .Values.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args: ["start-dev", "--import-realm"]
           env:

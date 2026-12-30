@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use mcpbroker_common::{
     auth::upstream::Credentials,
-    config::{RelayUpstream, Secrets},
+    config::{RelayApi, Secrets},
     model::{
         rpc::{id_key, JsonRpcRequest, JsonRpcResponse, RpcError},
         url,
@@ -44,7 +44,7 @@ struct RelaySession {
 }
 
 impl Upstreams {
-    pub fn new(targets: &BTreeMap<String, RelayUpstream>, secrets: &Secrets) -> Result<Self> {
+    pub fn new(targets: &BTreeMap<String, RelayApi>, secrets: &Secrets) -> Result<Self> {
         let timeout = Duration::from_secs(30);
         let client = reqwest::Client::builder()
             .timeout(timeout)
@@ -64,12 +64,55 @@ impl Upstreams {
     pub(crate) async fn call(
         &self,
         name: &str,
-        mut request: JsonRpcRequest,
+        request: JsonRpcRequest,
     ) -> std::result::Result<Value, RpcError> {
         let route = self
             .routes
             .get(name)
             .ok_or_else(|| RpcError::new(-32602, "unknown upstream"))?;
+        self.call_route(name, route, request).await
+    }
+
+    pub(crate) fn endpoint(&self, name: &str) -> Option<&reqwest::Url> {
+        self.routes.get(name).map(|route| &route.url)
+    }
+
+    pub(crate) async fn call_dynamic(
+        &self,
+        name: &str,
+        endpoint: reqwest::Url,
+        request: JsonRpcRequest,
+    ) -> std::result::Result<Value, RpcError> {
+        let route = Route {
+            url: endpoint,
+            authorization: None,
+            credentials: None,
+            tls_client: None,
+            strip_meta: true,
+            timeout: None,
+            session: Mutex::new(None),
+        };
+        let result = self.call_route(name, &route, request).await;
+        if let Some(session) = route.session.into_inner() {
+            StreamableHttp {
+                client: &self.client,
+                endpoint: &route.url,
+                headers: header::HeaderMap::new(),
+                max_bytes: MAX_REPLY,
+                timeout: None,
+            }
+            .close(&session.transport)
+            .await;
+        }
+        result
+    }
+
+    async fn call_route(
+        &self,
+        name: &str,
+        route: &Route,
+        mut request: JsonRpcRequest,
+    ) -> std::result::Result<Value, RpcError> {
         if route.strip_meta {
             if let Some(meta) = request.params["_meta"].as_object_mut() {
                 for key in [
@@ -103,7 +146,7 @@ impl Upstreams {
 }
 
 impl Route {
-    fn new(config: &RelayUpstream, secrets: &Secrets) -> Result<Self> {
+    fn new(config: &RelayApi, secrets: &Secrets) -> Result<Self> {
         let name = header::HeaderName::from_bytes(config.auth_header.as_bytes())?;
         ensure!(
             !matches!(
@@ -124,7 +167,7 @@ impl Route {
             })
             .transpose()?;
         Ok(Self {
-            url: url(&config.url)?,
+            url: url(&config.endpoint)?,
             authorization,
             credentials: config.auth.clone().map(Credentials::new),
             tls_client: config

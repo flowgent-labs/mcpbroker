@@ -73,17 +73,17 @@ Broker 通过 `--manifest` 加载清单，或通过 `--name` 从目录库读取�
 
 端点处理 JSON-RPC 初始化、通知、ping、`tools/list` 和 `tools/call`。工具调用独立于会话存储。POST 返回 JSON。对于已获准访问且 Origin 合规的客户端，GET 返回 HTTP 405。初始化支持 `2024-11-05`、`2025-03-26`、`2025-06-18` 和 `2025-11-25` 四个 MCP 协议版本。
 
-`spec.nativeTools` 按组将 OpenAPI 2 或 3 Schema 绑定到命名 HTTP 后端。Schema 来自组内的 `openapi_path` 或后端关联配置。省略数组时，Broker 尝试使用名为 `default` 的后端的 Schema。导入器合并路径和操作级参数并解析内部引用，外部引用应预先打包。工具名由 operationId 转换为 1 至 64 字符的 ASCII snake_case，转换后重名会中止导入。公开规则匹配转换后的名称，隐藏工具仍可由流水线 `call` 节点调用。
+`spec.nativeTools` 按组将 OpenAPI 2 或 3 Schema 绑定到命名 HTTP 后端。Schema 来自组内的 `openapiPath` 或后端关联配置。省略数组时，Broker 尝试使用名为 `default` 的后端的 Schema。导入器合并路径和操作级参数并解析内部引用，外部引用应预先打包。工具名由 operationId 转换为 1 至 64 字符的 ASCII snake_case，转换后重名会中止导入。公开规则匹配转换后的名称，隐藏工具仍可由流水线 `call` 节点调用。
 
 | 节点 | 行为 |
 | --- | --- |
-| `c| `call` | 按 `backend_ref` 转发 MCP、HTTP 或 OpenAPI 调用。 |
+| `call` | 按 `backendRef` 转发 MCP、HTTP 或 OpenAPI 调用。 |
 | `sql` | 解析 SQL 并求值对应的 CEL ACL，再查询指定的数据库。 |
 | `command` | 按 `invoke` 解析命令参数，再经中继或在本地执行。 |
 | `jq` | 使用 `from` 和命名变量求值。零个、一个、多个结果分别对应 null、单值、数组。 |
 | `return` | 结束流水线并返回 MCP 文本内容。 |
 
-引用可读取 `$input`、先前节点输出或 `for_each` 的当前项。动作节点可配置有界并发和结果投影。顶层 `require` 支持非空检查与字段检查。
+引用可读取 `$input`、先前节点输出或 `forEach` 的当前项。动作节点可配置有界并发和结果投影。顶层 `require` 支持非空检查与字段检查。
 
  3.3 Relay 与 transport
 
@@ -91,9 +91,9 @@ Broker 通过 `--manifest` 加载清单，或通过 `--name` 从目录库读取�
 
 Relay Server 每跳从 `relayer.backends` 解析一段 MCP 命名空间。`kind: relay` 指向下一跳 proxy，`kind: upstream` 指向 MCP 服务，`kind: command` 选择宿主机执行。Relay 按 Internet-Draft 的前缀方案，使用 `__` 分隔 `params.name` 中的路由命名空间。Broker 的 call 和 command 节点可用 `via` 添加中继跳点。 [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
 
-MCP 的 call 和 command 节点通过 `spec.backend_ref` 选择目标。API 后端的 `endpoint` 声明目标 URL，`transport: local` 表示直连，也可引用 `relay-bridge` 等中继后端。文件队列传递带命名空间的标准 `tools/call`，例如 `clickhouse-mcp__run_query`。Bridge 原样传递请求，Relay Server 在 `relayer.backends` 中按命名空间查找目标和访问凭据。本地命令按 manifest 的权限执行，远程命令还须通过 Relay Server 的执行策略。
+MCP 的 call 和 command 节点通过 `spec.backendRef` 选择目标。API 后端的 `api.endpoint` 声明目标 URL，`tunnelRef: local` 表示直连，也可引用 `relay-bridge` 等中继后端。文件队列传递带命名空间的标准 `tools/call`，例如 `clickhouse-mcp__run_query`。Bridge 原样传递请求，Relay Server 在 `relayer.backends` 中按命名空间查找目标和访问凭据。本地命令按 manifest 的权限执行，远程命令还须通过 Relay Server 的执行策略。
 
-Relay 后端默认使用 `relay_protocol: FILE` 走文件队列。启用 `relay_protocol: CONNECT` 时，由目标后端的 `endpoint` 指定 HTTPS 地址。每个 CONNECT proxy 使用配置指定的下一跳，最后一个 server 仅接受后端表中登记的 HTTPS 主机和端口。Broker 使用目标后端的 TLS 和认证配置发起隧道内的请求。
+Relay 后端使用 `tunnel.type: FILE` 走文件队列。启用 `tunnel.type: CONNECT` 时，由目标后端的 `endpoint` 指定 HTTPS 地址。每个 CONNECT proxy 使用配置指定的下一跳，最后一个 server 仅接受后端表中登记的 HTTPS 主机和端口。Broker 使用目标后端的 TLS 和认证配置发起隧道内的请求。
 
 `FileQueueTransport` 使用 `requests.jsonl`、`responses.jsonl` 及各自的持久化字节 offset。Mailbox 模式兼容现行 MCP Relay 的 `app.log` / `app.out`、自动共享密钥和认证记录格式。Reader 只消费完整记录。Server 发布响应后提交请求 offset。运行中的 worker 可以对同一交付重试提交。发布和 checkpoint 之间崩溃可能重放命令，生命周期工具应考虑至少一次语义。
 
@@ -168,7 +168,7 @@ Relay 把传输交付确认留在 transport 接口。文件队列适用于能共
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility（向后兼容）
 
-新版资源通过 `spec.backends` 数组声明后端，通过 `backend_ref` 引用后端，命令参数放在 `spec.invoke`。Broker 读取已存入数据库的旧清单时会转换字段。提交新版 Kubernetes 资源前，先更新 CRD 并迁移源清单。
+新版资源通过 `spec.backends` 数组声明后端，通过 `backendRef` 引用后端，命令参数放在 `spec.invoke`。Broker 读取已存入数据库的旧清单时会转换字段。提交新版 Kubernetes 资源前，先更新 CRD 并迁移源清单。
 
 由 MCPFather 迁移时，导入后的操作描述和流水线进入同一份 `VirtualMCPServer` manifest。依赖既有客户端契约的集成应保留原工具名、参数 Schema 和返回字段，并按源实现回归场景核对行为。
 

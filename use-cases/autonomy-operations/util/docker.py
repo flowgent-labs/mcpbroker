@@ -3,16 +3,28 @@
 import json
 import os
 from pathlib import Path
+from secrets import token_hex
 import subprocess
+
+from verifier.context import E2EImagesDefinitions
 
 
 class Docker:
     context = os.getenv("MCPBROKER_E2E_DOCKER_CONTEXT", "colima")
     command = ("docker", "--context", context)
+    fixture_relay_psk = token_hex(32)
 
     @classmethod
     def run(cls, *args, check=True, text=False, timeout=20):
         return subprocess.run([*cls.command, *args], capture_output=True, text=text, timeout=timeout, check=check)
+
+    @classmethod
+    def ensure_image(cls, image, *, timeout):
+        if not E2EImagesDefinitions.is_published(image):
+            cls.run("image", "inspect", image, timeout=timeout)
+        elif cls.run("image", "inspect", image, timeout=timeout, check=False).returncode:
+            print(f"  Pull {image}", flush=True)
+            cls.run("pull", image, timeout=timeout)
 
     @classmethod
     def socket(cls):
@@ -30,6 +42,7 @@ class Docker:
         return subprocess.run(
             [*cls.command, "compose", "--project-name", project, *files, *arguments],
             cwd=case, check=False, timeout=timeout,
+            env={"MCPBROKER_E2E_RELAY_PSK": cls.fixture_relay_psk, **os.environ, **E2EImagesDefinitions.compose_environment()},
         ).returncode
 
     @classmethod

@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 import time
 
-from util.context import BaseVerifier, Http, Mcp
+from verifier.context import BaseVerifier, Http, Mcp
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
 from util.sqlite import SQLite

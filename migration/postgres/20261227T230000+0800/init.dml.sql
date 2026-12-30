@@ -1,1 +1,0 @@
--- No seed data is needed for the backend kind migration.

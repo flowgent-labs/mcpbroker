@@ -1,0 +1,248 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: clickhouse-native-query-file-relay
+spec:
+  # The controller mounts the decrypted keys at /run/secrets/mcpbroker/broker/clickhouse-credentials.env.
+  secretRef: clickhouse-credentials  # Reusable Secrets entry in the console.
+  backends:
+    tlss:
+      relay-bridge:
+        mode: PSK # NONE | PSK | TLS | MTLS
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
+      # warehouse_platdev-tls:
+        # mode: TLS  # NONE, TLS or MTLS for a direct target.
+        # certVerify: true  # CONNECT certificate verification.
+        # caCert: ""
+        # clientCert: ""
+        # clientKeyEnv: ""
+        # pskSecretEnv: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      warehouse_platdev: &reader
+        mode: password
+        username: mcp_reader
+        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV
+        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+      warehouse_platsit:
+        <<: *reader
+        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATSIT
+      warehouse_platuat:
+        <<: *reader
+        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATUAT
+      # relay-bridge:
+        # oidc:
+        #   enabled: false
+        #   discoveryUrl: ""
+        #   clientId: ""
+        #   clientSecretEnv: ""
+        #   scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenEnv: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      # warehouse-api:
+        #     static:
+        #       tokenEnv: CLICKHOUSE_MCP_TOKEN  # Upstream credential reference.
+        #       header: Authorization
+    static_services:
+      - name: relay-bridge
+        kind: relay
+        tunnel:
+          type: FILE # FILE | CONNECT
+          endpoint: file:///workspace/.cache
+        tlsRef: relay-bridge
+        # authRef: relay-bridge
+      - &warehouse
+        name: &platdev warehouse_platdev
+        kind: database
+        database: &warehouse_database
+          dialect: clickhouse
+          endpoint: tcps://clickhouse.platdev.internal:9440
+          database: operations
+        # schema: public  # PostgreSQL only.
+        # host: db.example.com  # Alternative to endpoint.
+        # port: 5432  # Used with host.
+        # maxConnections: 8
+        # connectTimeout: 10s
+        # idleTimeout: 5m
+        tunnelRef: relay-bridge
+        # tlsRef: warehouse_platdev-tls
+        authRef: warehouse_platdev
+      - <<: *warehouse
+        name: &platsit warehouse_platsit
+        authRef: warehouse_platsit
+        database:
+          <<: *warehouse_database
+          endpoint: tcps://clickhouse.platsit.internal:9440
+      - <<: *warehouse
+        name: &platuat warehouse_platuat
+        authRef: warehouse_platuat
+        database:
+          <<: *warehouse_database
+          endpoint: tcps://clickhouse.platuat.internal:9440
+      # - name: warehouse-api
+      #   kind: api
+      #   api:
+      #     endpoint: https://clickhouse-mcp.platdev.internal/mcp
+      #     stripMeta: false  # Forward MCP metadata.
+      #     method: POST  # Optional HTTP default.
+      #     path: /mcp  # Optional HTTP default.
+      #   tunnelRef: local
+      #   authRef: warehouse-api
+  sqlAcls:
+    - name: columns_read
+      expr: sql.verb == 'select' && sql.tables.all(t, t in allowed_tables)
+    - name: rows_read
+      expr: sql.verb == 'select' && sql.tables.all(t, t in allowed_tables) && sql.functions.size() == 0
+  virtualTools:
+    - &describe
+      name: clickhouse_native_select_columns_platdev
+      description: List column names and types for an approved ClickHouse table.
+      annotations: &read_only
+        readOnlyHint: true
+      inputSchema:
+        type: object
+        additionalProperties: false
+        required: [table_name, limit]
+        properties:
+          table_name: &table
+            type: string
+            enum: [job_runs]
+          limit: &limit
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      pipeline:
+        - &columns_sql
+          id: sql
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              "SELECT name, type FROM system.columns WHERE database = 'operations' AND table = '\(.table_name)' ORDER BY position LIMIT \(.limit)"
+        - &columns_query
+          id: result
+          kind: sql
+          spec: &columns_query_spec
+            # deniedTables: []
+            # allowedColumns: []
+            # deniedColumns: []
+            # allowedFunctions: []
+            # deniedFunctions: []
+            # requireExplicitColumns: true
+            backendRef: *platdev
+            sqlAclRef: columns_read
+            allowedTables: [system.columns]
+            query: $sql
+            timeout: 20s
+            maxResponseBytes: 1048576
+        - &return_rows
+          id: done
+          kind: return
+          spec:
+            from: $result
+            expr: '.rows'
+    - &select
+      name: clickhouse_native_select_top_platdev
+      description: Read selected columns and filter recent rows from an approved ClickHouse table.
+      annotations: *read_only
+      inputSchema:
+        type: object
+        additionalProperties: false
+        required: [table_name, limit]
+        properties:
+          table_name: *table
+          limit: *limit
+          columns:
+            type: array
+            items: &column
+              type: string
+              enum: [job_name, status, version_id]
+            minItems: 1
+            uniqueItems: true
+            default: [job_name, status, version_id]
+          order_columns:
+            type: array
+            items:
+              type: string
+              enum: [version_id]
+            uniqueItems: true
+            default: [version_id]
+          order_direction:
+            type: string
+            enum: [desc, asc]
+            default: desc
+          filter:
+            type: object
+            propertyNames: *column
+            additionalProperties:
+              anyOf:
+                - type: string
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9_. -]+$'
+                - type: integer
+            default: {}
+      pipeline:
+        - &rows_sql
+          id: sql
+          kind: jq
+          spec:
+            from: $input
+            expr: |
+              . as $in
+              | ($in.filter | to_entries | map(.key + " = " + (if (.value | type) == "string" then "'" + .value + "'" else (.value | tostring) end))) as $where
+              | "SELECT " + ($in.columns | join(", ")) + " FROM operations." + $in.table_name
+                + (if ($where | length) > 0 then " WHERE " + ($where | join(" AND ")) else "" end)
+                + (if ($in.order_columns | length) > 0 then " ORDER BY " + ($in.order_columns | map(. + " " + $in.order_direction) | join(", ")) else "" end)
+                + " LIMIT " + ($in.limit | tostring)
+        - &rows_query
+          id: result
+          kind: sql
+          spec:
+            <<:
+              - &rows_access
+                sqlAclRef: rows_read
+                allowedTables: [operations.job_runs]
+              - *columns_query_spec
+        - *return_rows
+    - <<: *describe
+      name: clickhouse_native_select_columns_platsit
+      pipeline:
+        - *columns_sql
+        - <<: *columns_query
+          spec:
+            backendRef: *platsit
+            <<: *columns_query_spec
+        - *return_rows
+    - <<: *select
+      name: clickhouse_native_select_top_platsit
+      pipeline:
+        - *rows_sql
+        - <<: *rows_query
+          spec:
+            backendRef: *platsit
+            <<: [*rows_access, *columns_query_spec]
+        - *return_rows
+    - <<: *describe
+      name: clickhouse_native_select_columns_platuat
+      pipeline:
+        - *columns_sql
+        - <<: *columns_query
+          spec:
+            backendRef: *platuat
+            <<: *columns_query_spec
+        - *return_rows
+    - <<: *select
+      name: clickhouse_native_select_top_platuat
+      pipeline:
+        - *rows_sql
+        - <<: *rows_query
+          spec:
+            backendRef: *platuat
+            <<: [*rows_access, *columns_query_spec]
+        - *return_rows

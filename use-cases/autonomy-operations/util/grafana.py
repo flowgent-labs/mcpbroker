@@ -8,17 +8,19 @@ from time import monotonic
 
 from playwright.sync_api import Error, expect
 
-from util.context import BrowserSession
+from verifier.context import BrowserSession, E2EImagesDefinitions
 from util.prometheus import Prometheus
 
 
 class GrafanaOverview:
     @staticmethod
     def deploy(release, dashboard_path):
-        release.upload_image("grafana/grafana:12.1.1")
+        image = E2EImagesDefinitions.reference("grafana")
+        release.upload_image(image)
         name = release.workload("grafana")
         deployment = "deployment/" + name
         release.helm("upgrade", "--install", name, str(release.case / "deploy/grafana/helm"),
+                     "--set-string", f"image={image}",
                      "--timeout", "150s", "--set-file", f"dashboard={dashboard_path}",
                      "--set", f"prometheus.url=http://{release.workload('prometheus')}:9090")
         try:

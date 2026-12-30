@@ -35,7 +35,7 @@ CREATE TABLE vms_backends (
     server_id UUID NOT NULL REFERENCES vms_servers(id),
     name VARCHAR(128) NOT NULL CHECK (octet_length(name) <= 128),
     name_key BYTEA GENERATED ALWAYS AS (mcpbroker_utf8(name)) STORED,
-    kind VARCHAR(16) NOT NULL CHECK (kind IN ('upstream','relay','command')),
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('api','relay','command','database')),
     endpoint VARCHAR(8192),
     transport VARCHAR(128),
     config VARCHAR(10485760) NOT NULL CHECK (octet_length(config) <= 10485760),
@@ -179,3 +179,25 @@ COMMENT ON COLUMN vms_servers.applied_generation IS 'Last console revision succe
 COMMENT ON TABLE vms_backends IS 'Inventory projected from the applied manifest, with credentials redacted.';
 COMMENT ON TABLE dep_events IS 'Persisted workload transitions independent of the live deployment.';
 COMMENT ON TABLE obs_events IS 'Internal alert lifecycle only; runtime telemetry stays in its observability backend.';
+
+CREATE TABLE vms_secrets (
+    id UUID NOT NULL PRIMARY KEY DEFAULT uuidv7()
+        CHECK (uuid_extract_version(id) IS NOT DISTINCT FROM 7),
+    name VARCHAR(63) NOT NULL CHECK (octet_length(name) BETWEEN 1 AND 63),
+    name_key BYTEA GENERATED ALWAYS AS (mcpbroker_utf8(name)) STORED UNIQUE,
+    status VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE vms_secret_kv (
+    id UUID NOT NULL PRIMARY KEY DEFAULT uuidv7()
+        CHECK (uuid_extract_version(id) IS NOT DISTINCT FROM 7),
+    secret_id UUID NOT NULL REFERENCES vms_secrets(id) ON DELETE CASCADE,
+    key VARCHAR(128) NOT NULL CHECK (octet_length(key) BETWEEN 1 AND 128),
+    key_bytes BYTEA GENERATED ALWAYS AS (mcpbroker_utf8(key)) STORED,
+    value_encrypted BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (secret_id, key_bytes)
+);

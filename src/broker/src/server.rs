@@ -9,7 +9,7 @@ use mcpbroker_common::{
     auth::oidc::Authenticator,
     cache::Cache,
     config::Config,
-    model::{url, validate_name},
+    model::{url, validate_name, Manifest},
     route::{server::serve_http, tls},
     storage::{import_manifest, import_manifests, read_manifests, VirtualServerStore},
     utils::fs::write_atomic,
@@ -25,9 +25,7 @@ pub enum BrokerSource {
 }
 
 pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
-    let mut broker = config.broker;
-    let separator = broker.protocol.namespace_separator;
-    let (manifest, database) = match source {
+    let (config, manifest, database) = match source {
         BrokerSource::Manifest(path) => {
             let mut manifests = read_manifests(&path).await?;
             ensure!(
@@ -36,18 +34,30 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
                 path.display()
             );
             let manifest = manifests.remove(0);
+            let config = workload_config(config, &manifest)?;
             if manifest.spec.needs_native_tools() {
                 let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
-                let manifest = import_manifest(&store, manifest, &path, separator).await?;
-                (manifest, Some(store))
+                let manifest = import_manifest(
+                    &store,
+                    manifest,
+                    &path,
+                    config.broker.protocol.namespace_separator,
+                )
+                .await?;
+                (config, manifest, Some(store))
             } else {
-                (manifest, None)
+                (config, manifest, None)
             }
         }
         source => {
             let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
-            if broker.import_manifests_on_start {
-                import_manifests(&store, &broker.manifests_dir, separator).await?;
+            if config.broker.import_manifests_on_start {
+                import_manifests(
+                    &store,
+                    &config.broker.manifests_dir,
+                    config.broker.protocol.namespace_separator,
+                )
+                .await?;
             }
             let name = if let BrokerSource::Catalog(name) = source {
                 validate_name(&name).context("invalid broker catalog name")?;
@@ -66,9 +76,11 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
                 name == manifest.metadata.name,
                 "catalog name does not match manifest metadata.name"
             );
-            (manifest, Some(store))
+            (workload_config(config, &manifest)?, manifest, Some(store))
         }
     };
+    let mut broker = config.broker;
+    let separator = broker.protocol.namespace_separator;
     manifest.validate_resolved()?;
     manifest.validate_routing(separator)?;
     let name = manifest.metadata.name.clone();
@@ -126,4 +138,12 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
     }
     tracing::info!(%listen, %name, "virtual MCP server listening");
     serve_http(listener, router, &server.broker, transport).await
+}
+
+fn workload_config(config: Config, manifest: &Manifest) -> Result<Config> {
+    if let Some(secret) = &manifest.spec.secret_ref {
+        let path = config.broker.secret_path(secret)?;
+        return config.load_secret_file(&path);
+    }
+    Ok(config)
 }

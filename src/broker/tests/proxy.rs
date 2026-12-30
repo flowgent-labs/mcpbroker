@@ -16,7 +16,7 @@ use axum::{
 };
 use mcpbroker_common::{
     config::Config,
-    model::{BackendAuth, Manifest, UpstreamAuth},
+    model::{BackendAuth, BackendTunnel, Manifest, UpstreamAuth},
 };
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -51,10 +51,8 @@ async fn verify_clickhouse_proxy() {
         .with_state(counters.clone());
     let remote = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
     let files = tempfile::tempdir().unwrap();
-    let token = files.path().join("upstream-token");
-    std::fs::write(&token, "fixture-gateway-token").unwrap();
     let mut manifest = Manifest::parse(include_str!(
-        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-query.v1.virtualmcpserver.yaml"
+        "../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml"
     ))
     .unwrap();
     let backend = manifest
@@ -64,9 +62,9 @@ async fn verify_clickhouse_proxy() {
         .find(|backend| backend.name == "clickhouse-mcp_platdev")
         .unwrap();
     backend.endpoint = format!("http://{address}/mcp");
-    backend.transport = Some("local".into());
+    backend.tunnel = Some(BackendTunnel::Reference("local".into()));
     let mut auth = UpstreamAuth::default();
-    auth.static_auth.web_token_file = Some(token.to_string_lossy().into_owned());
+    auth.env = Some("FIXTURE_UPSTREAM_TOKEN".into());
     backend.auth = Some(BackendAuth::Http(auth));
     let tool = manifest
         .spec
@@ -83,6 +81,16 @@ async fn verify_clickhouse_proxy() {
     drop(socket);
     let mut config = Config::default();
     config.server.broker.bind = listen;
+    config.secrets = mcpbroker_common::config::Secrets::from_environment(
+        [
+            (
+                "FIXTURE_UPSTREAM_TOKEN".into(),
+                "fixture-gateway-token".into(),
+            ),
+            ("RELAY_PSK".into(), "fixture-only-key".into()),
+        ]
+        .into(),
+    );
     let broker = tokio::task::spawn_local(mcpbroker_runtime::run(
         config,
         mcpbroker_runtime::BrokerSource::Manifest(file),

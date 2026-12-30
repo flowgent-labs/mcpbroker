@@ -1,6 +1,9 @@
 mod console;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{ensure, Context, Result};
 use clap::{ArgGroup, Parser, Subcommand};
@@ -49,6 +52,22 @@ enum Command {
     Console {
         #[arg(long)]
         url: Option<String>,
+        #[command(subcommand)]
+        tool: Option<ConsoleTool>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConsoleTool {
+    /// Decode and follow an encrypted FILE Relay queue as JSON.
+    Relay {
+        #[arg(long, default_value_t = 99, value_parser = clap::value_parser!(u16).range(0..=10000))]
+        tail: u16,
+        /// Print the requested records and exit.
+        #[arg(long)]
+        no_follow: bool,
+        /// Path to app.log or app.out.
+        file: PathBuf,
     },
 }
 
@@ -60,6 +79,32 @@ fn main() -> Result<()> {
     if let Some(path) = &cli.env_file {
         dotenvy::from_path(path)
             .with_context(|| format!("load environment file {}", path.display()))?;
+    }
+    if let Command::Console {
+        tool:
+            Some(ConsoleTool::Relay {
+                tail,
+                no_follow,
+                file,
+            }),
+        ..
+    } = &cli.command
+    {
+        let config = if cli.config == Path::new("etc/mcpbroker.yaml") && !cli.config.exists() {
+            Config::default()
+        } else {
+            Config::load_relay(&cli.config)?
+        };
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(mcpbroker_relay::transport::file_queue::tail(
+                file,
+                usize::from(*tail),
+                !no_follow,
+                &config.relayer.transport.file,
+                &config.secrets,
+            ));
     }
     let config = match &cli.command {
         Command::Relay { .. } => Config::load_relay(&cli.config)?,
@@ -131,7 +176,7 @@ fn main() -> Result<()> {
                     )
                     .await
                 }
-                Command::Console { url } => console::run(&config, url).await,
+                Command::Console { url, .. } => console::run(&config, url).await,
             }
         })
 }

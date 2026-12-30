@@ -6,8 +6,9 @@ mod clickhouse;
 mod mongo;
 #[cfg(feature = "db-postgres")]
 mod postgres;
+mod relay;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use cel_interpreter::Program;
@@ -47,6 +48,7 @@ struct Database {
     settings: ConnectionSettings,
     backend: Backend,
     driver: OnceCell<Driver>,
+    relay: Option<relay::DatabaseRelay>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -82,17 +84,26 @@ impl Database {
             .get_or_try_init(|| async {
                 let _ = &self.settings;
                 let _ = secrets;
+                let local = match &self.relay {
+                    Some(relay) => {
+                        Some(relay.local().await.map_err(|_| DatabaseError::Connection)?)
+                    }
+                    None => None,
+                };
+                let _ = local;
                 match self.dialect {
                     #[cfg(feature = "db-clickhouse")]
                     DatabaseDialect::ClickHouse => Ok(Driver::ClickHouse(
-                        clickhouse::ClickHouse::new(self, secrets)?,
+                        clickhouse::ClickHouse::new(self, secrets, local)?,
                     )),
                     #[cfg(feature = "db-postgres")]
-                    DatabaseDialect::Postgres => {
-                        Ok(Driver::Postgres(postgres::Postgres::new(self, secrets)?))
-                    }
+                    DatabaseDialect::Postgres => Ok(Driver::Postgres(postgres::Postgres::new(
+                        self, secrets, local,
+                    )?)),
                     #[cfg(feature = "db-mongodb")]
-                    DatabaseDialect::Mongo => Ok(Driver::Mongo(mongo::Mongo::new(self, secrets)?)),
+                    DatabaseDialect::Mongo => {
+                        Ok(Driver::Mongo(mongo::Mongo::new(self, secrets, local)?))
+                    }
                     #[cfg(feature = "db-bigquery")]
                     DatabaseDialect::BigQuery => {
                         Ok(Driver::BigQuery(bigquery::BigQuery::new(self, secrets)?))
@@ -106,6 +117,29 @@ impl Database {
             })
             .await
     }
+}
+
+#[cfg(any(
+    feature = "db-postgres",
+    feature = "db-mongodb",
+    feature = "db-clickhouse"
+))]
+fn driver_address(
+    endpoint: &reqwest::Url,
+    port: u16,
+    local: Option<SocketAddr>,
+) -> Result<(String, u16)> {
+    if let Some(local) = local {
+        return Ok((local.ip().to_string(), local.port()));
+    }
+    Ok((
+        endpoint
+            .host_str()
+            .ok_or(DatabaseError::Connection)?
+            .trim_matches(['[', ']'])
+            .into(),
+        endpoint.port().unwrap_or(port),
+    ))
 }
 
 #[cfg(any(
@@ -139,13 +173,21 @@ impl DatabaseClient {
             .map(|backend| {
                 let dialect = backend.database_dialect()?;
                 dialect.require_enabled()?;
+                let settings = dialect.connection_settings(backend)?;
+                let relay = spec
+                    .tunnel_relay(backend)?
+                    .map(|(_, peer)| {
+                        relay::DatabaseRelay::new(backend, dialect, &settings, peer, secrets)
+                    })
+                    .transpose()?;
                 Ok((
                     backend.name.clone(),
                     Database {
                         dialect,
-                        settings: dialect.connection_settings(backend)?,
+                        settings,
                         backend: backend.clone(),
                         driver: OnceCell::new(),
+                        relay,
                     },
                 ))
             })

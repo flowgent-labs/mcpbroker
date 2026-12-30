@@ -46,6 +46,7 @@ impl CommandClient {
         spec: &ManifestSpec,
         http: &HttpRoleConfig,
         config: &BrokerConfig,
+        secrets: &mcpbroker_common::config::Secrets,
         separator: NamespaceSeparator,
         artifacts: Option<Arc<Artifacts>>,
     ) -> Result<Self> {
@@ -61,24 +62,31 @@ impl CommandClient {
                     .map(humantime::parse_duration)
                     .transpose()?;
                 let permissions = backend.permissions.clone().map(Into::into);
-                let command_backend = if let Some((_, relay)) = spec.transport_relay(backend)? {
+                let command_backend = if let Some((_, relay)) = spec.tunnel_relay(backend)? {
                     let connect = relay.uses_connect();
                     let target = if connect { backend } else { relay };
                     let builder =
                         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-                    let client = match &target.tls {
-                        Some(tls) => tls.configure(builder)?,
-                        None => builder,
-                    }
-                    .build()?;
+                    let (endpoint, builder) = if connect {
+                        let builder = match &target.tls {
+                            Some(tls) => tls.configure_with_secrets(builder, secrets)?,
+                            None => builder,
+                        };
+                        (url(&target.endpoint)?, builder)
+                    } else {
+                        let builder = relay.relay_tunnel()?.file_client(builder, secrets)?;
+                        let upstream = relay.relay_upstream()?;
+                        (url(&upstream.endpoint)?, builder)
+                    };
                     CommandBackend::Relay {
-                        endpoint: url(&target.endpoint)?,
-                        client,
+                        endpoint,
+                        client: builder.build()?,
                         tunnel: connect
-                            .then(|| Tunnel::new(relay, backend.tls.as_ref()))
+                            .then(|| Tunnel::new(relay, backend, secrets))
                             .transpose()?,
-                        credentials: Credentials::new(
+                        credentials: Credentials::with_secrets(
                             target.http_auth().cloned().unwrap_or_default(),
+                            secrets,
                         ),
                         permissions: permissions.map(Permissions::new).transpose()?,
                         file_max_bytes: backend.file_max_bytes,
@@ -306,20 +314,23 @@ kind: VirtualMCPServer
 metadata: {name: command-test}
 spec:
   backends:
-    - {name: relay-bridge, kind: relay, endpoint: 'http://127.0.0.1:1/'}
-    - name: command-local
-      kind: command
-      transport: local
-      permissions:
-        allow: ['Bash(echo *)']
-        deny: ['Bash(echo blocked)']
-    - name: command-remote
-      kind: command
-      transport: relay-bridge
-      permissions:
-        prefix_envs: []
-        allow: ['Bash(echo *)']
-        deny: ['Bash(echo blocked)']
+    tlss:
+      relay-bridge: {mode: NONE}
+    static_services:
+      - {name: relay-bridge, kind: relay, tunnel: {type: FILE}, tlsRef: relay-bridge}
+      - name: command-local
+        kind: command
+        tunnelRef: local
+        permissions:
+          allow: ['Bash(echo *)']
+          deny: ['Bash(echo blocked)']
+      - name: command-remote
+        kind: command
+        tunnelRef: relay-bridge
+        permissions:
+          prefixEnvs: []
+          allow: ['Bash(echo *)']
+          deny: ['Bash(echo blocked)']
 "#,
         )
         .unwrap();
@@ -337,6 +348,7 @@ spec:
             &manifest.spec,
             &HttpRoleConfig::default(),
             &config,
+            &mcpbroker_common::config::Secrets::default(),
             NamespaceSeparator::Double,
             None,
         )

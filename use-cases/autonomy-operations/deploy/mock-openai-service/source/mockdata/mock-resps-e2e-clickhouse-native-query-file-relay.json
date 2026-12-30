@@ -1,0 +1,58 @@
+{
+  "prompt_pattern": "Run the approved database query through clickhouse_native_select_top_platdev\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the database tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Database tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the database tool catalog."
+    }
+  },
+  "tool_names": {
+    "clickhouse_native_select_top_platdev": "database_clickhouse_native_select_top_platdev"
+  },
+  "steps": [
+    {
+      "id": "e2e-query",
+      "tool": "clickhouse_native_select_top_platdev",
+      "arguments": {
+        "table_name": "e2e_autonomy_operations_clickhouse_native_job_runs",
+        "filter": {
+          "status": "succeeded"
+        },
+        "limit": 3,
+        "columns": [
+          "job_name",
+          "status",
+          "version_id"
+        ],
+        "order_columns": [
+          "version_id"
+        ],
+        "order_direction": "desc"
+      },
+      "expect": [
+        {
+          "pattern": "settlement",
+          "message": "Missing expected record in clickhouse-native-query-file-relay"
+        },
+        {
+          "pattern": "reconciliation",
+          "message": "Missing expected record in clickhouse-native-query-file-relay"
+        },
+        {
+          "pattern": "retry",
+          "absent": true,
+          "message": "The filter returned an excluded record in clickhouse-native-query-file-relay"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "ClickHouse native query returned two successful jobs."
+  }
+}

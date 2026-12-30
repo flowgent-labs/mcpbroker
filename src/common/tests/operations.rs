@@ -11,20 +11,22 @@ kind: VirtualMCPServer
 metadata: {name: operations-fixture}
 spec:
   backends:
-    - name: service
-      kind: api
-      endpoint: https://fixture.example/
-      openapi:
-        openapi: 3.0.3
-        info: {title: Fixture, version: '1'}
-        paths:
-          /customers:
-            get:
-              operationId: listCustomers
-              responses:
-                '200': {description: ok}
+    static_services:
+      - name: service
+        kind: api
+        api:
+          endpoint: https://fixture.example/
+          openapi:
+            openapi: 3.0.3
+            info: {title: Fixture, version: '1'}
+            paths:
+              /customers:
+                get:
+                  operationId: listCustomers
+                  responses:
+                    '200': {description: ok}
   nativeTools:
-    - backend_ref: service
+    - backendRef: service
   virtualTools:
     - name: output
       pipeline:

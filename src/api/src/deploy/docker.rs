@@ -1,4 +1,8 @@
-use std::{collections::HashMap, io::Cursor, path::Path};
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
@@ -8,13 +12,13 @@ use bollard::{
         UploadToContainerOptions,
     },
     errors::Error as DockerError,
-    models::{EndpointSettings, HostConfig, PortBinding},
+    models::{EndpointSettings, HostConfig, Mount, MountTypeEnum, PortBinding},
     Docker,
 };
 
 use mcpbroker_common::{config::Config, model::Manifest};
 
-use super::{ready, render, timeout, workload_name, BrokerDeployer};
+use super::{ready, render, timeout, workload_name, BrokerDeployer, SecretMount};
 
 #[derive(Default)]
 pub struct DockerBrokerDeployer;
@@ -37,7 +41,12 @@ impl BrokerDeployer for DockerBrokerDeployer {
         }
     }
 
-    async fn start(&self, manifest: &Manifest, config: &Config) -> Result<String> {
+    async fn start(
+        &self,
+        manifest: &Manifest,
+        config: &Config,
+        secret: Option<&SecretMount>,
+    ) -> Result<String> {
         let docker = connect()?;
         let settings = &config.broker.deploy;
         let name = workload_name(&manifest.metadata.name);
@@ -88,6 +97,29 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 }]),
             )]))
         };
+        let mounts = secret
+            .map(|secret| {
+                let source = write_credentials(config, &name, &secret.contents)?;
+                Ok::<_, anyhow::Error>(vec![Mount {
+                    typ: Some(MountTypeEnum::BIND),
+                    source: Some(
+                        source
+                            .to_str()
+                            .context("invalid Docker credentials path")?
+                            .into(),
+                    ),
+                    target: Some(
+                        secret
+                            .path
+                            .to_str()
+                            .context("invalid Docker secret mount path")?
+                            .into(),
+                    ),
+                    read_only: Some(true),
+                    ..Mount::default()
+                }])
+            })
+            .transpose()?;
         let container = ContainerConfig {
             image: Some(settings.image.clone()),
             entrypoint: Some(vec!["mcpbroker".into()]),
@@ -107,6 +139,7 @@ impl BrokerDeployer for DockerBrokerDeployer {
             exposed_ports: Some(HashMap::from([(port.clone(), HashMap::new())])),
             host_config: Some(HostConfig {
                 port_bindings: bindings,
+                mounts,
                 network_mode: settings.docker_network.clone(),
                 ..HostConfig::default()
             }),
@@ -165,15 +198,57 @@ impl BrokerDeployer for DockerBrokerDeployer {
         start
     }
 
-    async fn stop(&self, name: &str, _config: &Config) -> Result<()> {
+    async fn stop(&self, name: &str, config: &Config) -> Result<()> {
         let docker = connect()?;
         let workload = workload_name(name);
         match docker.inspect_container(&workload, None).await {
             Ok(existing) => check_owner(existing.config.and_then(|config| config.labels), name)?,
-            Err(error) if missing(&error) => return Ok(()),
+            Err(error) if missing(&error) => return remove_credentials(config, &workload),
             Err(error) => return Err(error.into()),
         }
-        remove(&docker, &workload).await
+        remove(&docker, &workload).await?;
+        remove_credentials(config, &workload)
+    }
+}
+
+fn credentials_path(config: &Config, workload: &str) -> PathBuf {
+    config
+        .broker
+        .deploy
+        .state_dir
+        .join(workload)
+        .join("secret")
+        .join("credentials.env")
+}
+
+fn write_credentials(config: &Config, workload: &str, contents: &str) -> Result<PathBuf> {
+    let path = credentials_path(config, workload);
+    let dir = path
+        .parent()
+        .context("Docker credentials directory is missing")?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    mcpbroker_common::utils::fs::write_atomic(&path, contents.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+    }
+    Ok(path.canonicalize()?)
+}
+
+fn remove_credentials(config: &Config, workload: &str) -> Result<()> {
+    match std::fs::remove_file(credentials_path(config, workload)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
