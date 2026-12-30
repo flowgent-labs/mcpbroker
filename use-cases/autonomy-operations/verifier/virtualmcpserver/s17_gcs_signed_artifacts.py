@@ -6,10 +6,9 @@ from verifier.context import BaseVerifier, Http, Mcp
 class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
     def execute(self, context):
         targets = [{
-            "project_id": f"xxx-12345-plat{stage}",
             "account": f"mcp-reader@xxx-12345-plat{stage}.iam.gserviceaccount.com",
             "bucket": f"xxx-etl-{stage}",
-        } for stage in ("sit", "dev")]
+        } for stage in ("sit", "dev", "uat")]
         for target in targets:
             preview = Mcp.call(context.broker, "gcp_gs_cat", {**target, "objectPath": "jobs/deployed.json"})
             assert preview == {"status": "fixture"}, preview
@@ -21,12 +20,14 @@ class E2ES17PipelineGcsSignedArtifactsVerifier(BaseVerifier):
                     assert response.headers["X-Content-Type-Options"] == "nosniff"
                     assert response.read() == b"PK\x00\xfffixture"
             Http.request(result["url"] + "invalid", expected=404)
-        for missing in ("account", "project_id"):
-            arguments = {key: value for key, value in targets[0].items() if key != missing}
+        for arguments, field in (
+            ({"bucket": targets[0]["bucket"]}, "account"),
+            ({**targets[0], "project_id": "xxx-12345-platsit"}, "project_id"),
+        ):
             error = Mcp.rpc(context.broker, "tools/call", {
                 "name": "gcp_gs_cat", "arguments": {**arguments, "objectPath": "jobs/deployed.json"},
             })["error"]
-            assert error["code"] == -32602 and missing in error["message"], error
+            assert error["code"] == -32602 and field in error["message"], error
         for filename, reason in (("oversized.bin", "artifact_too_large"), ("incomplete.bin", "execution_failed")):
             result = Mcp.rpc(context.broker, "tools/call", {
                 "name": "gcp_gs_download",

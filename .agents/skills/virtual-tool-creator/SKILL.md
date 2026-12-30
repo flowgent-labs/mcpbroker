@@ -51,7 +51,7 @@ Show optional settings as short comments beside the applicable configuration in 
 For static HTTP credentials, show `tokenEnv` and `header` alongside `auth.oidc`.
 For FILE PSK, show `pskSecretEnv` naming the key in the VMS Secret's dotenv file.
 
-Use one tool name when a backend credential covers multiple approved targets. All examples that run `gcloud` require `project_id` and `account`. Edit both enums for the deployment and supply both values on every call. The Relay Server must already have Google Cloud CLI credentials for the selected account. A custom `allowed_flags.gcloud` list must include `--project` and `--account`.
+Use one tool name when a backend credential covers multiple approved targets. Cloud Logging, BigQuery, and Cloud SQL PostgreSQL require `project_id` and `account`. Cloud Storage uses the bucket and object path to select the target and requires `account` to select credentials. Edit the applicable enums for the deployment. The Relay Server must already have Google Cloud CLI credentials for the selected account. A custom `allowed_flags.gcloud` list must include the flags used by its tools.
 
 For Cloud Logging,
 edit the shared `project_id`, `location`, `cluster_name`, `namespace`, and CI repository choices.

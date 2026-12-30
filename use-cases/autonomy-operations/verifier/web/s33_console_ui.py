@@ -63,11 +63,16 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         FileRelay.deploy(self.release, relay, image, f"http://{api}.{self.release.namespace}.svc:8081")
 
     def deploy_upstream(self, name):
-        source = self.context.root / "deploy/mock-business-customer-api-service/source/server.py"
+        source = self.context.root / "deploy/mock-business-customer-api-service/source"
+        fixtures = sorted((source / "mockdata").glob("biz-mock-resps-*.json"))
+        data = {"server.py": (source / "server.py").read_text()}
+        data.update({path.name: path.read_text() for path in fixtures})
+        items = [{"key": "server.py", "path": "server.py"}]
+        items.extend({"key": path.name, "path": f"mockdata/{path.name}"} for path in fixtures)
         labels = {"app.kubernetes.io/instance": name}
         self.release.apply(
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
-             "data": {"server.py": source.read_text()}},
+             "data": data},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}, "spec": {
                 "selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": {
                     "automountServiceAccountToken": False,
@@ -76,7 +81,7 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
                                     "ports": [{"name": "http", "containerPort": 8080}],
                                     "readinessProbe": {"tcpSocket": {"port": "http"}},
                                     "volumeMounts": [{"name": "source", "mountPath": "/fixture", "readOnly": True}]}],
-                    "volumes": [{"name": "source", "configMap": {"name": name}}]}}}},
+                    "volumes": [{"name": "source", "configMap": {"name": name, "items": items}}]}}}},
             {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name}, "spec": {
                 "selector": labels, "ports": [{"name": "http", "port": 8080, "targetPort": "http"}]}})
         self.release.cmd("rollout", "status", "deployment/" + name, "--timeout=120s")

@@ -87,15 +87,13 @@ spec:
           project_id: &id004
             type: string
             description: Project billed for the BigQuery job.
-            enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
+            enum: [xxx-12345-platdev, xxx-12345-platsit, xxx-12345-platuat]
           account: &gcp_account
             type: string
             description: Approved Google Cloud account with credentials on the Relay Server.
             enum:
               - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
-              - mcp-reader@xxx-12345-jobdev.iam.gserviceaccount.com
               - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
-              - mcp-reader@xxx-12345-jobsit.iam.gserviceaccount.com
               - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           connection: &pg_connection
             type: string
@@ -103,9 +101,7 @@ spec:
             pattern: '^projects/[a-z][a-z0-9-]+/locations/[A-Za-z0-9-]+/connections/[A-Za-z0-9_-]+$'
             enum:
               - projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01
-              - projects/xxx-12345-jobdev/locations/europe-west2/connections/jobs-pg-dev-01
               - projects/xxx-12345-platsit/locations/europe-west2/connections/etl-pg-sit-01
-              - projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01
               - projects/xxx-12345-platuat/locations/europe-west2/connections/etl-pg-uat-01
           table_schema: &id001
             type: string

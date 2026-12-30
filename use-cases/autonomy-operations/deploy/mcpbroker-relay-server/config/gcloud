@@ -17,15 +17,16 @@ class GcloudFixture:
         assert project and account == f"mcp-reader@{project}.iam.gserviceaccount.com"
         return project, account
 
-    @classmethod
-    def storage_response(cls, args):
-        project, _ = cls.identity(args[2], args[3])
-        options = args[4:]
-        bucket = "gs://xxx-etl-" + project.removeprefix("xxx-12345-plat") + "/"
+    @staticmethod
+    def storage_response(args):
+        stages = ("dev", "sit", "uat")
+        assert args[2] in {f"--account=mcp-reader@xxx-12345-plat{stage}.iam.gserviceaccount.com" for stage in stages}
+        options = args[3:]
+        buckets = tuple(f"gs://xxx-etl-{stage}/" for stage in stages)
         if args[1] == "cat":
             assert options[:2] == ["--range=0-65536", "--"] and len(options) == 3
             uri = options[2]
-            assert uri.startswith(bucket)
+            assert uri.startswith(buckets)
             if uri.endswith("/large.txt"):
                 sys.stdout.write("x" * 65537)
             else:
@@ -34,7 +35,7 @@ class GcloudFixture:
             return
         assert options[:3] == ["--quiet", "--verbosity=error", "--"] and options[4:] == ["-"]
         uri = options[3]
-        assert uri.startswith(bucket)
+        assert uri.startswith(buckets)
         if uri.endswith("/jobs/oversized.bin"):
             sys.stdout.buffer.write(b"x" * (1048576 + 1))
         elif uri.endswith("/jobs/incomplete.bin"):

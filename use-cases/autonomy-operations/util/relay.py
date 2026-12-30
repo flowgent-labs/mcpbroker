@@ -22,8 +22,11 @@ class FileRelay:
                 relayer["bridge"] = {"listen": "0.0.0.0:8080", "timeout": "8s"}
                 ports.append({"name": "mcp", "containerPort": 8080})
             else:
-                relayer["backends"] = {"latency-probe": {"kind": "command",
-                    "rules": {"sleep": {"program": "/bin/sleep", "argv": [["0.4"]]}}}}
+                relayer["backends"] = {"static_services": [{
+                    "name": "latency-probe",
+                    "kind": "command",
+                    "rules": {"sleep": {"program": "/bin/sleep", "argv": [["0.4"]]}},
+                }]}
             if heartbeat_api:
                 relayer["heartbeat"] = {
                     "api_url": heartbeat_api, "transport": "file-relay",

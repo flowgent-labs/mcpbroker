@@ -64,12 +64,12 @@ class E2ES16PipelineGcpDiagnosticQueriesVerifier(BaseVerifier):
         assert site_rows[0]["account"] == bq_site["account"], site_rows
         assert "xxx-12345-platsit.e2e_autonomy_operations_gcp_diagnostics_sit.e2e_autonomy_operations_gcp_diagnostics_events" in site_rows[0]["query"], site_rows
 
-        pg_site = {**pg, **self.identity("jobsit"),
-                   "connection": "projects/xxx-12345-jobsit/locations/us-west1/connections/jobs-pg-sit-01"}
-        site_rows = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top", pg_site)
-        assert site_rows[0]["project_id"] == pg_site["project_id"] and site_rows[0]["location"] == "us-west1", site_rows
-        assert site_rows[0]["account"] == pg_site["account"], site_rows
-        assert pg_site["connection"] in site_rows[0]["query"], site_rows
+        pg_uat = {**pg, **self.identity("platuat"),
+                  "connection": "projects/xxx-12345-platuat/locations/europe-west2/connections/etl-pg-uat-01"}
+        uat_rows = Mcp.call(context.mcp("gcp-pg-query-mcp"), "gcp_pg_select_top", pg_uat)
+        assert uat_rows[0]["project_id"] == pg_uat["project_id"] and uat_rows[0]["location"] == "europe-west2", uat_rows
+        assert uat_rows[0]["account"] == pg_uat["account"], uat_rows
+        assert pg_uat["connection"] in uat_rows[0]["query"], uat_rows
 
         for tool, arguments, message in [
             ("gcp_bq_select_top", {key: value for key, value in bq.items() if key != "account"}, "invalid arguments"),

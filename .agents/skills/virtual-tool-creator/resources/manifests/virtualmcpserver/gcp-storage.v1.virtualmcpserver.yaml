@@ -1,5 +1,5 @@
 # Adapted from MCPFather's gcp-storage-example-config.yaml.
-# Edit the shared bucket enum, configure broker.artifacts, and grant the Relay identity access to those buckets.
+# Edit the shared bucket and account enums. Configure broker.artifacts and grant those identities access to the buckets.
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata:
@@ -76,20 +76,14 @@ spec:
         readOnlyHint: true
       inputSchema: &id002
         type: object
-        required: [project_id, account, bucket, objectPath]
+        required: [account, bucket, objectPath]
         properties:
-          project_id:
-            type: string
-            description: Google Cloud project for this invocation.
-            enum: [xxx-12345-platdev, xxx-12345-jobdev, xxx-12345-platsit, xxx-12345-jobsit, xxx-12345-platuat]
           account:
             type: string
             description: Approved Google Cloud account with credentials on the Relay Server.
             enum:
               - mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com
-              - mcp-reader@xxx-12345-jobdev.iam.gserviceaccount.com
               - mcp-reader@xxx-12345-platsit.iam.gserviceaccount.com
-              - mcp-reader@xxx-12345-jobsit.iam.gserviceaccount.com
               - mcp-reader@xxx-12345-platuat.iam.gserviceaccount.com
           bucket:
             type: string
@@ -123,7 +117,6 @@ spec:
               args:
                 - storage
                 - cat
-                - --project={{.input.project_id}}
                 - --account={{.input.account}}
                 - --range=0-65536
                 - --
@@ -152,7 +145,6 @@ spec:
               args:
                 - storage
                 - cp
-                - --project={{.input.project_id}}
                 - --account={{.input.account}}
                 - --quiet
                 - --verbosity=error
