@@ -17,7 +17,7 @@ HOST_ARCH := $(shell uname -m)
 CONTAINER_PLATFORM ?= linux/$(if $(filter x86_64,$(HOST_ARCH)),amd64,$(if $(filter aarch64,$(HOST_ARCH)),arm64,$(HOST_ARCH)))
 MIRROR_PULL ?= $(HOME)/mirror-pull.sh
 E2E_DIR := use-cases/autonomy-operations
-E2E_CONTEXT := $(E2E_DIR)/verifier/context.py
+E2E_CONTEXT := $(E2E_DIR)/verifiers/context.py
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 RELEASE_DIR ?= dist

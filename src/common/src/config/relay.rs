@@ -13,21 +13,15 @@ use crate::model::{
 pub struct RelayConfig {
     #[serde(skip)]
     pub transport: TransportConfig,
-    pub backends: RelayBackends,
+    pub allow_dynamic_backend_routing: bool,
+    #[serde(with = "backend_list")]
+    pub backends: BTreeMap<String, RelayBackend>,
     pub bridge: BridgeConfig,
     #[serde(skip_serializing_if = "HeartbeatConfig::is_default")]
     pub heartbeat: HeartbeatConfig,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RelayBackends {
-    pub allow_dynamic_service_routing: bool,
-    #[serde(with = "services")]
-    pub services: BTreeMap<String, RelayBackend>,
-}
-
-mod services {
+mod backend_list {
     use super::*;
 
     #[derive(Deserialize, Serialize)]
@@ -40,22 +34,22 @@ mod services {
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         input: D,
     ) -> std::result::Result<BTreeMap<String, RelayBackend>, D::Error> {
-        let mut services = BTreeMap::new();
+        let mut backends = BTreeMap::new();
         for NamedBackend { name, backend } in Vec::deserialize(input)? {
-            if services.insert(name.clone(), backend).is_some() {
+            if backends.insert(name.clone(), backend).is_some() {
                 return Err(serde::de::Error::custom(format!(
-                    "duplicate relay service {name}"
+                    "duplicate relay backend {name}"
                 )));
             }
         }
-        Ok(services)
+        Ok(backends)
     }
 
     pub(super) fn serialize<S: serde::Serializer>(
-        services: &BTreeMap<String, RelayBackend>,
+        backends: &BTreeMap<String, RelayBackend>,
         output: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        output.collect_seq(services.iter().map(|(name, backend)| NamedBackend {
+        output.collect_seq(backends.iter().map(|(name, backend)| NamedBackend {
             name: name.clone(),
             backend: backend.clone(),
         }))
@@ -176,7 +170,7 @@ impl RelayConfig {
                     .is_none_or(|interval| !interval.is_zero()),
             "relay timeouts and poll intervals must be positive"
         );
-        for (name, backend) in &self.backends.services {
+        for (name, backend) in &self.backends {
             validate_namespace(name, separator.as_str())?;
             match backend {
                 RelayBackend::Api(backend) => {
@@ -237,7 +231,7 @@ impl RelayConfig {
                             && backend.allowlist.is_empty() && backend.rules.is_empty()
                             && backend.stdin.is_empty() && backend.allowed_flags.is_empty(),
                             "relayer.backends.{name} delegates execution and cannot specify a local policy");
-                        if let Some(peer) = self.backends.services.get(endpoint) {
+                        if let Some(peer) = self.backends.get(endpoint) {
                             ensure!(
                                 matches!(peer, RelayBackend::Relay(_)),
                                 "relayer.backends.{name}.endpoint must reference a relay backend"

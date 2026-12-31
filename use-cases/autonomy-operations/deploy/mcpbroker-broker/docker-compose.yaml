@@ -38,7 +38,7 @@ x-broker-fixture: &broker-fixture
                     -e 's|https://sonarqube.example.com|http://mock-business-customer-api-service:8080|' \
                     -e 's|enum: \[rengine\]|enum: [demo, qa, retry-project]|' \
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
-                    -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
+                    -e '/^      oidc:/,+1 s/enabled: false/enabled: true/' \
                     -e '/^[[:space:]]\{10,\}backendRef: sonarqube$$/ {
                           N
                           s/^\([[:space:]]\{10,\}\)backendRef: sonarqube\n\1method: GET$$/&\n\1retry: fixture-sonar/

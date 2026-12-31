@@ -21,7 +21,7 @@ The deployment folders contain the physical services. Each `<resource-name>.v1.v
 
 Scenario 09 imports the customer configuration API from OpenAPI 2 and 3 and calls the generated MCP tool. The API returns the settlement region, currency, and time zone. [Customer API fixture](deploy/mock-business-customer-api-service/README.md)
 
-Backend services select named HTTP credential profiles from `spec.backends.auths` through `authRef`. Set `enabled: true`, `discoveryUrl`, `clientId`, and `clientSecretRef` to use client credentials for an HTTP backend. A remote command connects to the selected Relay using the channel's credentials. The examples keep OIDC disabled by default.
+Backend services select named HTTP credential profiles from `spec.auths` through `authRef`. Set `enabled: true`, `discoveryUrl`, `clientId`, and `clientSecretRef` to use client credentials for an HTTP backend. A remote command connects to the selected Relay using the channel's credentials. The examples keep OIDC disabled by default.
 
 The backend's `tunnelRef` selects `local` or a named relay such as `relay-bridge`. ClickHouse declares its target URL independently and sends MCP calls through the bridge. Both the upstream and the channel can declare TLS and authentication settings. [Backend and Relay configuration](../../deploy/README.md#relay)
 
@@ -44,12 +44,12 @@ To start the Compose stack separately, resolve the image catalog from this direc
 
 ```sh
 image_env=$(mktemp)
-python3 verifier/context.py --compose-env > "$image_env"
+python3 verifiers/context.py --compose-env > "$image_env"
 MCPBROKER_E2E_RELAY_PSK=$(openssl rand -hex 32) \
   docker compose --env-file "$image_env" -f deploy/docker-compose.yaml up -d
 ```
 
-The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
+The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifiers/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
 
 ### Broker deployment scenarios
 
@@ -57,9 +57,9 @@ The host-side runner executes these independent scenarios under `--deployer kube
 
 | Scenario | Verification |
 | --- | --- |
-| [S31 Docker](verifier/infra/s31_docker_lifecycle.py) | Start a real container with `broker -f`, call its MCP tool through the published port, and remove the container. |
-| [S41 Host](verifier/infra/s41_host_lifecycle.py) | Start a real subprocess with `broker -f`, call it on the configured port, verify port exhaustion, and confirm the subprocess exits on deletion. |
-| [S42 Kubernetes](verifier/infra/s42_kubernetes_lifecycle.py) | Reconcile a VMS into a Deployment, Service and Ingress, call the generated VMS path through the Service, and verify resource deletion. |
+| [S31 Docker](verifiers/deploy/s31_docker_lifecycle.py) | Start a real container with `broker -f`, call its MCP tool through the published port, and remove the container. |
+| [S41 Host](verifiers/deploy/s41_host_lifecycle.py) | Start a real subprocess with `broker -f`, call it on the configured port, verify port exhaustion, and confirm the subprocess exits on deletion. |
+| [S42 Kubernetes](verifiers/deploy/s42_kubernetes_lifecycle.py) | Reconcile a VMS into a Deployment, Service and Ingress, call the generated VMS path through the Service, and verify resource deletion. |
 
 ```sh
 make e2e-k8s E2E_K8S_SCENARIOS=31,41,42
@@ -129,7 +129,7 @@ The Kubernetes workload listing, lifecycle, and stdin checks previously register
 
 | ID | Scenario | Verification |
 | --- | --- | --- |
-| 01 | Flink troubleshooting and recovery | OpenCode examines the Maven project and retrieves the failure log through the Relay file queue. It writes the repair, requests compilation and a GCS upload, and applies the V2 `FlinkDeployment` over MCP. The verifier checks the uploaded JAR, V2 JobManager log, both 12-row visit windows, and the recovered growth rate of `0.25`. |
+| 01 | Flink troubleshooting and recovery | The Controller starts the Flink VMS before OpenCode receives the real V1 error excerpt. The model fixture drives the repair, build, upload, and Relay-backed apply. OpenCode calls the Flink log tool to verify V2, then checks both 12-row visit windows and the recovered growth rate of `0.25`. |
 | 02 | CONNECT command | The Broker sends a namespaced `tools/call` over TLS through an allowlisted CONNECT tunnel. The verifier checks the exact request and command output and confirms that untrusted TLS and non-allowlisted origins cannot reach the destination. Included in the default Kubernetes run. |
 | 32 | Grafana live metrics | The controller provisions two virtual servers. Prometheus scrapes both servers and the four daemon workloads. Playwright verifies all overview curves against the data issued by Grafana, including tool success and latency quantiles. |
 | 33 | Console deployment and revision | Python Playwright creates a broker from OpenAPI, applies an edited manifest, and checks real tool traffic, deployment history, FILE Relay nodes, metrics, alerts and traces before capturing evidence. |
@@ -142,11 +142,11 @@ MCP_BROKER_E2E_GATEWAY_CLASS=<existing-envoy-class> \
 python3 use-cases/autonomy-operations/runner.py --deployer kubernetes -s 01,02,23,31,32,33 --rounds 3
 ```
 
-Scenario 01 requires the Broker image, an Envoy GatewayClass and the official images pinned in the verifier. The default class is `e2e-mcpbroker`. CI installs the official Envoy chart with the [E2E Helm post-renderer](deploy/envoy-gateway/helm/post_renderer.py). Fetch missing images through `~/mirror-pull.sh`. The installed OpenCode image is `ghcr.io/anomalyco/opencode:2.0.0`. The OpenAI-compatible provider scripts the troubleshooting turns, including streaming tool calls, against the prompt and observed tool results. Cloud Logging and GCS mocks implement the REST operations used by the scenario. [Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) · [Cloud Storage Objects get](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get) · [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create)
+Scenario 01 uses the VirtualMCPServer CRD shipped with the MCPBroker chart. Update the CRD before running on a cluster with an older schema. The scenario requires the Broker image, an Envoy GatewayClass and the official images pinned in the verifier. The default class is `e2e-mcpbroker`. CI installs the official Envoy chart with the [E2E Helm post-renderer](deploy/envoy-gateway/helm/post_renderer.py). Fetch missing images through `~/mirror-pull.sh`. The installed OpenCode image is `ghcr.io/anomalyco/opencode:2.0.0`. The OpenAI-compatible provider scripts the troubleshooting turns, including streaming tool calls, against the prompt and observed tool results. Cloud Logging and GCS mocks implement the REST operations used by the scenario. [Cloud Logging entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) · [Cloud Storage Objects get](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/get) · [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create)
 
 The OpenAI fixture matches `namespace/deployment`, `namespace/pod`, or `namespace/deployment/pod` against the verifier's runtime values. The [Flink conversation](deploy/mock-openai-service/source/mockdata/mock-resps-e2e-flink-troubleshooting.json) checks advertised tool names, the order and arguments of assistant calls, and the paired tool results. Valid retries reuse the same call ID. The session disables automatic compaction and source formatting so each request carries the complete tool history and the write tool preserves the supplied source. The model returns the final summary after the build, upload, apply, recovery-log, and query evidence is confirmed. The transcript and confirmed call IDs are stored in the run's `evidence/s01/` directory. The Flink Relay uses a short-lived namespace-scoped service account and shares a disposable workspace with the broker workloads.
 
-The [website growth job](deploy/mock-etl-flink/source/pom.xml) uses JDK 22 and Flink 2.2.2. The starter workspace contains V1 and the [developer repair request](deploy/mock-etl-flink/config/repair-request.md). OpenCode first enumerates the Maven project with `glob`. The model fixture checks that the listing includes every visible source path and rejects truncated results. OpenCode reads V1 from the discovered path, keeping the directory listing and V1 contents in the same conversation. After diagnosis, it reads the repair request. The model returns the complete V2 source in a `write` call to the discovered package directory, then requests `mvn -Djob.version=v2 clean package`. The build container runs Maven against its bundled dependency cache and uploads the JAR through the fixture `gcloud storage cp` command. The verifier checks the JAR's source digest and collects the V2 startup log for OpenCode to retrieve through Cloud Logging. [OpenCode tools](https://opencode.ai/docs/tools/#glob)
+The [website growth job](deploy/mock-etl-flink/source/pom.xml) uses JDK 22 and Flink 2.2.2. The starter workspace contains V1 and the [developer repair request](deploy/mock-etl-flink/config/repair-request.md). The business prompt includes the captured V1 error excerpt. OpenCode first enumerates the Maven project with `glob`. The model fixture checks that the listing includes every visible source path and rejects truncated results. OpenCode reads V1 from the discovered path, keeping the directory listing and V1 contents in the same conversation. After diagnosis, it reads the repair request. The model returns the complete V2 source in a `write` call to the discovered package directory, then requests `mvn -Djob.version=v2 clean package`. The build container runs Maven against its bundled dependency cache and uploads the JAR through the fixture `gcloud storage cp` command. The verifier checks the JAR's source digest. After applying V2, OpenCode calls `k8s_flink_deployment_logs` with the application name. The report correlates the Relay's `kubectl apply` and JobManager log requests with their responses and records the V2 startup marker. [OpenCode tools](https://opencode.ai/docs/tools/#glob)
 
 Run `mvn clean package` from the Flink `source/` directory to create `target/website-growth-v1.jar`. For any positive integer `N`, `mvn -Djob.version=vN clean package` selects `VisitGrowthFlinkJobVN.java` and packages it with the shared sources as `target/website-growth-vN.jar`. For example, the S01 repair uses `-Djob.version=v2` once the V2 source exists. Maven validates the version and entry-point source before packaging.
 
@@ -156,7 +156,20 @@ The OpenCode Job starts in `/work/use-cases/autonomy-operations/deploy/mock-etl-
 
 Run `python -m pip install -r requirements.txt` and `python -m playwright install chromium`. Run `python runner.py --deployer kubernetes -s 32` from this directory. Set `MCP_BROKER_PLAYWRIGHT_CHANNEL=chrome` to use installed Google Chrome. The verifier installs the [Prometheus chart](deploy/prometheus/helm/Chart.yaml) and the [Grafana chart](deploy/grafana/helm/Chart.yaml) into `e2e-mcpbroker-system`. Prometheus also scrapes the Relay namespace. Load the shared [dashboard](../../deploy/apm/grafana/mcpbroker-overview.json) with Grafana's `--set-file dashboard=...` Helm option.
 
-Each registered scenario owns one `sNN_*.py` file under `verifier/infra/`, `verifier/virtualmcpserver/`, `verifier/web/`, or `verifier/otel/`. The runner executes default scenarios in numeric order. Shared release, browser, and telemetry classes live in `util/`. Compose definitions and broker startup files live under `deploy/` with the workloads that use them. Scenario 01 records the ordered OpenCode tool calls in `evidence/s01/tool-calls.json` within its run directory. Run scenario 33 with the same browser installation to verify and capture the console's OpenAPI preview.
+### Verifier layout
+
+Each scenario has a numbered `sNN_*.py` module registered in the [scenario catalog](verifiers/scenarios.json). Canonical VMS examples are assigned once across the business workflows. The runner checks this mapping when it loads the catalog.
+
+| Directory | E2E coverage |
+| --- | --- |
+| `verifiers/virtualmcpserver/` | The complete business workflow. The Controller reconciles a canonical VMS into an independent `mcpbroker broker -f` Deployment. OpenCode receives an initial prompt and exchanges tool results with its OpenAI-compatible fixture. The verifier checks the final outcome and records the actual model and MCP messages. |
+| `verifiers/infra/` | Management APIs, import, upstream identity, engine behavior and service dependencies. |
+| `verifiers/otel/` | Metrics production, scraping and dashboard rendering. |
+| `verifiers/relay/` | Tunnel routing, authorization and artifact boundaries. |
+| `verifiers/deploy/` | Host, Docker and Kubernetes workload lifecycle and credential projection. |
+| `verifiers/web/` | Console behavior across the browser, management API and database, including encrypted credential storage. |
+
+The partial workflows verify specific stages and failure cases of the same system. Shared fixture and evidence classes live in `util/`. Workload configurations live in `deploy/`. Scenario 01 records the ordered OpenCode calls in `evidence/s01/tool-calls.json`. Scenario 33 captures the console's OpenAPI preview. Scenario 39 verifies encrypted persistence of a secret created in the browser, and scenario 48 verifies single-file delivery to each deployment mode.
 
 Infrastructure panels show CPU, resident memory, and scrape availability per daemon pod. The virtual-server panels show replica CPU, memory and concurrency, plus tool throughput and latency by virtual server. Success-rate percentiles summarize rolling success ratios over time. Latency percentiles come from the tool-call histogram across replicas. The verifier creates successful calls and expected failures through two registered servers, then checks timestamps, labels and values returned by the rendered dashboard.
 
@@ -167,7 +180,7 @@ Scenarios `34` and `40` start real PostgreSQL and MongoDB in separate Kubernetes
 
 Preload PostgreSQL, MongoDB, OpenCode, and Python from the E2E image catalog and provide a current MCPBroker runtime image. The model fixture resolves each `e2e-*` scenario directly to its own [mockdata](deploy/mock-openai-service/source/mockdata) conversation. The harness reads the actual MCP tool result from the OpenCode transcript.
 
-For the Flink and four database scenarios, `model-http.jsonl` contains the model request bodies and emitted SSE frames. `mcp-http.jsonl` contains the request and response bodies that OpenCode exchanged with the configured MCP endpoints. `tool-receipts.json` links each tool call ID to its arguments, output, and model receipt. FILE scenarios export decoded control requests and responses. Native database transport logs record protocol, peer identities when authenticated, and byte counts.
+For the canonical VMS workflows, `model-http.jsonl` contains the model request bodies and emitted SSE frames. `mcp-http.jsonl` contains the request and response bodies that OpenCode exchanged with the configured MCP endpoints. `tool-receipts.json` links each tool call ID to its arguments, output, and model receipt. FILE scenarios export decoded control requests and responses. Native database transport logs record protocol, peer identities when authenticated, and byte counts.
 
 ```sh
 python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario 34,40 --no-build --skip-clean

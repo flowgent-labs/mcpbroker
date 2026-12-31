@@ -224,15 +224,14 @@ mod tests {
     fn managed_upstream_and_local_command_permissions_are_independent() {
         let manifest = |backends| {
             Manifest::parse(&format!(
-                "apiVersion: mcpbroker.io/v1\nkind: VirtualMCPServer\nmetadata: {{name: fixture}}\nspec:\n  backends:\n    services:\n{backends}"
+                "apiVersion: mcpbroker.io/v1\nkind: VirtualMCPServer\nmetadata: {{name: fixture}}\nspec:\n  backends:\n{backends}"
             ))
             .unwrap()
         };
-        let upstream = manifest(
-            "      - {name: example, kind: api, api: {endpoint: 'https://example.org/'}}\n",
-        );
+        let upstream =
+            manifest("    - {name: example, kind: api, api: {endpoint: 'https://example.org/'}}\n");
         let command = manifest(
-            "      - {name: direct-exec, kind: command, tunnelRef: local, permissions: {allow: []}}\n",
+            "    - {name: direct-exec, kind: command, tunnelRef: local, permissions: {allow: []}}\n",
         );
         let mut config = Config::default();
         config.broker.allow_local_commands = false;

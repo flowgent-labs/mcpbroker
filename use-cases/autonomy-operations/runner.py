@@ -11,17 +11,20 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import traceback
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from verifier.context import BaseVerifier, VerificationContext
+from verifiers.context import BaseVerifier, VerificationContext
 from util.docker import Docker
 from util.kubernetes import KubernetesCleaner, ScenarioRelease
 from util.report import RunReport
 
 
 class Runner:
+    verifier_groups = {"deploy", "infra", "otel", "relay", "virtualmcpserver", "web"}
+
     def __init__(self, case):
         self.case = case
         self.reports = case / "reports"
@@ -51,16 +54,33 @@ class Runner:
         return args
 
     def scenario_catalog(self):
-        catalog = json.loads((self.case / "verifier/scenarios.json").read_text())
+        catalog = json.loads((self.case / "verifiers/scenarios.json").read_text())
+        manifests_dir = self.case.parents[1] / ".agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver"
+        suffix = ".v1.virtualmcpserver.yaml"
+        manifests = {path.name.removesuffix(suffix) for path in manifests_dir.glob(f"*{suffix}")}
         registered = set()
+        covered = set()
         for item in catalog:
             module, _, _ = item["verifier"].rpartition(".")
             source = Path(*module.split(".")).with_suffix(".py")
-            if not module.startswith("verifier.") or not source.stem.startswith(f"s{item['number']}_"):
+            if (len(source.parts) != 3 or source.parts[0] != "verifiers" or source.parent.name not in self.verifier_groups
+                    or not source.stem.startswith(f"s{item['number']}_")):
                 raise ValueError(f"Scenario {item['number']} must use an s{item['number']}_ verifier module")
+            examples = item.get("manifests", [])
+            if source.parent.name == "virtualmcpserver":
+                if (not examples or item.get("deployer") != "kubernetes" or len(examples) != len(set(examples))
+                        or set(examples) - manifests or covered.intersection(examples)):
+                    raise ValueError(f"Scenario {item['number']} needs unique canonical VMS manifests and a Kubernetes deployer")
+                covered.update(examples)
+            elif examples:
+                raise ValueError(f"Scenario {item['number']} assigns a VMS manifest outside the business workflows")
+            if source in registered:
+                raise ValueError(f"Verifier module is registered more than once: {source}")
             registered.add(source)
-        files = {path.relative_to(self.case) for path in (self.case / "verifier").rglob("*.py") if path.name != "__init__.py"}
-        files.discard(Path("verifier/context.py"))
+        if covered != manifests:
+            raise ValueError(f"Missing canonical VMS workflows: {sorted(manifests - covered)}")
+        files = {path.relative_to(self.case) for path in (self.case / "verifiers").rglob("*.py") if path.name != "__init__.py"}
+        files.discard(Path("verifiers/context.py"))
         if files != registered:
             raise ValueError(f"Verifier files must match the catalog. Unexpected: {sorted(files - registered)}. "
                              f"Missing: {sorted(registered - files)}")
@@ -147,12 +167,16 @@ class Runner:
 
     def compose_round(self, scenarios, args, number, report, project=None, override=None):
         services = {"mcpbroker-api", "mcpbroker-relay-bridge", "mcpbroker-relay-server"}
-        fixture_scenarios = scenarios
         if any(item.get("discover_relay_backends") for item in scenarios):
             # Relay tools/list federates every configured MCP backend.
-            fixture_scenarios = [item for item in self.scenario_catalog() if item.get("deployer", "docker") == "docker"]
-        services.update(item["server"] for item in fixture_scenarios if item.get("server"))
-        services.update(service for item in fixture_scenarios for service in item.get("requires", ()))
+            import yaml
+
+            config = self.case / "deploy/mcpbroker-relay-server/config/mcpbroker.yaml"
+            backends = yaml.safe_load(config.read_text())["relayer"]["backends"]
+            services.update(urlsplit(backend["endpoint"]).hostname for backend in backends
+                            if backend["kind"] in {"api", "relay"})
+        services.update(item["server"] for item in scenarios if item.get("server"))
+        services.update(service for item in scenarios for service in item.get("requires", ()))
         settings = {"timeout": args.timeout, "project": project, "override": override}
         if Docker.compose(self.case, "up", "-d", "--no-build" if args.skip_image_build else "--build", *sorted(services), **settings):
             raise RuntimeError("Compose deployment failed")

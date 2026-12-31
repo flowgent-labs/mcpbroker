@@ -16,7 +16,7 @@ class RelayManifest:
             tls["pskSecretRef"] = "relay-file-psk"
         return {"apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer",
                 "metadata": {"name": "relay-tunnel"},
-                "spec": {"backends": BackendCatalog.from_services([{"name": "relay-tunnel", "kind": "relay",
+                "spec": {**BackendCatalog.from_backends([{"name": "relay-tunnel", "kind": "relay",
                                       "tunnel": {"type": kind, "endpoint": endpoint}, "tls": tls}])}}
 
     @classmethod
@@ -86,11 +86,11 @@ class FileRelay:
                 relayer["bridge"].update(listen="0.0.0.0:8080", timeout="8s")
                 ports.append({"name": "mcp", "containerPort": 8080})
             else:
-                relayer["backends"] = {"services": [{
+                relayer["backends"] = [{
                     "name": "latency-probe",
                     "kind": "command",
                     "rules": {"sleep": {"program": "/bin/sleep", "argv": [["0.4"]]}},
-                }]}
+                }]
             if heartbeat_api:
                 relayer["heartbeat"] = {
                     "api_url": heartbeat_api, "transport": "file-relay",

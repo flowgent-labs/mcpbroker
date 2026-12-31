@@ -1,6 +1,6 @@
 # MCPBroker configuration examples
 
-These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends.services` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
+These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
 
 | Example | Workflow |
 | --- | --- |
@@ -22,13 +22,13 @@ Run one manifest with `mcpbroker broker -f <vms.yaml> --config etc/mcpbroker.yam
 
 API backends configure `api.endpoint` and optional `api.stripMeta`. A raw HTTP call can inherit `api.method` and `api.path`. Database backends put their connection settings under `database`. PostgreSQL accepts `database.schema` as its default application schema.
 
-A relay declares `tunnel.type` and `tunnel.endpoint`. Other services select it with `tunnelRef`. Each service can reference named array entries from `spec.backends.tlss` and `spec.backends.auths` through `tlsRef` and `authRef`. Tunnel type and TLS mode values are case-insensitive. FILE accepts NONE or PSK. CONNECT accepts NONE, TLS or MTLS. Use `caCert` and `clientCert` for CONNECT certificate paths or PEM documents and `clientKey` for the private key variable.
+A relay declares `tunnel.type` and `tunnel.endpoint`. Other services select it with `tunnelRef`. Each service can reference named array entries from `spec.tlss` and `spec.auths` through `tlsRef` and `authRef`. Tunnel type and TLS mode values are case-insensitive. FILE accepts NONE or PSK. CONNECT accepts NONE, TLS or MTLS. Use `caCert` and `clientCert` for CONNECT certificate paths or PEM documents and `clientKey` for the private key variable.
 
 For HTTP credentials, use `oidc.clientSecretRef` or `static.tokenRef` in the named auth profile. Set `static.token` for a literal Bearer or Basic value, or resolve it through `tokenRef`. For an upstream that uses a cookie, set `static.header: Cookie` and store the full cookie header value in the referenced key. The VMS loads these keys from the reusable console Secret named in `spec.secretRef`.
 
 ## Native tools from OpenAPI
 
-Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends.services`. Omit a group's `openapiRef` to use that backend's `api.openapiRef` or inline `api.openapi` document. Use a file stem such as `sonarqube`, the document's `x-mcpbroker-name`, or its `info.title`. Place schemas in `broker.manifests_dir` or a subdirectory. A missing or ambiguous reference prevents the Broker from starting.
+Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends`. Omit a group's `openapiRef` to use that backend's `api.openapiRef` or inline `api.openapi` document. Use a file stem such as `sonarqube`, the document's `x-mcpbroker-name`, or its `info.title`. Place schemas in `broker.manifests_dir` or a subdirectory. A missing or ambiguous reference prevents the Broker from starting.
 
 ```yaml
 nativeTools:
@@ -52,25 +52,24 @@ Explicit projections are required by default. An ACL can also express the rule a
 
 ```yaml
 spec:
+  tlss:
+    - name: clickhouse-transport
+      mode: TLS
+      verify: true
+  auths:
+    - name: clickhouse-reader
+      mode: password
+      username: mcp_reader
+      passwordRef: CLICKHOUSE_ETL_PASSWORD
   backends:
-    tlss:
-      - name: clickhouse-transport
-        mode: TLS
-        verify: true
-    auths:
-      - name: clickhouse-reader
-        mode: password
-        username: mcp_reader
-        passwordRef: CLICKHOUSE_ETL_PASSWORD
-    services:
-      - name: clickhouse-etl
-        kind: database
-        database:
-          dialect: clickhouse
-          endpoint: tcps://clickhouse.internal:9440
-          database: etl_dev
-        tlsRef: clickhouse-transport
-        authRef: clickhouse-reader
+    - name: clickhouse-etl
+      kind: database
+      database:
+        dialect: clickhouse
+        endpoint: tcps://clickhouse.internal:9440
+        database: etl_dev
+      tlsRef: clickhouse-transport
+      authRef: clickhouse-reader
   sqlAcls:
     - name: readonly
       expr: |
@@ -112,7 +111,7 @@ Both SQL and MongoDB steps return `{rows: [...], rowCount: N}`. See [scenarios 3
 
 The [Flink manifest](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) contains the diagnostics and lifecycle tools. Diagnostics use the host's existing `command-exec` backend. Lifecycle tools use a separate `flink-lifecycle` backend through the same Relay Bridge.
 
-The optional `flink-lifecycle` entry in `relayer.backends.services` in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
+The optional `flink-lifecycle` entry in `relayer.backends` in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
 
 ## Native database drivers
 

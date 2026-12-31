@@ -3,7 +3,7 @@
 from time import monotonic, sleep
 from urllib.parse import urlencode
 
-from verifier.context import E2EImagesDefinitions, Http
+from verifiers.context import E2EImagesDefinitions, Http
 
 
 class Prometheus:

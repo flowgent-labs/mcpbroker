@@ -8,7 +8,7 @@ from time import monotonic
 
 from playwright.sync_api import Error, expect
 
-from verifier.context import BrowserSession, E2EImagesDefinitions
+from verifiers.context import BrowserSession, E2EImagesDefinitions
 from util.prometheus import Prometheus
 
 

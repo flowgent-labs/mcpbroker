@@ -1,0 +1,71 @@
+{
+  "prompt_pattern": "Inspect BigQuery table metadata, then sample the latest five events\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "gcp_bq_select_ddl": "broker_gcp_bq_select_ddl",
+    "gcp_bq_select_top": "broker_gcp_bq_select_top"
+  },
+  "steps": [
+    {
+      "id": "e2e-metadata",
+      "tool": "gcp_bq_select_ddl",
+      "arguments": {
+        "project_id": "xxx-12345-platdev",
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "dataset": "e2e_autonomy_operations_gcp_diagnostics_dev",
+        "location": "europe-west2",
+        "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
+        "limit": 100
+      },
+      "expect": [
+        {
+          "pattern": "INFORMATION_SCHEMA",
+          "message": "Missing expected result in gcp-bq-query metadata"
+        },
+        {
+          "pattern": "e2e_autonomy_operations_gcp_diagnostics_events",
+          "message": "Missing expected result in gcp-bq-query metadata"
+        }
+      ]
+    },
+    {
+      "id": "e2e-rows",
+      "tool": "gcp_bq_select_top",
+      "arguments": {
+        "project_id": "xxx-12345-platdev",
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "dataset": "e2e_autonomy_operations_gcp_diagnostics_dev",
+        "location": "europe-west2",
+        "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
+        "columns": [
+          "version_id"
+        ],
+        "limit": 5
+      },
+      "expect": [
+        {
+          "pattern": "e2e_autonomy_operations_gcp_diagnostics_events",
+          "message": "Missing expected result in gcp-bq-query rows"
+        },
+        {
+          "pattern": "LIMIT 5",
+          "message": "Missing expected result in gcp-bq-query rows"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The BigQuery fixture accepted the bounded metadata query and five-event sample."
+  }
+}

@@ -223,11 +223,11 @@ Settings-style permissions evaluate deny, ask, and allow rules in that order. Th
 | Verification scope | Registered case |
 | --- | --- |
 | Manifest contract | Checks the main configuration, application JSON Schema, representative manifests, and the CRD group, kind, and served/storage version. [Rust contract tests](../../src/common/tests/contracts.rs) |
-| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-operations/verifier/scenarios.json) |
-| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
-| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-operations/verifier/otel/s30_broker_metrics.py) |
-| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-operations/verifier/otel/s32_grafana.py) |
-| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-operations/verifier/infra/s31_docker_lifecycle.py) |
+| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-operations/verifiers/scenarios.json) |
+| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-operations/verifiers/deploy/s29_host_native_file_transfer.py) |
+| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-operations/verifiers/otel/s30_broker_metrics.py) |
+| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-operations/verifiers/otel/s32_grafana.py) |
+| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-operations/verifiers/deploy/s31_docker_lifecycle.py) |
 
 The GCP and Flink fixtures follow MCPFather's Cloud Logging and Flink examples. The Flink fixture enables writes for its mock executable and validates the namespace and resource kind of manifests sent to stdin.
 

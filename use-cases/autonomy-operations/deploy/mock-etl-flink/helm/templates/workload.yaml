@@ -9,7 +9,7 @@ metadata:
   name: {{ .Values.name }}
   namespace: {{ .Release.Namespace }}
 spec:
-  image: {{ required "select flinkImage from verifier/context.py" .Values.flinkImage | quote }}
+  image: {{ required "select flinkImage from verifiers/context.py" .Values.flinkImage | quote }}
   imagePullPolicy: Never
   flinkVersion: v2_2
   serviceAccount: flink-runner
@@ -31,7 +31,7 @@ spec:
         fsGroup: 9999
       initContainers:
         - name: download-artifact
-          image: {{ required "select artifactImage from verifier/context.py" .Values.artifactImage | quote }}
+          image: {{ required "select artifactImage from verifiers/context.py" .Values.artifactImage | quote }}
           imagePullPolicy: Never
           command: ["python3", "-c"]
           args:

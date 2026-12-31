@@ -141,10 +141,7 @@ fn example_and_configuration_match_the_public_contract() {
             resource.file_name().unwrap(),
             format!("{name}.v1.virtualmcpserver.yaml").as_str()
         );
-        for backend in document["spec"]["backends"]["services"]
-            .as_sequence()
-            .unwrap()
-        {
+        for backend in document["spec"]["backends"].as_sequence().unwrap() {
             if backend["kind"].as_str() == Some("relay") {
                 assert_eq!(
                     backend["tunnel"]["type"].as_str(),
@@ -219,63 +216,52 @@ apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata: {name: inline-backends}
 spec:
+  tlss:
+    - name: first
+      mode: TLS
+      verify: true
+  auths:
+    - name: first
+      static:
+        tokenRef: READER_TOKEN
   backends:
-    tlss:
-      - name: first
-        mode: TLS
-        verify: true
-    auths:
-      - name: first
-        static:
-          tokenRef: READER_TOKEN
-    services:
-      - name: first
-        kind: api
-        api: {endpoint: 'https://first.example.org'}
-        tlsRef: first
-        authRef: first
-      - name: second
-        kind: api
-        api: {endpoint: 'https://second.example.org'}
-        tlsRef: first
-        authRef: first
+    - name: first
+      kind: api
+      api: {endpoint: 'https://first.example.org'}
+      tlsRef: first
+      authRef: first
+    - name: second
+      kind: api
+      api: {endpoint: 'https://second.example.org'}
+      tlsRef: first
+      authRef: first
 "#;
     let manifest = Manifest::parse(source).unwrap();
     let document = serde_json::to_value(&manifest).unwrap();
     assert_eq!(
-        document["spec"]["backends"]["auths"][0]["static"]["tokenRef"],
+        document["spec"]["auths"][0]["static"]["tokenRef"],
         "READER_TOKEN"
     );
-    assert_eq!(document["spec"]["backends"]["tlss"][0]["mode"], "TLS");
-    assert_eq!(
-        document["spec"]["backends"]["tlss"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        document["spec"]["backends"]["services"][1]["authRef"],
-        "first"
-    );
+    assert_eq!(document["spec"]["tlss"][0]["mode"], "TLS");
+    assert_eq!(document["spec"]["tlss"].as_array().unwrap().len(), 1);
+    assert_eq!(document["spec"]["backends"][1]["authRef"], "first");
     assert!(Manifest::from_resource(document.clone()).is_ok());
     let mut duplicate = document.clone();
-    let profiles = duplicate["spec"]["backends"]["tlss"]
-        .as_array_mut()
-        .unwrap();
+    let profiles = duplicate["spec"]["tlss"].as_array_mut().unwrap();
     profiles.push(profiles[0].clone());
     assert!(
         format!("{:#}", Manifest::from_resource(duplicate).err().unwrap())
             .contains("duplicate TLS profile")
     );
     let mut legacy = document;
-    legacy["spec"]["backends"] = legacy["spec"]["backends"]["services"].take();
+    let services = legacy["spec"]["backends"].take();
+    legacy["spec"]["backends"] = serde_json::json!({"services": services});
     assert!(Manifest::from_resource(legacy).is_err());
     for (from, to) in [
         ("tokenRef: READER_TOKEN", "tokenEnv: READER_TOKEN"),
         (
             "tokenRef: READER_TOKEN",
-            "tokenRef: READER_TOKEN\n          token: Bearer secret",
+            "tokenRef: READER_TOKEN\n        token: Bearer secret",
         ),
         ("verify: true", "cert_verify: true"),
         ("authRef: first", "authRef: missing"),
@@ -310,7 +296,7 @@ fn backend_transport_selects_an_explicit_route() {
         assert_eq!(tunnel.kind, TransportKind::File);
     }
     let default =
-        Manifest::parse(&source.replace("          endpoint: file:///workspace/.cache\n", ""))
+        Manifest::parse(&source.replace("        endpoint: file:///workspace/.cache\n", ""))
             .unwrap();
     let tunnel = default
         .spec
@@ -338,7 +324,7 @@ fn backend_transport_selects_an_explicit_route() {
         ("type: FILE", "type: unknown"),
         ("mode: PSK", "mode: TLS"),
         (
-            "        pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.\n",
+            "      pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.\n",
             "",
         ),
         ("file:///workspace/.cache", "ftp://relay.example.com/"),
@@ -444,42 +430,41 @@ apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata: {name: backend-contract}
 spec:
+  tlss:
+    - name: relay-bridge
+      mode: PSK
+      pskSecretRef: RELAY_PSK
+    - name: direct-upstream
+      verify: true
+      mode: TLS
+      serverName: service.example.com
+  auths:
+    - name: reader
+      static: {tokenRef: READER_TOKEN}
   backends:
-    tlss:
-      - name: relay-bridge
-        mode: PSK
-        pskSecretRef: RELAY_PSK
-      - name: direct-upstream
-        verify: true
-        mode: TLS
-        serverName: service.example.com
-    auths:
-      - name: reader
-        static: {tokenRef: READER_TOKEN}
-    services:
-      - name: relay-bridge
-        kind: relay
-        tunnel: {type: FILE}
-        tlsRef: relay-bridge
-      - name: direct-upstream
-        kind: api
-        api:
-          endpoint: https://service.example.com/mcp
-        tunnelRef: local
-        tlsRef: direct-upstream
-      - name: remote-command
-        kind: command
-        tunnelRef: relay-bridge
-        timeout: 30s
-        fileMaxBytes: 4096
-        permissions:
-          prefixEnvs: [KUBE_, KUBECONFIG]
-          allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
-          deny: ['Read(./.env)']
-      - name: local-command
-        kind: command
-        tunnelRef: local
-        permissions: {allow: ['Bash(echo *)']}
+    - name: relay-bridge
+      kind: relay
+      tunnel: {type: FILE}
+      tlsRef: relay-bridge
+    - name: direct-upstream
+      kind: api
+      api:
+        endpoint: https://service.example.com/mcp
+      tunnelRef: local
+      tlsRef: direct-upstream
+    - name: remote-command
+      kind: command
+      tunnelRef: relay-bridge
+      timeout: 30s
+      fileMaxBytes: 4096
+      permissions:
+        prefixEnvs: [KUBE_, KUBECONFIG]
+        allow: ['Bash(gcloud *)', 'WebFetch(domain:github.com)']
+        deny: ['Read(./.env)']
+    - name: local-command
+      kind: command
+      tunnelRef: local
+      permissions: {allow: ['Bash(echo *)']}
 "#;
     let manifest = Manifest::parse(source).unwrap();
     assert!(matches!(
@@ -504,23 +489,23 @@ spec:
 
     for (from, to, message) in [
         (
-            "        tunnelRef: relay-bridge\n",
+            "      tunnelRef: relay-bridge\n",
             "",
             "command backend requires tunnel",
         ),
         (
-            "        tunnelRef: local\n        permissions",
-            "        tunnelRef: local\n        authRef: reader\n        permissions",
+            "      tunnelRef: local\n      permissions",
+            "      tunnelRef: local\n      authRef: reader\n      permissions",
             "local command cannot configure",
         ),
         (
-            "        tunnelRef: local\n        permissions",
-            "        tunnelRef: local\n        tlsRef: direct-upstream\n        permissions",
+            "      tunnelRef: local\n      permissions",
+            "      tunnelRef: local\n      tlsRef: direct-upstream\n      permissions",
             "local command cannot configure",
         ),
         (
-            "        kind: relay\n",
-            "        kind: relay\n        tunnelRef: local\n",
+            "      kind: relay\n",
+            "      kind: relay\n      tunnelRef: local\n",
             "cannot configure tunnelRef",
         ),
         (
@@ -535,12 +520,12 @@ spec:
         ),
         (
             "verify: true",
-            "verify: true\n        clientCert: invalid",
+            "verify: true\n      clientCert: invalid",
             "requires both client_cert and client_key",
         ),
         (
             "verify: true",
-            "verify: true\n        caCert: invalid",
+            "verify: true\n      caCert: invalid",
             "ca_cert",
         ),
         ("Bash(echo *)", "Bash(echo", "command permission"),
@@ -778,20 +763,19 @@ broker:
     namespace_separator: "__"
 relayer:
   backends:
-    services:
-      - name: command-exec
-        kind: command
-        permissions:
-          allow: ["Bash(kubectl version --client)"]
-          deny: []
-      - name: sample
-        kind: api
-        endpoint: https://example.org/mcp
-        secret_ref: UPSTREAM_FIXTURE_TOKEN
-      - name: west
-        kind: relay
-        endpoint: https://relay.example.org/mcp
-        timeout: 45s
+    - name: command-exec
+      kind: command
+      permissions:
+        allow: ["Bash(kubectl version --client)"]
+        deny: []
+    - name: sample
+      kind: api
+      endpoint: https://example.org/mcp
+      secret_ref: UPSTREAM_FIXTURE_TOKEN
+    - name: west
+      kind: relay
+      endpoint: https://relay.example.org/mcp
+      timeout: 45s
   bridge:
     listen: 127.0.0.1:8090
     poll_interval: 20ms
@@ -823,11 +807,11 @@ logging:
     assert_eq!(relay.bridge.poll_interval.unwrap().as_millis(), 20);
     assert_eq!(relay.bridge.listen.port(), 8090);
     use mcpbroker_common::config::RelayBackend;
-    assert!(matches!(&relay.backends.services["command-exec"],
+    assert!(matches!(&relay.backends["command-exec"],
         RelayBackend::Command(command) if command.permissions.as_ref().unwrap().deny == Some(Vec::new())));
-    assert!(matches!(&relay.backends.services["sample"],
+    assert!(matches!(&relay.backends["sample"],
         RelayBackend::Api(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
-    assert!(matches!(&relay.backends.services["west"],
+    assert!(matches!(&relay.backends["west"],
         RelayBackend::Relay(peer) if peer.timeout.unwrap().as_secs() == 45));
     assert_eq!(config.logging.level, "INFO");
 }

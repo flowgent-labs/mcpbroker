@@ -1,0 +1,312 @@
+[
+  {
+    "id": "flink-troubleshooting",
+    "number": "01",
+    "verifier": "verifiers.virtualmcpserver.s01_flink_troubleshooting.E2ES01FlinkTroubleshootingVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "k8s-flink-diagnosis",
+      "gcp-log-query"
+    ]
+  },
+  {
+    "id": "connect-command",
+    "number": "02",
+    "verifier": "verifiers.relay.s02_connect_command.E2ES02ConnectCommandVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "oidc-management",
+    "server": "sonarqube-mcp",
+    "number": "04",
+    "verifier": "verifiers.infra.s04_oidc_management.E2ES04OidcManagementVerifier"
+  },
+  {
+    "id": "oidc-upstream",
+    "server": "sonarqube-mcp",
+    "number": "05",
+    "verifier": "verifiers.infra.s05_oidc_upstream.E2ES05OidcUpstreamVerifier"
+  },
+  {
+    "id": "pipeline-aggregate",
+    "number": "06",
+    "verifier": "verifiers.virtualmcpserver.s06_sonarqube.E2ES06SonarQubeVerifier",
+    "manifests": [
+      "sonarqube"
+    ],
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "pipeline-http-retry",
+    "server": "sonarqube-mcp",
+    "number": "07",
+    "verifier": "verifiers.infra.s07_sonarqube_retry.E2ES07PipelineHttpRetryVerifier"
+  },
+  {
+    "id": "relay-sonarqube-routing",
+    "server": "sonarqube-mcp",
+    "number": "08",
+    "verifier": "verifiers.relay.s08_sonarqube_routing.E2ES08RelaySonarqubeRoutingVerifier",
+    "requires": [
+      "k8s-basic-diagnosis-mcp"
+    ],
+    "discover_relay_backends": true
+  },
+  {
+    "id": "openapi2-preview-openapi3-create",
+    "server": "sonarqube-mcp",
+    "number": "09",
+    "verifier": "verifiers.infra.s09_openapi_import.E2ES09Openapi2PreviewOpenapi3CreateVerifier"
+  },
+  {
+    "id": "console-artifacts",
+    "server": "sonarqube-mcp",
+    "number": "10",
+    "verifier": "verifiers.web.s10_console_artifacts.E2ES10ConsoleArtifactsVerifier"
+  },
+  {
+    "id": "relay-cloud-logging-routing",
+    "server": "gcp-logging-mcp",
+    "number": "12",
+    "verifier": "verifiers.relay.s12_cloud_logging_routing.E2ES12RelayCloudLoggingRoutingVerifier",
+    "requires": [
+      "k8s-basic-diagnosis-mcp"
+    ],
+    "discover_relay_backends": true
+  },
+  {
+    "id": "relay-stdio-artifact-offsets",
+    "server": "gcp-logging-mcp",
+    "number": "13",
+    "verifier": "verifiers.relay.s13_artifact_offsets.E2ES13RelayStdioArtifactOffsetsVerifier"
+  },
+  {
+    "id": "pipeline-command-artifact",
+    "server": "gcp-logging-mcp",
+    "number": "14",
+    "verifier": "verifiers.infra.s14_cloud_logging_artifact.E2ES14PipelineCommandArtifactVerifier"
+  },
+  {
+    "id": "pipeline-invalid-time-window",
+    "server": "gcp-logging-mcp",
+    "number": "15",
+    "verifier": "verifiers.infra.s15_cloud_logging_time_window.E2ES15PipelineInvalidTimeWindowVerifier"
+  },
+  {
+    "id": "pipeline-gcp-diagnostic-queries",
+    "server": "gcp-logging-mcp",
+    "number": "16",
+    "verifier": "verifiers.infra.s16_gcp_diagnostic_queries.E2ES16PipelineGcpDiagnosticQueriesVerifier",
+    "requires": [
+      "gcp-bq-query-mcp",
+      "gcp-pg-query-mcp"
+    ]
+  },
+  {
+    "id": "pipeline-gcs-signed-artifacts",
+    "server": "gcp-storage-mcp",
+    "number": "17",
+    "verifier": "verifiers.infra.s17_gcs_signed_artifacts.E2ES17PipelineGcsSignedArtifactsVerifier"
+  },
+  {
+    "id": "relay-flink-routing",
+    "server": "k8s-flink-diagnosis-mcp",
+    "number": "19",
+    "verifier": "verifiers.relay.s19_flink_routing.E2ES19RelayFlinkRoutingVerifier",
+    "requires": [
+      "k8s-basic-diagnosis-mcp"
+    ],
+    "discover_relay_backends": true
+  },
+  {
+    "id": "command-allowlist-write-denied",
+    "server": "k8s-flink-diagnosis-mcp",
+    "number": "20",
+    "verifier": "verifiers.relay.s20_command_allowlist.E2ES20CommandAllowlistWriteDeniedVerifier"
+  },
+  {
+    "id": "gitops-resource-lifecycle",
+    "deployer": "kubernetes",
+    "server": "k8s-flink-diagnosis-mcp",
+    "number": "23",
+    "verifier": "verifiers.deploy.s23_gitops_lifecycle.E2ES23GitopsResourceLifecycleVerifier"
+  },
+  {
+    "id": "clickhouse-settlement-job",
+    "server": "clickhouse-query-mcp",
+    "number": "24",
+    "verifier": "verifiers.relay.s24_clickhouse_proxy.E2ES24ClickhouseSettlementJobVerifier"
+  },
+  {
+    "id": "sonatype-iq-release-policy",
+    "number": "26",
+    "verifier": "verifiers.virtualmcpserver.s26_sonatype_iq.E2ES26SonatypeIqReleasePolicyVerifier",
+    "manifests": [
+      "sonatype-iq"
+    ],
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "nexus-clearing-client-versions",
+    "number": "27",
+    "verifier": "verifiers.virtualmcpserver.s27_sonatype_nexus.E2ES27NexusClearingClientVersionsVerifier",
+    "manifests": [
+      "sonatype-nexus"
+    ],
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "native-file-transfer",
+    "number": "29",
+    "verifier": "verifiers.deploy.s29_host_native_file_transfer.E2ES29NativeFileTransferVerifier"
+  },
+  {
+    "id": "broker-prometheus-metrics",
+    "server": "native-file-metrics-mcp",
+    "number": "30",
+    "verifier": "verifiers.otel.s30_broker_metrics.E2ES30BrokerMetricsVerifier"
+  },
+  {
+    "id": "docker-broker-lifecycle",
+    "number": "31",
+    "verifier": "verifiers.deploy.s31_docker_lifecycle.E2ES31DockerLifecycleVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "grafana-live-metrics",
+    "number": "32",
+    "verifier": "verifiers.otel.s32_grafana.E2ES32GrafanaDashboardVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "console-browser-preview",
+    "number": "33",
+    "verifier": "verifiers.web.s33_console_ui.E2ES33ConsoleUiVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "postgres-query-connect-relay",
+    "number": "34",
+    "verifier": "verifiers.virtualmcpserver.s34_postgres_query_connect_relay.E2ES34DatabaseQueriesVerifier",
+    "deployer": "kubernetes",
+    "default": false,
+    "manifests": [
+      "postgres-query-connect-relay"
+    ]
+  },
+  {
+    "id": "native-clickhouse-query",
+    "number": "35",
+    "verifier": "verifiers.infra.s35_native_clickhouse.E2ES35NativeClickHouseVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "native-bigquery-query",
+    "number": "36",
+    "verifier": "verifiers.infra.s36_native_bigquery.E2ES36NativeBigQueryVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "clickhouse-api-query-file-relay",
+    "number": "37",
+    "verifier": "verifiers.virtualmcpserver.s37_clickhouse_api_query_file_relay.E2ES37FileRelayClickHouseVerifier",
+    "deployer": "kubernetes",
+    "default": false,
+    "manifests": [
+      "clickhouse-api-query-file-relay"
+    ]
+  },
+  {
+    "id": "clickhouse-native-query-file-relay",
+    "number": "38",
+    "verifier": "verifiers.virtualmcpserver.s38_clickhouse_native_query_file_relay.E2ES38FileRelayNativeDatabasesVerifier",
+    "deployer": "kubernetes",
+    "default": false,
+    "manifests": [
+      "clickhouse-native-query-file-relay"
+    ]
+  },
+  {
+    "id": "console-secret-storage",
+    "number": "39",
+    "verifier": "verifiers.web.s39_console_secret_storage.E2ES39ConsoleSecretStorageVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  },
+  {
+    "id": "mongo-query-connect-relay",
+    "number": "40",
+    "verifier": "verifiers.virtualmcpserver.s40_mongo_query_connect_relay.E2ES40MongoConnectRelayVerifier",
+    "deployer": "kubernetes",
+    "default": false,
+    "manifests": [
+      "mongo-query-connect-relay"
+    ]
+  },
+  {
+    "id": "host-broker-lifecycle",
+    "number": "41",
+    "verifier": "verifiers.deploy.s41_host_lifecycle.E2ES41HostLifecycleVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "kubernetes-broker-lifecycle",
+    "number": "42",
+    "verifier": "verifiers.deploy.s42_kubernetes_lifecycle.E2ES42KubernetesLifecycleVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "k8s-basic-diagnosis",
+    "number": "43",
+    "verifier": "verifiers.virtualmcpserver.s43_k8s_basic_diagnosis.E2ES43K8sBasicDiagnosisVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "k8s-basic-diagnosis"
+    ]
+  },
+  {
+    "id": "gcp-storage-workflow",
+    "number": "44",
+    "verifier": "verifiers.virtualmcpserver.s44_gcp_storage.E2ES44GcpStorageVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "gcp-storage"
+    ]
+  },
+  {
+    "id": "gcp-bq-query",
+    "number": "45",
+    "verifier": "verifiers.virtualmcpserver.s45_gcp_bq_query.E2ES45GcpBqQueryVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "gcp-bq-query"
+    ]
+  },
+  {
+    "id": "gcp-pg-query",
+    "number": "46",
+    "verifier": "verifiers.virtualmcpserver.s46_gcp_pg_query.E2ES46GcpPgQueryVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "gcp-pg-query"
+    ]
+  },
+  {
+    "id": "native-file-transfer-workflow",
+    "number": "47",
+    "verifier": "verifiers.virtualmcpserver.s47_native_file_transfer.E2ES47NativeFileTransferVerifier",
+    "deployer": "kubernetes",
+    "manifests": [
+      "native-file-transfer"
+    ]
+  },
+  {
+    "id": "vms-secret-delivery",
+    "number": "48",
+    "verifier": "verifiers.deploy.s48_vms_secrets_delivery.E2ES48VmsSecretsDeliveryVerifier",
+    "deployer": "kubernetes",
+    "default": false
+  }
+]

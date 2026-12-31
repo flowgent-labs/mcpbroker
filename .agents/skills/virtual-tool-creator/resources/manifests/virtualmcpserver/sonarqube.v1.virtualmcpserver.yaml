@@ -8,57 +8,56 @@ metadata:
     mcpbroker.io/description: Aggregate SonarQube issues and source snippets.
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss: []
+    # - name: sonarqube
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: sonarqube
+      oidc:
+        enabled: false
+        discoveryUrl: https://idp.example.com/.well-known/openid-configuration
+        clientId: sonar
+        clientSecretRef: SONAR_OIDC_SECRET
+        scopes: sonar.read
+      static:
+        tokenRef: SONARQUBE_TOKEN
+        # token: "Bearer <token>"  # Or Basic. Use tokenRef for deployed secrets.
+        # header: Authorization  # Use Cookie for a cookie-only upstream.
   backends:
-    tlss: []
-      # - name: sonarqube
-      #   mode: TLS  # NONE, TLS or MTLS for a direct target.
-      #   verify: true  # CONNECT certificate verification.
-      #   caCert: ""
-      #   clientCert: ""
-      #   clientKey: ""
-      #   pskSecretRef: ""  # FILE relay only.
-      #   serverName: ""  # Must match the target hostname.
-    auths:
-      - name: sonarqube
-        oidc:
-          enabled: false
-          discoveryUrl: https://idp.example.com/.well-known/openid-configuration
-          clientId: sonar
-          clientSecretRef: SONAR_OIDC_SECRET
-          scopes: sonar.read
-        static:
-          tokenRef: SONARQUBE_TOKEN
-          # token: "Bearer <token>"  # Or Basic. Use tokenRef for deployed secrets.
-          # header: Authorization  # Use Cookie for a cookie-only upstream.
-    services:
-      - name: sonarqube
-        kind: api
-        api:
-          endpoint: https://sonarqube.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiRef: service
-        # openapi:   # Inline OpenAPI document instead of openapiRef.
-        # enableMcpSessionForward: true
-        tunnelRef: local
-        # tlsRef: sonarqube
-        authRef: sonarqube
-      # - name: query-database
-      #   kind: database
-      #   database:
-      #     dialect: postgres
-      #     endpoint: postgresql://db.example.com/app  # Native database connection.
-      # - name: command-exec
-      #   kind: command
-      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
-      # - name: relay-bridge
-      #   kind: relay
-      #   tunnel:
-      #     type: FILE  # Or CONNECT for an HTTP tunnel.
-      #     endpoint: file:///var/run/mcpbroker/relay/file_q
-      #   tls:
-      #     mode: NONE
+    - name: sonarqube
+      kind: api
+      api:
+        endpoint: https://sonarqube.example.com
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+      tunnelRef: local
+      # tlsRef: sonarqube
+      authRef: sonarqube
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.

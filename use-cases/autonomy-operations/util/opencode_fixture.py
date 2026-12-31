@@ -3,9 +3,10 @@
 import json
 from pathlib import Path
 from secrets import token_urlsafe
+from string import Template
 from time import monotonic, sleep
 
-from verifier.context import E2EImagesDefinitions
+from verifiers.context import E2EImagesDefinitions
 
 
 class OpenCodeFixture:
@@ -76,20 +77,35 @@ class OpenCodeFixture:
                              "modelReceiptExchange": exchange})
         return verified
 
-    @staticmethod
-    def query(context, release, broker, scenario_name, columns, expected_rows, *, decode=None):
-        name = "e2e-database-query"
+    @classmethod
+    def query(cls, context, release, broker, scenario_name, columns, expected_rows, *, decode=None):
+        fixture = context.root / f"deploy/mock-openai-service/source/mockdata/mock-resps-{scenario_name}.json"
+        step, = json.loads(fixture.read_text())["steps"]
+        tool = step["tool"]
+        output, = cls.run(context, release, broker, scenario_name, f"Run the approved database query through {tool}.",
+                          server="database", warmup_prompt="Prepare the database tool catalog.")
+        rows = decode(output) if decode else output
+        assert len(rows) == len(expected_rows), rows
+        assert json.dumps(rows, sort_keys=True) == json.dumps(expected_rows, sort_keys=True), rows
+        (context.evidence / "query-result.json").write_text(json.dumps({
+            "outcome": "PASS", "client": "OpenCode", "tool": tool, "arguments": step["arguments"], "rowCount": len(rows),
+            "columns": columns, "rows": rows,
+        }, indent=2) + "\n")
+        return rows
+
+    @classmethod
+    def run(cls, context, release, broker, scenario_name, prompt, *, server="broker", variables=None,
+            warmup_prompt="Prepare the tool catalog."):
+        name = scenario_name
+        variables = variables or {}
         source = context.root / "deploy/mock-openai-service/source"
         model_id = "e2e-troubleshooting-fixture"
         model = f"fixture/{model_id}"
         scenario_file = f"mockdata/mock-resps-{scenario_name}.json"
         scenario_source = (source / scenario_file).read_text()
         scenario = json.loads(scenario_source)
-        step, = scenario["steps"]
-        tool = step["tool"]
-        arguments = step["arguments"]
-        exposed = scenario["tool_names"][tool]
-        prompt = f"Run the approved database query through {tool}."
+        steps = scenario["steps"]
+        exposures = scenario["tool_names"]
         summary = scenario["message"]["content"]
         warmup = scenario["warmup"]["message"]["content"]
         python = E2EImagesDefinitions.reference("python")
@@ -97,23 +113,23 @@ class OpenCodeFixture:
         for image in (python, opencode):
             release.upload_image(image)
         recorder_volume, recorder, recorder_url = OpenCodeFixture.mcp_recorder(
-            release, name, {"database": broker}, python,
+            release, name, {server: broker}, python,
         )
         config = {
             "model": model,
             "formatter": False,
             "compaction": {"auto": False},
             "providers": {"fixture": {
-                "package": "@opencode/ai/providers/openai-compatible", "name": "Database Fixture",
+                "package": "@opencode/ai/providers/openai-compatible", "name": "Workflow Fixture",
                 "settings": {"baseURL": "http://127.0.0.1:8080/v1", "apiKey": "fixture"},
-                "models": {model_id: {"name": "Database Fixture",
+                "models": {model_id: {"name": "Workflow Fixture",
                            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]}}},
             }},
-            "mcp": {"servers": {"database": {"type": "remote", "url": f"{recorder_url}/database",
+            "mcp": {"servers": {server: {"type": "remote", "url": f"{recorder_url}/{server}",
                                              "codemode": False, "protocol": "legacy"}}},
             "permissions": [
                 {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": exposed, "resource": "*", "effect": "allow"},
+                *({"action": tool, "resource": "*", "effect": "allow"} for tool in exposures.values()),
             ],
         }
         script = """set -eu
@@ -124,7 +140,7 @@ server=$!
 trap 'kill "$server" 2>/dev/null || true; sed "/^server password /d" "$log" >&2' EXIT
 for delay in 1 2 3 5 8; do
   if timeout 18 opencode run --server http://127.0.0.1:4096 --model "$FIXTURE_MODEL" --format json \
-      'Prepare the database tool catalog.' >/work/warmup.log 2>&1 &&
+      "$FIXTURE_WARMUP_PROMPT" >/work/warmup.log 2>&1 &&
      grep -Fq "$FIXTURE_WARMUP" /work/warmup.log; then
     opencode run --server http://127.0.0.1:4096 --model "$FIXTURE_MODEL" --format json "$FIXTURE_PROMPT"
     exit $?
@@ -134,14 +150,15 @@ done
 cat /work/warmup.log >&2
 exit 1
 """
-        start_model = """import os
+        start_model = """import json
+import os
 import signal
 import sys
 from http.server import ThreadingHTTPServer
 from server import E2EOpenAIModelAPIServer as Model
 
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-Model.configure(os.environ["FIXTURE_SCENARIO"], {})
+Model.configure(os.environ["FIXTURE_SCENARIO"], json.loads(os.environ["FIXTURE_VARIABLES"]))
 ThreadingHTTPServer(("0.0.0.0", 8080), Model).serve_forever()
 """
         release.apply(
@@ -162,6 +179,7 @@ ThreadingHTTPServer(("0.0.0.0", 8080), Model).serve_forever()
                                      "restartPolicy": "Always", "workingDir": "/fixture",
                                      "command": ["python", "-B", "-c", start_model],
                                      "env": [{"name": "FIXTURE_SCENARIO", "value": scenario_name},
+                                             {"name": "FIXTURE_VARIABLES", "value": json.dumps(variables)},
                                              {"name": "MOCK_OPENAI_RECORD_WIRE", "value": "true"}],
                                      "volumeMounts": [{"name": "model", "mountPath": "/fixture", "readOnly": True}],
                                      "startupProbe": {"httpGet": {"port": 8080, "path": "/healthz"}, "periodSeconds": 1}}],
@@ -170,7 +188,7 @@ ThreadingHTTPServer(("0.0.0.0", 8080), Model).serve_forever()
                                  "volumeMounts": [{"name": "work", "mountPath": "/work"}],
                                  "env": [{"name": key, "value": value} for key, value in {
                                      "HOME": "/work/opencode-home", "FIXTURE_MODEL": model, "FIXTURE_PROMPT": prompt,
-                                     "FIXTURE_WARMUP": warmup,
+                                     "FIXTURE_WARMUP": warmup, "FIXTURE_WARMUP_PROMPT": warmup_prompt,
                                      "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_MODELS_FETCH": "true",
                                      "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_PASSWORD": token_urlsafe(24),
                                  }.items()],
@@ -187,7 +205,7 @@ ThreadingHTTPServer(("0.0.0.0", 8080), Model).serve_forever()
                     break
                 sleep(1)
             else:
-                raise TimeoutError("OpenCode database query did not finish")
+                raise TimeoutError("OpenCode workflow did not finish")
         finally:
             logs = release.cmd("logs", f"job/{name}", "-c", "opencode", timeout=25)
             (context.evidence / "opencode.jsonl").write_text(logs)
@@ -199,27 +217,23 @@ ThreadingHTTPServer(("0.0.0.0", 8080), Model).serve_forever()
         events = [json.loads(line) for line in logs.splitlines() if line.startswith("{")]
         assert any(event["type"] == "text" and summary in event["part"]["text"] for event in events), logs
         calls = [event["part"] for event in events if event["type"] == "tool_use"]
-        assert len(calls) == 1, calls
-        call = calls[0]
-        assert call["tool"] == exposed and call["state"]["input"] == arguments, call
-        assert call["state"]["status"] == "completed", call
-        query_packets = [record for record in mcp_wire if isinstance(record["request"]["body"], dict)
-                         and record["request"]["body"].get("method") == "tools/call"]
-        assert len(query_packets) == 1, query_packets
-        packet = query_packets[0]
-        params = packet["request"]["body"]["params"]
-        assert params["name"] == tool and params["arguments"] == arguments, packet
-        assert packet["response"]["status"] == 200 and packet["response"]["body"]["result"].get("isError") is not True, packet
-        receipts = OpenCodeFixture.verify_receipts(logs, wire, [
-            {"id": call["id"], "step": step["id"], "tool": exposed, "arguments": arguments},
-        ])
+        packets = [record for record in mcp_wire if isinstance(record["request"]["body"], dict)
+                   and record["request"]["body"].get("method") == "tools/call"]
+        assert len(calls) == len(packets) == len(steps), (calls, packets)
+        actions = []
+        outputs = []
+        escaped = {key: json.dumps(value)[1:-1] for key, value in variables.items()}
+        for step, call, packet in zip(steps, calls, packets):
+            tool = step["tool"]
+            arguments = json.loads(Template(json.dumps(step["arguments"])).safe_substitute(escaped))
+            assert call["tool"] == exposures[tool] and call["state"]["input"] == arguments, call
+            assert call["state"]["status"] == "completed", call
+            params = packet["request"]["body"]["params"]
+            assert params["name"] == tool and params["arguments"] == arguments, packet
+            reply = packet["response"]
+            assert reply["status"] == 200 and not reply["body"]["result"].get("isError"), packet
+            actions.append({"id": call["id"], "step": step["id"], "tool": exposures[tool], "arguments": arguments})
+            outputs.append(json.loads(call["state"]["output"]))
+        receipts = cls.verify_receipts(logs, wire, actions)
         (context.evidence / "tool-receipts.json").write_text(json.dumps(receipts, indent=2) + "\n")
-        output = json.loads(call["state"]["output"])
-        rows = decode(output) if decode else output
-        assert len(rows) == len(expected_rows), rows
-        assert json.dumps(rows, sort_keys=True) == json.dumps(expected_rows, sort_keys=True), rows
-        (context.evidence / "query-result.json").write_text(json.dumps({
-            "outcome": "PASS", "client": "OpenCode", "tool": tool, "arguments": arguments, "rowCount": len(rows),
-            "columns": columns, "rows": rows,
-        }, indent=2) + "\n")
-        return rows
+        return outputs

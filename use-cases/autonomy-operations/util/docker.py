@@ -6,7 +6,7 @@ from pathlib import Path
 from secrets import token_hex
 import subprocess
 
-from verifier.context import E2EImagesDefinitions
+from verifiers.context import E2EImagesDefinitions
 
 
 class Docker:

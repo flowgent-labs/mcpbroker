@@ -54,11 +54,11 @@ impl Dispatch {
         let mut database_origins = BTreeMap::new();
         let mut database_targets = BTreeMap::new();
         let separator = separator.as_str();
-        let services = &config.backends.services;
-        for name in services.keys() {
+        let backends = &config.backends;
+        for name in backends.keys() {
             validate_namespace(name, separator)?;
         }
-        for (name, backend) in services {
+        for (name, backend) in backends {
             let (target, route) = match backend {
                 RelayBackend::Database(target) => {
                     let (host, port) = target.authority()?;
@@ -76,7 +76,7 @@ impl Dispatch {
                 RelayBackend::Relay(peer) => (RelayApi::from(peer), StaticRoute::Relay),
                 RelayBackend::Command(command) => {
                     if let Some(endpoint) = &command.endpoint {
-                        let target = match services.get(endpoint) {
+                        let target = match backends.get(endpoint) {
                             Some(RelayBackend::Relay(peer)) => RelayApi::from(peer),
                             Some(_) => {
                                 anyhow::bail!("command endpoint must refer to a relay backend")
@@ -117,7 +117,7 @@ impl Dispatch {
             origins,
             database_origins,
             database_targets,
-            allow_dynamic: config.backends.allow_dynamic_service_routing,
+            allow_dynamic: config.allow_dynamic_backend_routing,
         })
     }
 
@@ -343,10 +343,10 @@ mod tests {
             vm_artifacts: work.path().join("vm"),
         };
         let mut config: RelayConfig = serde_json::from_value(json!({
-            "backends": {"services":[
+            "backends": [
                 {"name":"fixed","kind":"api","endpoint":"https://configured.example/mcp"},
                 {"name":"peer","kind":"relay","endpoint":peer_endpoint}
-            ]}
+            ]
         }))
         .unwrap();
         let dispatch = |config: &RelayConfig| {
@@ -382,7 +382,7 @@ mod tests {
             .into_result()
             .unwrap();
         assert_eq!(forwarded["content"][0]["text"], "forwarded");
-        config.backends.allow_dynamic_service_routing = true;
+        config.allow_dynamic_backend_routing = true;
         let dispatcher = dispatch(&config);
         let answer = dispatcher
             .handle(&call("fresh"))

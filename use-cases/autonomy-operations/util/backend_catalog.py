@@ -3,16 +3,16 @@
 
 class BackendCatalog:
     @staticmethod
-    def from_services(services):
-        catalog = {"tlss": [], "auths": [], "services": []}
-        for original in services:
+    def from_backends(backends):
+        catalog = {"tlss": [], "auths": [], "backends": []}
+        for original in backends:
             service = dict(original)
             for kind in ("tls", "auth"):
                 if (settings := service.pop(kind, None)) is not None:
                     name = service["name"]
                     catalog[f"{kind}s"].append({"name": name, **settings})
                     service[f"{kind}Ref"] = name
-            catalog["services"].append(service)
+            catalog["backends"].append(service)
         return catalog
 
     @staticmethod

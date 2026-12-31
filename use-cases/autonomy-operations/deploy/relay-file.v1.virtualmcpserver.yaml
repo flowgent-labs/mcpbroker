@@ -3,15 +3,14 @@ kind: VirtualMCPServer
 metadata:
   name: compose-file-relay
 spec:
+  tlss:
+    - name: relay-bridge
+      mode: PSK
+      pskSecretRef: relay-file-psk
   backends:
-    tlss:
-      - name: relay-bridge
-        mode: PSK
-        pskSecretRef: relay-file-psk
-    services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: FILE
-          endpoint: file:///workspace/.cache
-        tlsRef: relay-bridge
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE
+        endpoint: file:///workspace/.cache
+      tlsRef: relay-bridge

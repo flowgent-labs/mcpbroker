@@ -1,0 +1,52 @@
+{
+  "prompt_pattern": "Compare the latest released and snapshot versions of the payments clearing client\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "find_maven_any_version": "broker_find_maven_any_version"
+  },
+  "steps": [
+    {
+      "id": "e2e-release",
+      "tool": "find_maven_any_version",
+      "arguments": {
+        "mavenGroupId": "com.example.payments",
+        "mavenArtifactId": "clearing-client"
+      },
+      "expect": [
+        {
+          "pattern": "2\\.4\\.1",
+          "message": "Missing expected result in sonatype-nexus release"
+        }
+      ]
+    },
+    {
+      "id": "e2e-snapshot",
+      "tool": "find_maven_any_version",
+      "arguments": {
+        "mavenGroupId": "com.example.payments",
+        "mavenArtifactId": "clearing-client",
+        "repository": "snapshots"
+      },
+      "expect": [
+        {
+          "pattern": "2\\.4\\.2-SNAPSHOT",
+          "message": "Missing expected result in sonatype-nexus snapshot"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "Nexus returned clearing-client 2.4.1 and 2.4.2-SNAPSHOT."
+  }
+}

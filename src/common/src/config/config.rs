@@ -296,26 +296,20 @@ broker:
                 ("MCPBROKER__BROKER__PROTOCOL__NAMESPACE_SEPARATOR", "_"),
                 ("CONTROLLER__WATCH_NAMESPACES__0", "testing"),
                 ("CONTROLLER__RECONCILE__RETRY_BACKOFF", "2s"),
+                ("MCPBROKER__RELAYER__ALLOW_DYNAMIC_BACKEND_ROUTING", "true"),
+                ("MCPBROKER__RELAYER__BACKENDS__0__NAME", "west"),
+                ("MCPBROKER__RELAYER__BACKENDS__0__KIND", "relay"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__ALLOW_DYNAMIC_SERVICE_ROUTING",
-                    "true",
-                ),
-                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__0__NAME", "west"),
-                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__0__KIND", "relay"),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__0__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__0__ENDPOINT",
                     "https://relay.example.org/mcp",
                 ),
-                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__1__NAME", "sonar"),
-                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__1__KIND", "api"),
+                ("MCPBROKER__RELAYER__BACKENDS__1__NAME", "sonar"),
+                ("MCPBROKER__RELAYER__BACKENDS__1__KIND", "api"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__1__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__1__ENDPOINT",
                     "https://sonar.example.org/mcp",
                 ),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__1__SECRET_REF",
-                    "123",
-                ),
+                ("MCPBROKER__RELAYER__BACKENDS__1__SECRET_REF", "123"),
             ],
         )
         .unwrap();
@@ -339,10 +333,10 @@ broker:
         );
         assert_eq!(config.controller.watch_namespaces, ["testing"]);
         assert_eq!(config.controller.reconcile.retry_backoff.as_secs(), 2);
-        assert!(config.relayer.backends.allow_dynamic_service_routing);
-        assert!(config.relayer.backends.services.contains_key("west"));
+        assert!(config.relayer.allow_dynamic_backend_routing);
+        assert!(config.relayer.backends.contains_key("west"));
         assert!(matches!(
-            &config.relayer.backends.services["sonar"],
+            &config.relayer.backends["sonar"],
             super::super::RelayBackend::Api(backend) if backend.secret_ref == "123"
         ));
     }
@@ -374,13 +368,15 @@ broker:
             ("relay: {}", "relay"),
             ("relayer: {auth: {}}", "auth"),
             ("relayer: {transport: {type: FILE}}", "transport"),
+            ("relayer: {backends: {services: []}}", "expected a sequence"),
+            ("relayer: {backends: [{name: x, kind: command}, {name: x, kind: command}]}", "duplicate relay backend x"),
             ("broker: {secret_mount_dir: /old}", "secret_mount_dir"),
             ("broker: {deploy: {state_dir: /old}}", "state_dir"),
             ("broker: {deploy: {workload_env: []}}", "workload_env"),
             ("broker: {deploy: {kubernetes: {ingress: traefik}}}", "traefik"),
-            ("relayer: {backends: {services: [{name: x, kind: api, endpoint: 'http://example.org', permissions: {}}]}}", "permissions"),
-            ("relayer: {backends: {services: [{name: x, kind: relay, endpoint: 'https://example.org', auth_header: Authorization}]}}", "auth_header"),
-            ("relayer: {backends: {services: [{name: x, kind: command, url: 'https://example.org'}]}}", "url"),
+            ("relayer: {backends: [{name: x, kind: api, endpoint: 'http://example.org', permissions: {}}]}", "permissions"),
+            ("relayer: {backends: [{name: x, kind: relay, endpoint: 'https://example.org', auth_header: Authorization}]}", "auth_header"),
+            ("relayer: {backends: [{name: x, kind: command, url: 'https://example.org'}]}", "url"),
         ] {
             let error = parse(source, Scope::Runtime, &[]).err().expect("invalid configuration");
             assert!(error.to_string().contains(field), "{source}: {error:#}");

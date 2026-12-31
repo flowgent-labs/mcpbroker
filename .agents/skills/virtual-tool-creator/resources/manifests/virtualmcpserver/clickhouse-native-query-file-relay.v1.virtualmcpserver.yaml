@@ -5,97 +5,96 @@ metadata:
 spec:
   # The controller mounts the decrypted keys at /run/secrets/mcpbroker/broker/clickhouse-credentials.env.
   secretRef: clickhouse-credentials  # Reusable Secrets entry in the console.
+  tlss:
+    - name: relay-bridge
+      mode: PSK # NONE | PSK | TLS | MTLS
+      # verify: true  # CONNECT certificate verification.
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
+    # - name: warehouse_platdev
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - &reader
+      name: warehouse_platdev
+      mode: password
+      username: mcp_reader
+      passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV
+      # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+    - name: warehouse_platsit
+      <<: *reader
+      passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATSIT
+    - name: warehouse_platuat
+      <<: *reader
+      passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATUAT
+    # - name: relay-bridge
+    #   oidc:
+    #     enabled: false
+    #     discoveryUrl: ""
+    #     clientId: ""
+    #     clientSecretRef: ""
+    #     scopes: ""
+    #   static: # Relay Bridge credentials.
+    #     tokenRef: UPSTREAM_TOKEN
+    #     header: Authorization  # Or Cookie.
   backends:
-    tlss:
-      - name: relay-bridge
-        mode: PSK # NONE | PSK | TLS | MTLS
-        # verify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKey: ""
-        pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
-      # - name: warehouse_platdev
-      #   mode: TLS  # NONE, TLS or MTLS for a direct target.
-      #   verify: true  # CONNECT certificate verification.
-      #   caCert: ""
-      #   clientCert: ""
-      #   clientKey: ""
-      #   pskSecretRef: ""  # FILE relay only.
-      #   serverName: ""  # Must match the target hostname.
-    auths:
-      - &reader
-        name: warehouse_platdev
-        mode: password
-        username: mcp_reader
-        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV
-        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-      - name: warehouse_platsit
-        <<: *reader
-        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATSIT
-      - name: warehouse_platuat
-        <<: *reader
-        passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATUAT
-      # - name: relay-bridge
-      #   oidc:
-      #     enabled: false
-      #     discoveryUrl: ""
-      #     clientId: ""
-      #     clientSecretRef: ""
-      #     scopes: ""
-      #   static: # Relay Bridge credentials.
-      #     tokenRef: UPSTREAM_TOKEN
-      #     header: Authorization  # Or Cookie.
-    services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: FILE # FILE | CONNECT
-          endpoint: file:///workspace/.cache
-        tlsRef: relay-bridge
-        # authRef: relay-bridge
-      - &warehouse
-        name: &platdev warehouse_platdev
-        kind: database
-        database: &warehouse_database
-          dialect: clickhouse
-          endpoint: tcps://clickhouse.platdev.internal:9440
-          database: operations
-        # schema: public  # PostgreSQL only.
-        # host: db.example.com  # Alternative to endpoint.
-        # port: 5432  # Used with host.
-        # maxConnections: 8
-        # connectTimeout: 10s
-        # idleTimeout: 5m
-        tunnelRef: relay-bridge
-        # tlsRef: warehouse_platdev
-        authRef: warehouse_platdev
-      - <<: *warehouse
-        name: &platsit warehouse_platsit
-        database:
-          <<: *warehouse_database
-          endpoint: tcps://clickhouse.platsit.internal:9440
-        authRef: warehouse_platsit
-      - <<: *warehouse
-        name: &platuat warehouse_platuat
-        database:
-          <<: *warehouse_database
-          endpoint: tcps://clickhouse.platuat.internal:9440
-        authRef: warehouse_platuat
-      # - name: warehouse-api
-      #   kind: api
-      #   api:
-      #     endpoint: https://clickhouse-mcp.platdev.internal/mcp
-      #     stripMeta: false  # Forward MCP metadata.
-      #     method: POST  # Optional HTTP default.
-      #     path: /mcp  # Optional HTTP default.
-      #   tunnelRef: local
-      #   auth:
-      #     static:
-      #       tokenRef: CLICKHOUSE_MCP_TOKEN  # Upstream credential reference.
-      #       header: Authorization
-      # - name: command-exec
-      #   kind: command
-      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tlsRef: relay-bridge
+      # authRef: relay-bridge
+    - &warehouse
+      name: &platdev warehouse_platdev
+      kind: database
+      database: &warehouse_database
+        dialect: clickhouse
+        endpoint: tcps://clickhouse.platdev.internal:9440
+        database: operations
+      # schema: public  # PostgreSQL only.
+      # host: db.example.com  # Alternative to endpoint.
+      # port: 5432  # Used with host.
+      # maxConnections: 8
+      # connectTimeout: 10s
+      # idleTimeout: 5m
+      tunnelRef: relay-bridge
+      # tlsRef: warehouse_platdev
+      authRef: warehouse_platdev
+    - <<: *warehouse
+      name: &platsit warehouse_platsit
+      database:
+        <<: *warehouse_database
+        endpoint: tcps://clickhouse.platsit.internal:9440
+      authRef: warehouse_platsit
+    - <<: *warehouse
+      name: &platuat warehouse_platuat
+      database:
+        <<: *warehouse_database
+        endpoint: tcps://clickhouse.platuat.internal:9440
+      authRef: warehouse_platuat
+    # - name: warehouse-api
+    #   kind: api
+    #   api:
+    #     endpoint: https://clickhouse-mcp.platdev.internal/mcp
+    #     stripMeta: false  # Forward MCP metadata.
+    #     method: POST  # Optional HTTP default.
+    #     path: /mcp  # Optional HTTP default.
+    #   tunnelRef: local
+    #   auth:
+    #     static:
+    #       tokenRef: CLICKHOUSE_MCP_TOKEN  # Upstream credential reference.
+    #       header: Authorization
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   sqlAcls:
     - name: columns_read
       expr: sql.verb == 'select' && sql.tables.all(t, t in allowed_tables)

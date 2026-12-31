@@ -10,16 +10,17 @@ from util.backend_catalog import BackendCatalog
 class FileRelayEvidence:
     @staticmethod
     def require_psk(manifest):
-        catalog = manifest["spec"]["backends"]
-        relay, = (backend for backend in catalog["services"] if backend["kind"] == "relay")
+        catalog = manifest["spec"]
+        relay, = (backend for backend in catalog["backends"] if backend["kind"] == "relay")
         tls = BackendCatalog.profile(catalog, relay, "tls")
         assert relay["tunnel"]["type"] == "FILE" and tls["mode"] == "PSK", relay
         assert tls["pskSecretRef"], relay
         return relay, tls
 
     @staticmethod
-    def capture(binary, config, mailbox, environment, evidence):
-        command = [binary, "-c", config, "console", "relay", "-f", config.with_suffix(".vms.json"), "--tail", "99", "--no-follow"]
+    def capture(binary, config, mailbox, environment, evidence, *, tail=99):
+        command = [binary, "-c", config, "console", "relay", "-f", config.with_suffix(".vms.json"),
+                   "--tail", str(tail), "--no-follow"]
         records = {}
         for name, label in (("app.log", "requests"), ("app.out", "responses")):
             result = subprocess.run([*command, mailbox / name], env=environment,

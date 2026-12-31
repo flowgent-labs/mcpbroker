@@ -9,13 +9,13 @@ from secrets import token_bytes
 from util.host import Host
 from util.kubernetes import Kubernetes
 from util.sqlite import SQLite
-from verifier.context import Http
+from verifiers.context import Http
 
 
 class ManagedVms:
     port = 8081
 
-    def __init__(self, context, release, image, *, log_level="info"):
+    def __init__(self, context, release, image, *, log_level="info", broker_settings=None):
         self.release = release
         self.evidence = context.evidence
         release.upload_image(image)
@@ -43,6 +43,7 @@ class ManagedVms:
                     "kubernetes": {"ingress": "none", "image": image,
                                    "kube_auth": Kubernetes.kubeconfig(), "workload_prefix": release.prefix},
                 },
+                **(broker_settings or {}),
             },
         }))
         environment = {"BROKER__MASTER_KEY": b64encode(token_bytes(32)).decode()}

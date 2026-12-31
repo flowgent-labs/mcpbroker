@@ -5,37 +5,36 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
+  auths:
+    - name: httpbin
+      oidc:
+        enabled: false
+        discoveryUrl: ""
+        clientId: ""
+        clientSecretRef:
+        scopes: ""
   backends:
-    auths:
-      - name: httpbin
-        oidc:
-          enabled: false
-          discoveryUrl: ""
-          clientId: ""
-          clientSecretRef:
-          scopes: ""
-    services:
-      - name: httpbin
-        kind: api
-        api:
-          endpoint: https://httpbin.org
-        tunnelRef: local
-        authRef: httpbin
-      # - name: query-database
-      #   kind: database
-      #   database:
-      #     dialect: postgres
-      #     endpoint: postgresql://db.example.com/app  # Native database connection.
-      # - name: command-exec
-      #   kind: command
-      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
-      # - name: relay-bridge
-      #   kind: relay
-      #   tunnel:
-      #     type: FILE  # Or CONNECT for an HTTP tunnel.
-      #     endpoint: file:///var/run/mcpbroker/relay/file_q
-      #   tls:
-      #     mode: NONE
+    - name: httpbin
+      kind: api
+      api:
+        endpoint: https://httpbin.org
+      tunnelRef: local
+      authRef: httpbin
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.

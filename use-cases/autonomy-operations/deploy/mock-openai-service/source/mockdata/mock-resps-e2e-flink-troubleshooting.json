@@ -223,40 +223,30 @@
       }
     },
     {
-      "id": "e2e-download-recovery-logs",
-      "tool": "gcp_log_download",
+      "id": "e2e-read-jobmanager-logs",
+      "tool": "k8s_flink_deployment_logs",
       "arguments": {
-        "project_id": "troubleshooting-fixture",
-        "account": "mcp-reader@troubleshooting-fixture.iam.gserviceaccount.com",
         "namespace": "${namespace}",
-        "keyword": "VISIT_GROWTH_V2_STARTED",
-        "severity": "INFO",
-        "limit": 10
+        "application": "${deployment}"
       },
-      "note": "I’ll look up the V2 JobManager startup log in Cloud Logging.",
-      "expect": [
-        {
-          "pattern": "https?://[^\\s\"\\\\]+\\?artifact=[^\\s\"\\\\]+",
-          "message": "Cloud Logging did not return a recovery log download",
-          "capture": "recovery_log_url"
-        }
-      ]
-    },
-    {
-      "id": "e2e-read-recovery-logs",
-      "tool": "webfetch",
-      "arguments": {
-        "url": "${recovery_log_url}",
-        "format": "text"
-      },
-      "note": "I’ll inspect the returned log and retry the Cloud Logging lookup if the collector has not delivered it yet.",
+      "note": "The FlinkDeployment finished. I will read its JobManager logs through Kubernetes to verify the V2 entry point started.",
       "repeat_until": {
         "pattern": "VISIT_GROWTH_V2_STARTED",
-        "from": "e2e-download-recovery-logs",
-        "max_attempts": 60,
+        "max_attempts": 30,
         "delay_seconds": 3,
-        "message": "Cloud Logging never returned the actual V2 startup log"
-      }
+        "message": "The JobManager logs never showed the V2 startup marker"
+      },
+      "expect": [
+        {
+          "pattern": "\"exit_code\"\\s*:\\s*0",
+          "message": "The Kubernetes log command failed"
+        },
+        {
+          "pattern": "VISIT_DELTA_TYPE_MISMATCH",
+          "absent": true,
+          "message": "The JobManager still logs the V1 failure"
+        }
+      ]
     },
     {
       "id": "e2e-verify-source",
@@ -293,7 +283,7 @@
   ],
   "message": {
     "role": "assistant",
-    "content": "The V1 parser rejected visit counts with thousands separators. I generated and compiled V2, uploaded the new JAR, and applied the Flink deployment. Cloud Logging confirmed the V2 JobManager started, and ClickHouse confirmed 25% growth across both 12-row periods."
+    "content": "The V1 parser rejected visit counts with thousands separators. I generated and compiled V2, uploaded the new JAR, and applied the Flink deployment. The Flink JobManager logs confirmed V2 started, and ClickHouse confirmed 25% growth across both 12-row periods."
   },
   "auxiliary": [
     {
@@ -314,6 +304,7 @@
   "tool_names": {
     "gcp_log_download": "cloud_gcp_log_download",
     "k8s_flink_deployment_list": "flink_k8s_flink_deployment_list",
+    "k8s_flink_deployment_logs": "flink_k8s_flink_deployment_logs",
     "k8s_flink_deployment_apply": "flink_k8s_flink_deployment_apply",
     "run_query": "warehouse_run_query"
   }

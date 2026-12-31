@@ -135,16 +135,9 @@
             "$ref": "#/$defs/virtualTool"
           }
         },
-        "backends": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["services"],
-          "properties": {
-            "tlss": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/tlsProfile"}},
-            "auths": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/authProfile"}},
-            "services": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/backend"}}
-          }
-        },
+        "tlss": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/tlsProfile"}},
+        "auths": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/authProfile"}},
+        "backends": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/backend"}},
         "sqlAcls": {
           "type": "array",
           "items": {"$ref": "#/$defs/acl"}

@@ -223,11 +223,11 @@ Settings 风格命令权限按 deny、ask、allow 顺序求值。Host 端校验�
 | 验证范围 | 已登记的用例 |
 | --- | --- |
 | Manifest 契约 | 校验主配置、应用 JSON Schema、示例 manifest 以及 CRD 的资源组、类型和版本。[Rust 契约测试](../../src/common/tests/contracts.rs) |
-| 金融运维故障排查 | 验证十个 MCP 服务、OpenAPI 导入、OIDC、流水线聚合、加密队列命令、签名产物、Flink 写权限及 Kubernetes 资源生命周期。[场景清单](../../use-cases/autonomy-operations/verifier/scenarios.json) |
-| Native 文件传输 | 通过 API 创建 Host Broker，验证二进制上传和下载、签名链接复用、大小限制以及按 backend 关闭会话透传。[场景 29](../../use-cases/autonomy-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
-| Broker 可观测性 | 验证管理端口的存活与就绪检查，以及 Prometheus 请求计数、错误计数和在途请求指标。[场景 30](../../use-cases/autonomy-operations/verifier/otel/s30_broker_metrics.py) |
-| Grafana 看板 | 注册两个虚拟服务，经 Relay 产生成功与失败调用，核对 Prometheus 精确计数，并通过 Playwright 校验看板曲线。[场景 32](../../use-cases/autonomy-operations/verifier/otel/s32_grafana.py) |
-| Docker 工作负载生命周期 | 通过 API 创建 Docker Broker，校验容器入口和所有权标签，调用工具并验证容器已删除。[场景 31](../../use-cases/autonomy-operations/verifier/infra/s31_docker_lifecycle.py) |
+| 金融运维故障排查 | 验证十个 MCP 服务、OpenAPI 导入、OIDC、流水线聚合、加密队列命令、签名产物、Flink 写权限及 Kubernetes 资源生命周期。[场景清单](../../use-cases/autonomy-operations/verifiers/scenarios.json) |
+| Native 文件传输 | 通过 API 创建 Host Broker，验证二进制上传和下载、签名链接复用、大小限制以及按 backend 关闭会话透传。[场景 29](../../use-cases/autonomy-operations/verifiers/deploy/s29_host_native_file_transfer.py) |
+| Broker 可观测性 | 验证管理端口的存活与就绪检查，以及 Prometheus 请求计数、错误计数和在途请求指标。[场景 30](../../use-cases/autonomy-operations/verifiers/otel/s30_broker_metrics.py) |
+| Grafana 看板 | 注册两个虚拟服务，经 Relay 产生成功与失败调用，核对 Prometheus 精确计数，并通过 Playwright 校验看板曲线。[场景 32](../../use-cases/autonomy-operations/verifiers/otel/s32_grafana.py) |
+| Docker 工作负载生命周期 | 通过 API 创建 Docker Broker，校验容器入口和所有权标签，调用工具并验证容器已删除。[场景 31](../../use-cases/autonomy-operations/verifiers/deploy/s31_docker_lifecycle.py) |
 
 GCP 和 Flink 用例参考 MCPFather 的 Cloud Logging 和 Flink 示例。Flink 用例为 mock 可执行程序启用写操作，并校验传给 stdin 的 manifest 的命名空间和资源类型。
 

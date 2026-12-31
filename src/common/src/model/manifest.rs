@@ -67,7 +67,7 @@ pub struct ManifestSpec {
     pub auth: Option<AuthConfig>,
     #[serde(with = "super::manifest_case")]
     pub performance: Performance,
-    #[serde(skip_serializing_if = "super::BackendCatalog::is_empty")]
+    #[serde(flatten)]
     pub backends: super::BackendCatalog,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sql_acls: Vec<Acl>,

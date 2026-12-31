@@ -1,68 +1,67 @@
 relayer:
+  allow_dynamic_backend_routing: false
   backends:
-    allow_dynamic_service_routing: false
-    services:
-      - name: sonarqube-mcp
-        kind: api
-        endpoint: http://sonarqube-mcp:8081/mcp
-      - name: gcp-logging-mcp
-        kind: api
-        endpoint: http://gcp-logging-mcp:8081/mcp
-      - name: k8s-flink-diagnosis-mcp
-        kind: api
-        endpoint: http://k8s-flink-diagnosis-mcp:8081/mcp
-      - name: gcp-bq-query-mcp
-        kind: api
-        endpoint: http://gcp-bq-query-mcp:8081/mcp
-      - name: gcp-pg-query-mcp
-        kind: api
-        endpoint: http://gcp-pg-query-mcp:8081/mcp
-      - name: gcp-storage-mcp
-        kind: api
-        endpoint: http://gcp-storage-mcp:8081/mcp
-      - name: k8s-basic-diagnosis-mcp
-        kind: api
-        endpoint: http://k8s-basic-diagnosis-mcp:8081/mcp
-      - name: sonatype-iq-mcp
-        kind: api
-        endpoint: http://sonatype-iq-mcp:8081/mcp
-      - name: sonatype-nexus-mcp
-        kind: api
-        endpoint: http://sonatype-nexus-mcp:8081/mcp
-      - name: clickhouse-mcp_platdev
-        kind: api
-        endpoint: http://mock-business-customer-api-service:8080/clickhouse/platdev/mcp
-        strip_meta: false
-      - name: clickhouse-mcp_platsit
-        kind: api
-        endpoint: http://mock-business-customer-api-service:8080/clickhouse/platsit/mcp
-        strip_meta: false
-      - name: clickhouse-mcp_platuat
-        kind: api
-        endpoint: http://mock-business-customer-api-service:8080/clickhouse/platuat/mcp
-        strip_meta: false
-      - name: cloud-command
-        kind: command
-        timeout: 5s
-        file_max_bytes: 1048576
-        permissions:
-          prefix_envs: [KUBE_LOG_LEVEL]
-          allow:
-            - "Bash(gcloud version)"
-            - "Bash(gcloud logging read *)"
-            - "Bash(gcloud alpha bq query *)"
-            - "Bash(gcloud storage cat *)"
-            - "Bash(gcloud storage cp *)"
-      # Compose tests exercise the denial path. S01 grants a scoped real kubectl on its Relay Server.
-      - name: command-exec
-        kind: command
-        timeout: 5s
-        permissions:
-          allow: []
-      - name: flink-lifecycle
-        kind: command
-        timeout: 5s
-        permissions:
-          allow: []
+    - name: sonarqube-mcp
+      kind: api
+      endpoint: http://sonarqube-mcp:8081/mcp
+    - name: gcp-logging-mcp
+      kind: api
+      endpoint: http://gcp-logging-mcp:8081/mcp
+    - name: k8s-flink-diagnosis-mcp
+      kind: api
+      endpoint: http://k8s-flink-diagnosis-mcp:8081/mcp
+    - name: gcp-bq-query-mcp
+      kind: api
+      endpoint: http://gcp-bq-query-mcp:8081/mcp
+    - name: gcp-pg-query-mcp
+      kind: api
+      endpoint: http://gcp-pg-query-mcp:8081/mcp
+    - name: gcp-storage-mcp
+      kind: api
+      endpoint: http://gcp-storage-mcp:8081/mcp
+    - name: k8s-basic-diagnosis-mcp
+      kind: api
+      endpoint: http://k8s-basic-diagnosis-mcp:8081/mcp
+    - name: sonatype-iq-mcp
+      kind: api
+      endpoint: http://sonatype-iq-mcp:8081/mcp
+    - name: sonatype-nexus-mcp
+      kind: api
+      endpoint: http://sonatype-nexus-mcp:8081/mcp
+    - name: clickhouse-mcp_platdev
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platdev/mcp
+      strip_meta: false
+    - name: clickhouse-mcp_platsit
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platsit/mcp
+      strip_meta: false
+    - name: clickhouse-mcp_platuat
+      kind: api
+      endpoint: http://mock-business-customer-api-service:8080/clickhouse/platuat/mcp
+      strip_meta: false
+    - name: cloud-command
+      kind: command
+      timeout: 5s
+      file_max_bytes: 1048576
+      permissions:
+        prefix_envs: [KUBE_LOG_LEVEL]
+        allow:
+          - "Bash(gcloud version)"
+          - "Bash(gcloud logging read *)"
+          - "Bash(gcloud alpha bq query *)"
+          - "Bash(gcloud storage cat *)"
+          - "Bash(gcloud storage cp *)"
+    # Compose tests exercise the denial path. S01 grants a scoped real kubectl on its Relay Server.
+    - name: command-exec
+      kind: command
+      timeout: 5s
+      permissions:
+        allow: []
+    - name: flink-lifecycle
+      kind: command
+      timeout: 5s
+      permissions:
+        allow: []
   bridge:
     poll_interval: 25ms

@@ -13,7 +13,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: server
-          image: {{ required "select image from verifier/context.py" .Values.image | quote }}
+          image: {{ required "select image from verifiers/context.py" .Values.image | quote }}
           imagePullPolicy: Never
           ports: [{name: http, containerPort: 8080}]
           readinessProbe:

@@ -29,7 +29,8 @@ struct CatalogSpec {
     tlss: Vec<Profile<TlsSpec>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     auths: Vec<Profile<BackendAuth>>,
-    services: Vec<BackendSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backends: Vec<BackendSpec>,
 }
 
 #[derive(Serialize)]
@@ -50,12 +51,6 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Profile<T> {
             settings: serde_json::from_value(Value::Object(fields))
                 .map_err(serde::de::Error::custom)?,
         })
-    }
-}
-
-impl BackendCatalog {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.services.is_empty() && self.tlss.is_empty() && self.auths.is_empty()
     }
 }
 
@@ -118,7 +113,7 @@ impl TryFrom<CatalogSpec> for BackendCatalog {
         )?;
         let auths = profile_index(spec.auths, "auth")?;
         let services = spec
-            .services
+            .backends
             .into_iter()
             .map(|mut service| {
                 ensure!(
@@ -172,7 +167,7 @@ impl From<BackendCatalog> for CatalogSpec {
                 .into_iter()
                 .map(|(name, settings)| Profile { name, settings })
                 .collect(),
-            services,
+            backends: services,
         }
     }
 }
