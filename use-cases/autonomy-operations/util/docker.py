@@ -1,9 +1,10 @@
 """Docker and Compose operations on the existing Colima context."""
 
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
-from secrets import token_hex
+from secrets import token_bytes, token_hex
 import subprocess
 
 from verifiers.context import E2EImagesDefinitions
@@ -13,6 +14,7 @@ class Docker:
     context = os.getenv("MCPBROKER_E2E_DOCKER_CONTEXT", "colima")
     command = ("docker", "--context", context)
     fixture_relay_psk = token_hex(32)
+    fixture_master_key = b64encode(token_bytes(32)).decode()
 
     @classmethod
     def run(cls, *args, check=True, text=False, timeout=20):
@@ -42,7 +44,8 @@ class Docker:
         return subprocess.run(
             [*cls.command, "compose", "--project-name", project, *files, *arguments],
             cwd=case, check=False, timeout=timeout,
-            env={"MCPBROKER_E2E_RELAY_PSK": cls.fixture_relay_psk, **os.environ, **E2EImagesDefinitions.compose_environment()},
+            env={"MCPBROKER_E2E_RELAY_PSK": cls.fixture_relay_psk, "MCPBROKER_E2E_MASTER_KEY": cls.fixture_master_key,
+                 **os.environ, **E2EImagesDefinitions.compose_environment()},
         ).returncode
 
     @classmethod

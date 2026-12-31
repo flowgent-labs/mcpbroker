@@ -47,6 +47,7 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 ## Shared Examples
 
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
+Set `spec.secretRef` to the reusable VMS Secret name. For a standalone Host Broker, place `<secretRef>.env` under `broker.secret_dir`. For Kubernetes, create the matching Secrets entry in the console so reconciliation can project the dotenv file into the Broker Pod.
 Show optional settings as short comments beside the applicable configuration in each example.
 For static HTTP credentials, show `tokenRef` and `header` alongside `oidc` in the auth profile.
 For FILE PSK, show `pskSecretRef` naming the key in the VMS Secret's dotenv file.

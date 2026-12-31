@@ -6,7 +6,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Verify native binary upload, signed download and upstream session handling.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   auth:
     oidc:
       enabled: false

@@ -8,7 +8,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Diagnose FlinkDeployments and run approved lifecycle operations.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   tlss:
     - name: relay-bridge
       mode: PSK # NONE | PSK | TLS | MTLS

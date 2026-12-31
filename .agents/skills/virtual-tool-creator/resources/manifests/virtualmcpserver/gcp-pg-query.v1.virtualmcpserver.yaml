@@ -7,7 +7,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect Cloud SQL PostgreSQL through a BigQuery connection.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   tlss:
     - name: relay-bridge
       mode: PSK # NONE | PSK | TLS | MTLS

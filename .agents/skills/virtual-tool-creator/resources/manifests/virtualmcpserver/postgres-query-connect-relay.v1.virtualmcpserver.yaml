@@ -5,7 +5,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   tlss:
     - name: relay-bridge
       mode: MTLS  # NONE | TLS | MTLS

@@ -5,7 +5,7 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   tlss:
     - name: relay-bridge
       mode: NONE  # NONE | TLS | MTLS

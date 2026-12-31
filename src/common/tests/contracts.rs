@@ -8,7 +8,7 @@ use mcpbroker_common::{
 use serde_json::json;
 
 #[test]
-fn catalog_virtual_tools_describe_their_operations() {
+fn catalog_examples_name_their_secrets_and_describe_virtual_tools() {
     let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.agents/skills/virtual-tool-creator/resources/manifests/virtualmcpserver");
     for entry in std::fs::read_dir(catalog).unwrap() {
@@ -22,6 +22,13 @@ fn catalog_virtual_tools_describe_their_operations() {
         let mut document: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         document.apply_merge().unwrap();
+        let reference = document["spec"]["secretRef"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}: expected spec.secretRef", path.display()));
+        Config::default()
+            .broker
+            .secret_path(reference)
+            .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
         if let Some(tools) = document["spec"]["virtualTools"].as_sequence() {
             for tool in tools {
                 assert!(

@@ -10,6 +10,7 @@ services:
       MCPBROKER__BROKER__IMPORT_MANIFESTS_ON_START: "false"
       MCPBROKER__BROKER__ALLOW_LOCAL_COMMANDS: "false"
       BROKER__DEPLOY__DOMAIN: ""
+      BROKER__MASTER_KEY: ${MCPBROKER_E2E_MASTER_KEY:-}
       MCPBROKER__BROKER__WEB_ROOT: /opt/mcpbroker/web/dist
       MCPBROKER__BROKER__ALLOWED_UPSTREAM_HOSTS: "[mock-business-customer-api-service, keycloak, mcpbroker-relay-bridge]"
       MCPBROKER__BROKER__AUTH__OIDC__ENABLED: "true"

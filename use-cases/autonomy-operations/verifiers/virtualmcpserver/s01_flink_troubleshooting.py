@@ -141,8 +141,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         chart = self.release.case.parents[1] / "deploy/helm/mcpbroker"
         repository, tag = self.broker_image.rsplit(":", 1)
         self.gateway_class = os.getenv("MCP_BROKER_E2E_GATEWAY_CLASS", self.release.prefix)
-        workload_secret = "broker-workload-secrets"
-        signing_key_ref = "MCPBROKER_ARTIFACT_SIGNING_KEY"
+        api_secret = "broker-api-master-key"
+        master_key = b64encode(secrets.token_bytes(32)).decode()
         certificate_dir = self.release.work / "gateway-tls"
         certificate_dir.mkdir()
         self.gateway_ca, _, _, _ = TlsFixture.create(certificate_dir, client_auth=False, dns_names=[self.hostname])
@@ -153,8 +153,8 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                            "tls.key": (certificate_dir / "key.pem").read_text()},
         })
         self.release.apply({
-            "apiVersion": "v1", "kind": "Secret", "metadata": {"name": workload_secret},
-            "stringData": {signing_key_ref: secrets.token_hex(32), "RELAY_PSK": self.relay_psk},
+            "apiVersion": "v1", "kind": "Secret", "metadata": {"name": api_secret},
+            "stringData": {"env": f"BROKER__MASTER_KEY={master_key}\n"},
         }, {
             "apiVersion": "gateway.envoyproxy.io/v1alpha1", "kind": "EnvoyProxy",
             "metadata": {"name": "internal-broker-gateway"},
@@ -164,7 +164,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         })
         settings = self.release.work / "broker-values.json"
         settings.write_text(json.dumps({
-            "secrets": {"kubernetes": {"workloadSecretName": workload_secret}},
+            "secrets": {"kubernetes": {"apiSecretName": api_secret}},
             "gateway": {"parametersRef": {"group": "gateway.envoyproxy.io", "kind": "EnvoyProxy",
                                           "name": "internal-broker-gateway"}},
             "mcpbroker": {"config": {
@@ -177,7 +177,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                 "broker": {
                     "allowed_upstream_hosts": [self.bridge_host],
                     "deploy": {"kubernetes": {"workload_prefix": self.release.prefix}},
-                    "artifacts": {"directory": "/workspace/.cache/artifacts", "secret_ref": signing_key_ref},
+                    "artifacts": {"directory": "/workspace/.cache/artifacts", "secret_ref": "MCPBROKER_ARTIFACT_SIGNING_KEY"},
                 },
             }},
         }))
@@ -346,10 +346,17 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
 
     def _register(self):
         catalog = self.deployments / "mcpbroker-api/config/manifests/mcpserver"
+        api = self.release.start_forward(f"service/{self.release.workload('api')}", 8081)
+        credentials = {"RELAY_PSK": self.relay_psk, "MCPBROKER_ARTIFACT_SIGNING_KEY": secrets.token_hex(32)}
+        registered = set()
         for name in ("gcp-log-query", "k8s-flink-diagnosis"):
             file = catalog / f"{name}.v1.virtualmcpserver.yaml"
             resource = yaml.safe_load(file.read_text())
             spec = resource["spec"]
+            reference = spec["secretRef"]
+            if reference not in registered:
+                Http.request(f"{api}/api/secrets", {"name": reference, "values": credentials}, expected=201)
+                registered.add(reference)
             for backend in spec["backends"]:
                 if backend["kind"] == "relay":
                     backend["tunnel"]["endpoint"] = f"http://{self.bridge_host}:8080/"
@@ -392,9 +399,13 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             assert container["command"] == ["mcpbroker"]
             assert container["args"] == ["broker", "-f", "/etc/mcpbroker-instance/manifest.yaml",
                                          "--config", "/etc/mcpbroker-instance/config.yaml"]
+            mount = next(volume for volume in container["volumeMounts"] if volume["name"] == "credentials")
+            assert mount["readOnly"] and mount["subPath"] == "credentials.env"
+            assert mount["mountPath"] == f"/run/secrets/mcpbroker/broker/{reference}.env", mount
             (self.context.evidence / f"controller-{resource_name}.json").write_text(json.dumps({
                 "uid": metadata["uid"], "generation": metadata["generation"], "endpoint": status["endpoint"],
                 "deployment": workload, "command": container["command"] + container["args"],
+                "secretRef": reference, "credentialMount": mount["mountPath"],
             }, indent=2) + "\n")
             if name != "gcp-log-query":
                 continue

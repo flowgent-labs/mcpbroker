@@ -17,6 +17,12 @@ class E2ES29NativeFileTransferVerifier(BaseVerifier):
         name = manifest.name.removesuffix(".v1.virtualmcpserver.yaml")
         self.token = Http.access_token(context.idp)
         self.catalog_url = context.api + "/servers"
+        line, = (line for line in self.manifest.decode().splitlines() if line.startswith("  secretRef: "))
+        secret = line.removeprefix("  secretRef: ").split("#", 1)[0].strip()
+        secrets_url = context.api + "/secrets"
+        if not any(entry["name"] == secret for entry in Http.request(secrets_url, token=self.token)):
+            Http.request(secrets_url, {"name": secret, "values": {"BROKER__TFS__MAX_BYTES": "32"}},
+                         token=self.token, expected=201)
         self.apply_headers = {"Content-Type": "application/yaml", "Authorization": "Bearer " + self.token}
         self.resource_url = f"{context.api}/servers/{name}"
         self.created = False

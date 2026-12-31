@@ -4,6 +4,7 @@ x-broker-environment: &broker-environment
   MCPBROKER__BROKER__ARTIFACTS__SECRET_REF: MCPBROKER_ARTIFACT_SIGNING_KEY
   MCPBROKER__RELAYER: "{}"
   BROKER__MANIFESTS_DIR: /tmp/openapi
+  BROKER__SECRET_DIR: /tmp/mcpbroker-vms-secrets
   MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
   RELAY_PSK: ${MCPBROKER_E2E_RELAY_PSK:-}
 
@@ -52,6 +53,14 @@ x-broker-fixture: &broker-fixture
         EOF
                 ;;
         esac
+        secret_name=$$(sed -n 's/^  secretRef: \([a-z0-9-][a-z0-9-]*\).*/\1/p' "$$manifest")
+        test -n "$$secret_name"
+        umask 077
+        mkdir -p "$$BROKER__SECRET_DIR"
+        printf '%s\n' "RELAY_PSK=$$RELAY_PSK" "SONAR_OIDC_SECRET=$${SONAR_OIDC_SECRET:-}" \
+            "MCPBROKER_ARTIFACT_SIGNING_KEY=$$MCPBROKER_ARTIFACT_SIGNING_KEY" \
+            > "$$BROKER__SECRET_DIR/$$secret_name.env"
+        unset RELAY_PSK SONAR_OIDC_SECRET MCPBROKER_ARTIFACT_SIGNING_KEY
         exec mcpbroker -c /fixtures/mcpbroker.yaml broker -f "$$manifest"
   volumes:
     - &broker-config ./config/mcpbroker.yaml:/fixtures/mcpbroker.yaml:ro
