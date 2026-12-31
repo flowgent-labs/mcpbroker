@@ -22,7 +22,11 @@ class CanonicalVmsVerifier(BaseVerifier):
     def init(self, context):
         path = self.catalog / f"{self.manifest_name}.v1.virtualmcpserver.yaml"
         resource = yaml.safe_load(path.read_text())
-        credentials = self.configure(resource["spec"])
+        spec = resource["spec"]
+        credentials = self.configure(spec)
+        if spec.get("secretRef") and not credentials:
+            # Anonymous backends still need a populated bundle when the VMS names one.
+            credentials = {"BROKER__PROTOCOL__NAMESPACE_SEPARATOR": "__"}
         broker = ManagedVms(context, self.release, self.image,
                             broker_settings={"manifests_dir": str(self.catalog), **self.broker_settings()})
         self.endpoint = self.step("Reconcile the canonical VMS into an independent Broker Deployment",
