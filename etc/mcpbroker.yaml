@@ -91,34 +91,46 @@ storage:
     idle_timeout: 10m
     validate_on_acquire: true
 
+controller:
+  namespace: mcpbroker-server
+  watch_namespaces: []  # Empty watches all namespaces.
+  reconcile:
+    resync_interval: 5m
+    max_concurrent_reconciles: 8
+    retry_backoff: 5s
+    startup_timeout_seconds: 30
+  leader_election:
+    enabled: true
+    lease_duration: 15s
+  health:
+    bind: "127.0.0.1:8082"
+    liveness_path: /healthz
+    readiness_path: /readyz
+
 broker:
   # Inject the Base64-encoded 32-byte master key with BROKER__MASTER_KEY.
   master_key: ""
-  secret_mount_dir: /run/secrets/mcpbroker/broker
+  secret_dir: /run/secrets/mcpbroker/broker
   manifests_dir: etc/manifests/mcpserver  # VirtualMCPServer files and their referenced OpenAPI schemas.
   protocol:
     namespace_separator: "__"  # Shared by Broker and Relay when routing namespaced MCP calls.
   deploy:
-    allowed_modes: [host]
-    state_dir: data/workloads
-    startup_timeout_seconds: 30
-    workload_env: []
+    mode: host  # host | docker | kubernetes
+    domain: mcp.company.com
+    host:
+      port_range: "18000-18999"
+    docker:
+      image: mcpbroker/mcpbroker:latest
+    kubernetes:
+      ingress: nginx  # envoy | nginx | none
+      kube_auth: ""  # In-cluster credentials, kubeconfig file, or service-account directory.
+      image: mcpbroker/mcpbroker:latest
 
 relayer:
-  transport:
-    type: FILE  # FILE | CONNECT
-    file: # File-based queue.
-      secret_ref: ""  # Empty uses MCP_RELAY_QUEUE_KEY or the host-generated workspace key file.
-      poll_interval: 500ms
-      mbox_vm_path: "/workspace/.cache"  # Absolute mailbox path inside the VM mount.
-      mbox_host_path: 'C:\workspace\my-projects\.cache'  # Absolute mailbox path on the host.
-    connect: # Standard HTTP CONNECT.
-      listen: "127.0.0.1:8081"  # Used when transport.type is CONNECT.
-      timeout: 60s
   backends:
     # Dynamic destinations from tunnel requests are disabled by default.
     allow_dynamic_service_routing: false
-    static_services:
+    services:
       # Enable forwarding by adding a named backend.
       # - name: sonarqube
       #   kind: api
@@ -184,7 +196,7 @@ relayer:
   bridge:
     listen: '127.0.0.1:8080'
     timeout: 60s
-    poll_interval: 500ms  # Omit to inherit transport.file.poll_interval.
+    poll_interval: 500ms
   heartbeat:
     api_url: ""  # Base URL of the management API. An empty URL disables registration.
     secret_ref: ""

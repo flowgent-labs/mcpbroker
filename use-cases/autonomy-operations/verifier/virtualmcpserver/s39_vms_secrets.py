@@ -1,7 +1,7 @@
 """Verify encrypted console secrets and single-file delivery in each Broker runtime."""
 
 from base64 import b64encode
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -17,6 +17,9 @@ from verifier.context import BaseVerifier, BrowserSession, E2EImagesDefinitions,
 from util.docker import Docker
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
+
+
+from util.backend_catalog import BackendCatalog
 
 
 class ProtectedEndpoint(BaseHTTPRequestHandler):
@@ -56,6 +59,13 @@ class E2ES39VmsSecretsVerifier(BaseVerifier):
         self.token = token_hex(24)
         self.mount = self.release.work / "mount" / f"{self.reference}.env"
         self.database = self.release.work / "api.sqlite"
+        schemas = self.release.work / "openapi"
+        schemas.mkdir()
+        (schemas / "credential-probe.json").write_text(json.dumps({
+            "openapi": "3.0.3", "info": {"title": "Credential probe", "version": "1"},
+            "paths": {"/probe": {"get": {"operationId": "get_probe",
+                                         "responses": {"200": {"description": "Authenticated"}}}}},
+        }))
         upstream = self.release.stack.enter_context(ThreadingHTTPServer(("0.0.0.0", 0), ProtectedEndpoint))
         upstream.cookie = f"session={self.token}"
         Thread(target=upstream.serve_forever, daemon=True).start()
@@ -73,28 +83,29 @@ class E2ES39VmsSecretsVerifier(BaseVerifier):
         api_port = Host.available_port()
         self.api = f"http://127.0.0.1:{api_port}"
         config = self.release.work / "config.json"
-        config.write_text(json.dumps({
+        self.api_config = {
             "server": {"api": {"bind": f"127.0.0.1:{api_port}", "write_timeout": "320s"}},
             "storage": {"sqlite": {"url": f"sqlite://{self.database}"}},
+            "controller": {"namespace": self.release.namespace, "watch_namespaces": [self.release.namespace],
+                           "api_url": self.api, "request_timeout_seconds": 330,
+                           "health": {"bind": f"127.0.0.1:{Host.available_port()}"},
+                           "reconcile": {"resync_interval": "3s", "startup_timeout_seconds": 300}},
             "broker": {
                 "import_manifests_on_start": False, "web_root": str(web_root),
-                "secret_mount_dir": str(self.mount.parent),
-                "deploy": {"namespace": self.release.namespace, "image": self.image,
-                           "allowed_modes": ["host", "docker", "k8s_envoy"],
-                           "docker_publish_ip": "127.0.0.1", "docker_endpoint_host": "127.0.0.1",
-                           "state_dir": str(self.release.work / "workloads"),
-                           "kubernetes_workload_prefix": self.prefix, "startup_timeout_seconds": 300},
-                "controller": {"namespace": self.release.namespace, "api_url": self.api,
-                               "request_timeout_seconds": 330, "reconcile_interval_seconds": 3},
+                "secret_dir": str(self.mount.parent), "manifests_dir": str(schemas),
+                "deploy": {"mode": "kubernetes", "docker": {"image": self.image},
+                           "kubernetes": {"image": self.image, "ingress": "none",
+                                          "kube_auth": Kubernetes.kubeconfig(), "workload_prefix": self.prefix}},
             },
-        }))
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("MCPBROKER__", "BROKER__"))}
-        env["BROKER__MASTER_KEY"] = b64encode(token_bytes(32)).decode()
+        }
+        config.write_text(json.dumps(self.api_config))
+        self.environment = {key: value for key, value in os.environ.items()
+                            if not key.startswith(("MCPBROKER__", "BROKER__"))}
+        self.environment["BROKER__MASTER_KEY"] = b64encode(token_bytes(32)).decode()
         for role, port in (("api", api_port), ("controller", None)):
             log = self.release.stack.enter_context((context.evidence / f"{role}.log").open("w"))
             self.release.stack.enter_context(Host.service(
-                [self.binary, "-c", config, role], port, cwd=self.release.work, env=env, log=log,
+                [self.binary, "-c", config, role], port, cwd=self.release.work, env=self.environment, log=log,
             ))
 
     def init(self, context):
@@ -116,31 +127,34 @@ class E2ES39VmsSecretsVerifier(BaseVerifier):
             envelope, = db.execute("SELECT value_encrypted FROM vms_secret_kv WHERE key = 'PROBE_TOKEN'").fetchone()
             assert self.token.encode() not in envelope
 
-    def manifest(self, name, mode, host):
+    def manifest(self, name, host):
         return {"apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
-                "spec": {"deployment": mode, "secretRef": self.reference, "backends": {
-                    "auths": {"probe": {"static": {"tokenEnv": "PROBE_TOKEN", "header": "Cookie"}}},
-                    "static_services": [{"name": "default", "kind": "api", "authRef": "probe",
-                    "api": {"endpoint": f"http://{host}:{self.upstream_port}", "openapi": {"openapi": "3.0.3", "info": {"title": "Credential probe", "version": "1"},
-                                "paths": {"/probe": {"get": {"operationId": "get_probe",
-                                            "responses": {"200": {"description": "Authenticated"}}}}}}},
-                }]}}}
+                "spec": {"secretRef": self.reference, "backends": BackendCatalog.from_services([
+                    {"name": "default", "kind": "api",
+                     "api": {"endpoint": f"http://{host}:{self.upstream_port}",
+                             "openapiRef": "credential-probe"},
+                     "auth": {"static": {"tokenRef": "PROBE_TOKEN", "header": "Cookie"}}}
+                ])}}
 
     def execute(self, context):
         for mode, host in (("host", "127.0.0.1"), ("docker", self.node_host)):
-            name = self.prefix + "-" + mode
-            self.created.append(name)
-            record = Http.request(self.api + "/api/servers", self.manifest(name, mode, host), expected=201)
-            self.verify(record["endpoint"])
-            if mode == "docker":
-                mounts = json.loads(Docker.run("inspect", "mcpbroker-" + name,
-                                                "--format", "{{json .Mounts}}", text=True).stdout)
-                assert any(mount["Destination"] == str(self.mount) and not mount["RW"] for mount in mounts), mounts
-            else:
-                assert "PROBE_TOKEN=" in self.mount.read_text()
+            with self.deployment_api(mode, context) as api:
+                name = self.prefix + "-" + mode
+                record = Http.request(api + "/api/servers", self.manifest(name, host), expected=201)
+                try:
+                    assert record["native_tools"] == 1, record
+                    self.verify(record["endpoint"])
+                    if mode == "docker":
+                        mounts = json.loads(Docker.run("inspect", "mcpbroker-" + name,
+                                                       "--format", "{{json .Mounts}}", text=True).stdout)
+                        assert any(mount["Destination"] == str(self.mount) and not mount["RW"] for mount in mounts), mounts
+                    else:
+                        assert "PROBE_TOKEN=" in self.mount.read_text()
+                finally:
+                    Http.request(f"{api}/api/servers/{name}", method="DELETE", expected=204)
         name = "probe"
         workload = f"{self.prefix}-{name}"
-        self.release.apply(self.manifest(name, "k8s_envoy", self.node_host))
+        self.release.apply(self.manifest(name, self.node_host))
         try:
             self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{name}",
                              "--timeout=350s", timeout=360)
@@ -158,11 +172,23 @@ class E2ES39VmsSecretsVerifier(BaseVerifier):
         keys = self.release.cmd("get", "secret", volume["secret"]["secretName"],
                                 "-o", 'go-template={{range $key,$unused := .data}}{{$key}}{{end}}')
         assert keys == "credentials.env", keys
+        assert Http.request(f"{self.api}/api/servers/{name}")["native_tools"] == 1
         self.verify(self.release.start_forward(f"deployment/{workload}", 8081) + "/mcp")
         (context.evidence / "secret-delivery.json").write_text(json.dumps({
             "console_created": True, "encrypted_at_rest": True, "credential_effective": ["host", "docker", "kubernetes"],
             "dotenv_array_override": True, "mount": str(self.mount),
         }, indent=2))
+
+    @contextmanager
+    def deployment_api(self, mode, context):
+        port = Host.available_port()
+        env = {**self.environment, "SERVER__API__BIND": f"127.0.0.1:{port}", "BROKER__DEPLOY__MODE": mode}
+        if mode == "docker":
+            env["DOCKER_HOST"] = Docker.socket()
+        with (context.evidence / f"api-{mode}.log").open("w") as log:
+            with Host.service([self.binary, "--config", self.release.work / "config.json", "api"],
+                              port, cwd=self.release.work, env=env, log=log):
+                yield f"http://127.0.0.1:{port}"
 
     def verify(self, endpoint):
         wire = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

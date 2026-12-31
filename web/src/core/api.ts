@@ -1,4 +1,4 @@
-export type Deployment = 'host' | 'docker' | 'k8s_envoy'
+export type Deployment = 'host' | 'docker' | 'kubernetes'
 
 export interface Oidc {
   enabled: boolean
@@ -18,7 +18,7 @@ export interface Performance {
 export interface Settings {
   mode: 'local' | 'online'
   oidc: Oidc
-  deploymentModes: Deployment[]
+  deploymentMode: Deployment
   authguardRemote: string
   authguardIntegration: boolean
   authguardBrowserSession: boolean
@@ -63,5 +63,5 @@ export function api(token?: string, onUnauthorized?: () => void): RequestApi {
 export const modes: Record<Deployment, { label: string; description: string }> = {
   host: { label: 'Host', description: 'Host process' },
   docker: { label: 'Docker', description: 'Docker container' },
-  k8s_envoy: { label: 'K8S-Envoy', description: 'Kubernetes with Envoy Gateway' },
+  kubernetes: { label: 'Kubernetes', description: 'Kubernetes workload' },
 }

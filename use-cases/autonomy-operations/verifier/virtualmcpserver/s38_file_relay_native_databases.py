@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 import yaml
 
 from util.file_relay_evidence import FileRelayEvidence
+from util.relay import FileRelayBridge, RelayManifest
+from util.backend_catalog import BackendCatalog
+from util.managed_vms import ManagedVms
 from verifier.context import E2EImagesDefinitions, Mcp
 from util.host import Host
 from util.kubernetes import Kubernetes
@@ -44,14 +47,13 @@ class E2ES38FileRelayNativeDatabasesVerifier(DatabaseFixtureVerifier):
         ))
         manifest, credentials = self.clickhouse_manifest(forward)
         relay, tls = FileRelayEvidence.require_psk(manifest)
-        self.broker_psk_env = tls["pskSecretEnv"]
+        self.broker_psk_env = tls["pskSecretRef"]
         vm_path = urlsplit(relay["tunnel"]["endpoint"]).path
         self.mailbox = self.release.work / PurePosixPath(vm_path).name
         self.mailbox.mkdir(mode=0o700)
-        vm_file = {"mbox_vm_path": vm_path, "poll_interval": "15ms",
-                   "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
-        self.start_host_relay(vm_file, context)
-        self.deploy_broker(manifest, credentials, vm_file)
+        self.start_host_relay(vm_path, context)
+        self.step("Reconcile the native ClickHouse VMS into a Broker Deployment",
+                  self.deploy_broker, context, manifest, credentials, relay, vm_path)
 
     def seed_clickhouse(self):
         self.release.cmd("exec", "-i", "deployment/clickhouse", "--", "sh", "-ec",
@@ -68,11 +70,11 @@ GRANT SELECT ON {self.database}.{self.table} TO mcp_reader;
         manifest = yaml.safe_load((self.catalog / "clickhouse-native-query-file-relay.v1.virtualmcpserver.yaml").read_text())
         credentials = {}
         catalog = manifest["spec"]["backends"]
-        for backend in catalog["static_services"]:
+        for backend in catalog["services"]:
             if backend["kind"] == "database":
                 backend["database"]["endpoint"] = f"tcp://127.0.0.1:{port}"
                 backend["database"]["database"] = self.database
-                credentials[catalog["auths"][backend["authRef"]]["passwordRef"]] = self.passwords["clickhouse"]
+                credentials[BackendCatalog.profile(catalog, backend, "auth")["passwordRef"]] = self.passwords["clickhouse"]
         for tool in manifest["spec"]["virtualTools"]:
             tool["inputSchema"]["properties"]["table_name"]["enum"] = [self.table]
             for step in tool["pipeline"]:
@@ -84,88 +86,40 @@ GRANT SELECT ON {self.database}.{self.table} TO mcp_reader;
                     spec["allowedTables"] = [f"{self.database}.{self.table}"]
         return manifest, credentials
 
-    def start_host_relay(self, vm_file, context):
+    def start_host_relay(self, vm_path, context):
         config = self.release.work / "tcp-relay.json"
         self.relay_config = config
         port = Host.available_port()
         config.write_text(json.dumps({
             "logging": {"mode": "JSON", "level": "info,mcpbroker_relay::transport::file_queue::stream=debug"},
             "mgmt": {"enabled": True, "host": "127.0.0.1", "port": port},
-            "relayer": {"backends": {"allow_dynamic_service_routing": True, "static_services": []}, "transport": {
-                "type": "FILE", "file": {**vm_file, "mbox_host_path": str(self.mailbox)},
-            }},
+            "relayer": {"backends": {"allow_dynamic_service_routing": True, "services": []},
+                        "bridge": {"poll_interval": "25ms"}},
         }))
+        relay_manifest = RelayManifest.file(config, "file://" + vm_path)
         self.server_log = context.evidence / "native-file-relay-server.log"
         log = self.release.stack.enter_context(self.server_log.open("w"))
         env = self.relay_environment = {key: value for key, value in os.environ.items()
                                         if not key.startswith("MCPBROKER__") and key != "MCP_RELAY_QUEUE_KEY"}
         env["relay-file-psk"] = self.relay_psk
         self.release.stack.enter_context(Host.service(
-            [self.binary, "-c", config, "relay", "--server"], port, env=env, log=log, cwd=self.release.work,
+            [self.binary, "-c", config, "relay", "--server", "-f", relay_manifest, "--mailbox-path", self.mailbox], port, env=env, log=log, cwd=self.release.work,
         ))
 
-    def container(self, role, args, port):
-        return {"name": role, "image": self.image, "imagePullPolicy": "Never", "args": args,
-                "readinessProbe": {"httpGet": {"path": "/healthz", "port": port}, "periodSeconds": 1}}
-
-    def deploy_broker(self, manifest, credentials, vm_file):
-        name = "native-file-brokers"
-        labels = {"app": name}
-        config = {"bridge.json": json.dumps({"relayer": {
-            "transport": {"type": "FILE", "file": vm_file},
-            "bridge": {"listen": "0.0.0.0:8080", "timeout": "15s"},
-        }, "logging": {"level": "info,mcpbroker_relay::transport::file_queue::stream=debug"}})}
-        mounts = [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True}]
-        bridge = self.container("bridge", ["-c", "/etc/fixture/bridge.json", "relay", "--bridge"], 8080)
-        mailbox = {"name": "mailbox", "mountPath": vm_file["mbox_vm_path"]}
-        bridge["volumeMounts"] = [*mounts, mailbox,
-                                  {"name": "relay-psk", "mountPath": "/var/run/secrets/mcpbroker/relay-file-psk",
-                                   "readOnly": True}]
-        containers = [bridge]
-        port = 8081
-        config["broker.json"] = json.dumps({
-            "server": {"broker": {"bind": f"0.0.0.0:{port}"}},
-            "logging": {"level": "info,mcpbroker_runtime::pipeline::database::relay=debug"},
-        })
-        manifest["spec"]["secretRef"] = name
-        config["manifest.json"] = json.dumps(manifest)
-        broker = self.container("broker", ["-c", "/etc/fixture/broker.json", "broker", "--manifest",
-                                           "/etc/fixture/manifest.json"], port)
-        broker["volumeMounts"] = [*mounts, {**mailbox, "readOnly": True}, {
-            "name": "credentials", "mountPath": f"/run/secrets/mcpbroker/broker/{name}.env",
-            "subPath": "credentials.env", "readOnly": True,
-        }]
-        containers.append(broker)
-        dotenv = "".join(f"{key}={value}\n" for key, value in {**credentials, self.broker_psk_env: self.relay_psk}.items())
-        self.release.apply(
-            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": config},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name}, "stringData": {"credentials.env": dotenv}},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
-             "stringData": {"key": self.relay_psk}},
-            {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name},
-             "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Egress"]}},
-            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
-             "spec": {"selector": labels, "ports": [{"port": port}]}},
-            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
-             "spec": {"selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": {
-                 "automountServiceAccountToken": False,
-                 "securityContext": {"runAsUser": os.getuid(), "runAsGroup": os.getgid()},
-                 "containers": containers,
-                 "volumes": [{"name": "config", "configMap": {"name": name}},
-                             {"name": "mailbox", "hostPath": {"path": str(self.mailbox), "type": "Directory"}},
-                             {"name": "relay-psk", "secret": {"secretName": "relay-file-psk"}},
-                             {"name": "credentials", "secret": {"secretName": name,
-                                 "items": [{"key": "credentials.env", "path": "credentials.env"}]}}],
-             }}}},
-        )
-        self.release.cmd("rollout", "status", f"deployment/{name}", "--timeout=240s", timeout=245)
-        self.endpoint = self.release.start_forward(f"deployment/{name}", port) + "/mcp"
+    def deploy_broker(self, context, manifest, credentials, relay, vm_path):
+        name = manifest["metadata"]["name"]
+        self.broker_workload = self.release.workload(name)
+        relay["tunnel"]["endpoint"] = FileRelayBridge.deploy(self.release, self.image, self.mailbox, vm_path, self.relay_psk, name)
+        manager = ManagedVms(context, self.release, self.image,
+                             log_level="info,mcpbroker_runtime::pipeline::database::relay=debug")
+        self.endpoint = manager.register(manifest, {**credentials, self.broker_psk_env: self.relay_psk})
+        self.cluster_endpoint = manager.cluster_endpoint(name)
 
     def execute(self, context):
         endpoint = self.endpoint
         columns = ["job_name", "status", "version_id"]
         rows = self.step("Query native ClickHouse over FILE from OpenCode and verify both rows", OpenCodeFixture.query,
-                         context, self.release, "http://native-file-brokers:8081/mcp",
+                         context, self.release, self.cluster_endpoint,
                          "e2e-clickhouse-native-query-file-relay", columns,
                          [{"job_name": "settlement", "status": "succeeded", "version_id": 9},
                           {"job_name": "reconciliation", "status": "succeeded", "version_id": 8}])
@@ -201,7 +155,7 @@ GRANT SELECT ON {self.database}.{self.table} TO mcp_reader;
         }, indent=2))
 
     def verify_queue(self):
-        command = [self.binary, "-c", self.relay_config, "console", "relay"]
+        command = [self.binary, "-c", self.relay_config, "console", "relay", "-f", self.relay_config.with_suffix(".vms.json")]
         requests = self.mailbox / "app.log"
         with subprocess.Popen([*command, "--tail", "1", requests], cwd=self.release.work,
                               env=self.relay_environment, stdout=subprocess.PIPE, bufsize=0) as follower:
@@ -224,9 +178,9 @@ GRANT SELECT ON {self.database}.{self.table} TO mcp_reader;
 
     def close(self):
         try:
-            if hasattr(self, "release") and self.steps and not self.steps[-1]["passed"]:
+            if hasattr(self, "broker_workload") and self.steps and not self.steps[-1]["passed"]:
                 with suppress(subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    logs = self.release.cmd("logs", "deployment/native-file-brokers",
+                    logs = self.release.cmd("logs", f"deployment/{self.broker_workload}",
                                             "--all-containers", "--prefix", "--tail=100", timeout=15)
                     (self.context.evidence / "native-file-brokers.log").write_text(logs)
         finally:

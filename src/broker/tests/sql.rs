@@ -36,7 +36,7 @@ kind: VirtualMCPServer
 metadata: {name: clickhouse-test}
 spec:
   backends:
-    static_services:
+    services:
       - {name: warehouse, kind: database, database: {dialect: clickhouse, host: localhost}}
 "#;
         let error = Manifest::parse(manifest).err().unwrap();
@@ -54,8 +54,11 @@ metadata: {name: sql-fixture}
 spec:
   backends:
     auths:
-      database: {mode: password, username: reader, secretRef: FIXTURE_PASSWORD}
-    static_services:
+      - name: database
+        mode: password
+        secretRef: FIXTURE_PASSWORD
+        username: reader
+    services:
       - name: database
         kind: database
         database:

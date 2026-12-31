@@ -43,7 +43,6 @@ class E2ES23GitopsResourceLifecycleVerifier(BaseVerifier):
             "kind": "VirtualMCPServer",
             "metadata": {"name": name},
             "spec": {
-                "deployment": "host",
                 "virtualTools": [{
                     "name": "revision",
                     "pipeline": [{"id": "result", "kind": "return", "spec": {"expr": json.dumps(message)}}],
@@ -68,12 +67,14 @@ class E2ES23GitopsResourceLifecycleVerifier(BaseVerifier):
         config = state / "config.yaml"
         config.write_text(json.dumps({
             "server": {"api": {"bind": listen}},
+            "controller": {"namespace": self.namespace, "watch_namespaces": [self.namespace], "api_url": self.api,
+                           "health": {"bind": f"127.0.0.1:{Host.available_port()}"},
+                           "reconcile": {"resync_interval": "2s"}},
             "broker": {
                 "import_manifests_on_start": False,
                 "allow_local_commands": False,
                 "allowed_upstream_hosts": [],
-                "controller": {"namespace": self.namespace, "api_url": self.api, "reconcile_interval_seconds": 2},
-                "deploy": {"allowed_modes": ["host"], "state_dir": str(state / "workloads")},
+                "deploy": {"mode": "host", "kubernetes": {"kube_auth": Kubernetes.kubeconfig()}},
             },
             "storage": SQLite.storage(state / ".sqlite" / "broker.db"),
         }))

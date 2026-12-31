@@ -5,7 +5,7 @@ class E2ES09Openapi2PreviewOpenapi3CreateVerifier(BaseVerifier):
     def execute(self, context):
         schema_dir = context.root / "deploy/mock-business-customer-api-service/config"
         token = Http.access_token(context.idp)
-        original = {"name": "customer-api-imported", "auth": {"oidc": {"enabled": False}}, "deployment": "host"}
+        original = {"name": "customer-api-imported", "auth": {"oidc": {"enabled": False}}}
         preview = Http.request(context.api + "/openapi/preview", {**original, "openapi": (schema_dir / "openapi2.yaml").read_text()}, token=token)
         tools = {tool["name"]: tool for tool in preview["spec"]["resolvedNativeTools"]}
         assert tools["get_ping"]["parameters"][0]["explode"] is True, preview

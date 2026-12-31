@@ -8,43 +8,44 @@ spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     tlss:
-      relay-bridge:
+      - name: relay-bridge
         mode: NONE  # NONE | TLS | MTLS
-        # certVerify: true  # TLS and MTLS only.
+        # verify: true  # TLS and MTLS only.
         # caCert: /run/certs/relay-ca.pem
         # clientCert: /run/certs/relay-client.pem  # MTLS only.
-        # clientKeyEnv: RELAY_CLIENT_KEY  # MTLS only.
-      mongo_platdev:
+        # clientKey: RELAY_CLIENT_KEY  # MTLS only.
+      - name: mongo_platdev
         mode: TLS
-        certVerify: true
+        verify: true
         # caCert: ""
         # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
+        # clientKey: ""
+        # pskSecretRef: ""  # FILE relay only.
         # serverName: ""  # Must match the target hostname.
     auths:
-      mongo_platdev: &mongo_auth
+      - &mongo_auth
+        name: mongo_platdev
         mode: password
         username: mcp_reader
         passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
         # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-      mongo_platsit:
+      - name: mongo_platsit
         <<: *mongo_auth
         passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
-      mongo_platuat:
+      - name: mongo_platuat
         <<: *mongo_auth
         passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
-      # relay-bridge:
-        # oidc:
-        #   enabled: false
-        #   discoveryUrl: ""
-        #   clientId: ""
-        #   clientSecretEnv: ""
-        #   scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
+      # - name: relay-bridge
+      #   oidc:
+      #     enabled: false
+      #     discoveryUrl: ""
+      #     clientId: ""
+      #     clientSecretRef: ""
+      #     scopes: ""
+      #   static: # Relay Bridge credentials.
+      #     tokenRef: UPSTREAM_TOKEN
+      #     header: Authorization  # Or Cookie.
+    services:
       - name: relay-bridge
         kind: relay
         tunnel:
@@ -70,16 +71,23 @@ spec:
         authRef: mongo_platdev
       - <<: *mongo_backend
         name: &mongo_platsit mongo_platsit
-        authRef: mongo_platsit
         database:
           <<: *mongo_backend_database
           endpoint: mongodb://mongo.platsit.internal:27017
+        authRef: mongo_platsit
       - <<: *mongo_backend
         name: &mongo_platuat mongo_platuat
-        authRef: mongo_platuat
         database:
           <<: *mongo_backend_database
           endpoint: mongodb://mongo.platuat.internal:27017
+        authRef: mongo_platuat
+      # - name: upstream-api
+      #   kind: api
+      #   api:
+      #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   sqlAcls:
     - name: collection_read
       expr: |

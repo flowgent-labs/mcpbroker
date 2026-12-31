@@ -54,7 +54,7 @@ spec:
             - api
           {{- with .Values.secrets.kubernetes.workloadSecretName }}
           env:
-            - name: MCPBROKER__BROKER__DEPLOY__WORKLOAD_SECRET_NAME
+            - name: BROKER__DEPLOY__KUBERNETES__WORKLOAD_SECRET_NAME
               value: {{ . | quote }}
           {{- end }}
           securityContext:

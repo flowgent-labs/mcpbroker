@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
+k8s-openapi.workspace = true
 authguard-sdk-rust.workspace = true
 chrono.workspace = true
 futures.workspace = true

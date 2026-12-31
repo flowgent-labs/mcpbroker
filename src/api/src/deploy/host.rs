@@ -7,9 +7,14 @@ use tokio::{
     sync::Mutex,
 };
 
-use mcpbroker_common::{config::Config, model::Manifest, utils::fs::write_atomic};
+use mcpbroker_common::{
+    config::Config, model::Manifest, route::vms::INVENTORY_TOKEN_ENV, utils::fs::write_atomic,
+};
 
-use super::{render, timeout, workload_name, BrokerDeployer, SecretMount};
+use super::{
+    artifact_credentials, inventory_token, read_inventory, render, timeout, workload_dir,
+    workload_name, BrokerDeployer, HostPortsExhausted, SecretMount, StartedBroker,
+};
 
 #[derive(Default)]
 pub struct HostBrokerDeployer {
@@ -36,34 +41,23 @@ impl BrokerDeployer for HostBrokerDeployer {
         manifest: &Manifest,
         config: &Config,
         secret: Option<&SecretMount>,
-    ) -> Result<String> {
+    ) -> Result<StartedBroker> {
         let name = &manifest.metadata.name;
         let mut children = self.children.lock().await;
         if let Some(workload) = children.get_mut(name) {
             if workload.child.try_wait()?.is_none() {
-                return Ok(workload.endpoint.clone());
+                return Ok(StartedBroker {
+                    endpoint: workload.endpoint.clone(),
+                    native_tools: None,
+                });
             }
             children.remove(name);
         }
         let workload = workload_name(name);
-        let dir = config.broker.deploy.state_dir.join(&workload);
+        let dir = workload_dir(&workload);
         tokio::fs::create_dir_all(&dir).await?;
         let dir = tokio::fs::canonicalize(dir).await?;
-        let binary = dir.join(if cfg!(windows) {
-            format!("{workload}.exe")
-        } else {
-            workload
-        });
-        match tokio::fs::remove_file(&binary).await {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        let executable = std::env::current_exe()?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(executable, &binary)?;
-        #[cfg(windows)]
-        tokio::fs::copy(executable, &binary).await?;
+        let binary = std::env::current_exe()?;
         let manifest_path = dir.join("manifest.yaml");
         let config_path = dir.join("config.yaml");
         let ready_path = dir.join("listen");
@@ -72,7 +66,17 @@ impl BrokerDeployer for HostBrokerDeployer {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
-        let (rendered, data) = render(manifest, config, 0, true, None)?;
+        let port = config
+            .broker
+            .deploy
+            .host
+            .ports()?
+            .find(|port| {
+                std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, *port)).is_ok()
+            })
+            .ok_or(HostPortsExhausted)?;
+        let public = config.broker.deploy.endpoint(name);
+        let (rendered, data) = render(manifest, config, port, true, public.as_deref())?;
         write_atomic(&config_path, &rendered)?;
         write_atomic(&manifest_path, &data)?;
         if let Some(secret) = secret {
@@ -102,19 +106,18 @@ impl BrokerDeployer for HostBrokerDeployer {
                 ]
                 .iter()
                 .any(|base| key.eq_ignore_ascii_case(base))
-                    || config
-                        .broker
-                        .deploy
-                        .workload_env
-                        .iter()
-                        .any(|name| key == name.as_str())
             }));
 
+        let token = inventory_token(manifest);
+        if let Some(token) = &token {
+            command.env(INVENTORY_TOKEN_ENV, token);
+        }
         command
-            .args(["--config"])
-            .arg(&config_path)
-            .args(["broker", "--manifest"])
+            .envs(artifact_credentials(config)?)
+            .args(["broker", "-f"])
             .arg(&manifest_path)
+            .arg("--config")
+            .arg(&config_path)
             .env("MCP_BROKER_READY_FILE", &ready_path)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -133,6 +136,7 @@ impl BrokerDeployer for HostBrokerDeployer {
         .await
         .context("broker subprocess readiness timed out")??;
         let endpoint = format!("http://{listen}/mcp");
+        let native_tools = read_inventory(&endpoint, token.as_deref()).await?;
         children.insert(
             name.clone(),
             HostWorkload {
@@ -140,7 +144,10 @@ impl BrokerDeployer for HostBrokerDeployer {
                 endpoint: endpoint.clone(),
             },
         );
-        Ok(endpoint)
+        Ok(StartedBroker {
+            endpoint,
+            native_tools,
+        })
     }
 
     async fn stop(&self, name: &str, _config: &Config) -> Result<()> {

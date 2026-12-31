@@ -19,7 +19,6 @@ use super::{
     pipeline::{validate_hops, validate_pipeline, Step, StepKind, VirtualTool},
     tool::{NativeTool, NativeToolExpose, NativeToolGroup},
     upstream::{url, Upstream},
-    BackendCatalog,
 };
 
 macro_rules! resource_version {
@@ -61,7 +60,6 @@ pub struct Metadata {
 pub struct ManifestSpec {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
-    pub deployment: DeploymentMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,8 +67,8 @@ pub struct ManifestSpec {
     pub auth: Option<AuthConfig>,
     #[serde(with = "super::manifest_case")]
     pub performance: Performance,
-    #[serde(skip_serializing_if = "BackendCatalog::is_empty")]
-    pub backends: BackendCatalog,
+    #[serde(skip_serializing_if = "super::BackendCatalog::is_empty")]
+    pub backends: super::BackendCatalog,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sql_acls: Vec<Acl>,
     #[serde(rename = "nativeTools", skip_serializing_if = "Option::is_none")]
@@ -93,7 +91,7 @@ impl ManifestSpec {
             && self.native_tool_groups.as_ref().map_or_else(
                 || {
                     self.backend("default").is_some_and(|backend| {
-                        backend.openapi.is_some() || backend.openapi_path.is_some()
+                        backend.openapi.is_some() || backend.openapi_ref.is_some()
                     })
                 },
                 |groups| !groups.is_empty(),
@@ -139,7 +137,7 @@ pub enum DeploymentMode {
     #[default]
     Host,
     Docker,
-    K8sEnvoy,
+    Kubernetes,
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
@@ -225,7 +223,10 @@ impl Manifest {
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let mut manifest =
             Self::parse(&source).with_context(|| format!("validate {}", path.display()))?;
-        crate::openapi::resolve_manifest(&mut manifest, &crate::openapi::SchemaRoot::file(path))?;
+        crate::openapi::resolve_manifest(
+            &mut manifest,
+            &crate::openapi::SchemaRoot(path.parent().context("manifest has no parent")?),
+        )?;
         Ok(manifest)
     }
 
@@ -273,18 +274,33 @@ impl Manifest {
             self.spec.backends.len() <= 128,
             "manifest supports at most 128 backends"
         );
+        for reference in self
+            .spec
+            .backends
+            .iter()
+            .filter_map(|backend| backend.openapi_ref.as_deref())
+            .chain(
+                self.spec
+                    .native_tool_groups
+                    .iter()
+                    .flatten()
+                    .filter_map(|group| group.openapi_ref.as_deref()),
+            )
+        {
+            crate::openapi::validate_reference(reference)?;
+        }
         for backend in &self.spec.backends {
             let name = &backend.name;
             validate_backend_name(name)?;
             ensure!(backend_names.insert(name), "duplicate backend name {name}");
             ensure!(
-                (backend.openapi.is_none() && backend.openapi_path.is_none())
+                (backend.openapi.is_none() && backend.openapi_ref.is_none())
                     || backend.kind == BackendKind::Api,
                 "OpenAPI schema requires API backend {name}"
             );
             ensure!(
-                backend.openapi.is_none() || backend.openapi_path.is_none(),
-                "backend {name} must configure only one of openapi or openapi_path"
+                backend.openapi.is_none() || backend.openapi_ref.is_none(),
+                "backend {name} must configure only one of openapi or openapi_ref"
             );
             if let Some(method) = &backend.method {
                 reqwest::Method::from_bytes(method.as_bytes()).context("invalid api.method")?;
@@ -488,7 +504,7 @@ impl Manifest {
                     url(&backend.endpoint)?;
                 }
                 ensure!(
-                    backend.openapi.is_none() && backend.openapi_path.is_none(),
+                    backend.openapi.is_none() && backend.openapi_ref.is_none(),
                     "FILE API backends forward MCP calls and cannot import OpenAPI"
                 );
             } else {

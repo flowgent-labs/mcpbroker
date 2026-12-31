@@ -15,6 +15,10 @@ from util.host import Host
 
 
 class Kubernetes:
+    @staticmethod
+    def kubeconfig():
+        return os.getenv("KUBECONFIG") or str(Path.home() / ".kube" / "config")
+
     context = os.getenv("MCPBROKER_E2E_KUBE_CONTEXT", "colima")
 
     @classmethod

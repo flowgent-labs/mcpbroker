@@ -22,10 +22,17 @@ pub(crate) async fn apply(
 ) -> ApiResult<Json<AppliedResource>> {
     let actor = super::operations::actor(&request);
     let apply = payload::<ApplyResource>(&app, request).await?;
-    let resource =
-        tokio::spawn(async move { app.apply_resource(&name, apply, actor.as_deref()).await })
-            .await
-            .map_err(ApiError::internal)??;
+    let resource = tokio::spawn(async move {
+        let mut result = app.apply_resource(&name, apply, actor.as_deref()).await?;
+        if result.endpoint.is_some() {
+            if let Some(endpoint) = app.config.broker.deploy.public_endpoint(&name) {
+                result.endpoint = Some(endpoint);
+            }
+        }
+        Ok::<_, ApiError>(result)
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(Json(resource))
 }
 
@@ -44,7 +51,7 @@ pub(crate) async fn remove(
 
 async fn payload<T: DeserializeOwned>(app: &ControlPlane, request: Request) -> ApiResult<T> {
     let server = &app.config.server;
-    if let Some(scope) = &app.config.broker.controller.api_required_scope {
+    if let Some(scope) = &app.config.controller.api_required_scope {
         let permitted = request
             .extensions()
             .get::<Identity>()

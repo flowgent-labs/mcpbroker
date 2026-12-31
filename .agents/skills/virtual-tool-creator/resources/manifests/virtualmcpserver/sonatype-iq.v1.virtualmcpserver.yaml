@@ -9,27 +9,27 @@ metadata:
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    # tlss:
-      # sonatype-iq-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
+    tlss: []
+      # - name: sonatype-iq
+      #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+      #   verify: true  # CONNECT certificate verification.
+      #   caCert: ""
+      #   clientCert: ""
+      #   clientKey: ""
+      #   pskSecretRef: ""  # FILE relay only.
+      #   serverName: ""  # Must match the target hostname.
     auths:
-      sonatype-iq:
+      - name: sonatype-iq
         oidc:
           enabled: false
           # discoveryUrl: ""
           # clientId: ""
-          # clientSecretEnv: ""
+          # clientSecretRef: ""
           # scopes: ""
         # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
+        #   tokenRef: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-    static_services:
+    services:
       - name: sonatype-iq
         kind: api
         api:
@@ -37,12 +37,27 @@ spec:
         # stripMeta: true  # Strip forwarded MCP metadata.
         # method: GET  # Raw HTTP default.
         # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # openapiRef: service
+        # openapi:   # Inline OpenAPI document instead of openapiRef.
         # enableMcpSessionForward: true
         tunnelRef: local
-        # tlsRef: sonatype-iq-tls
+        # tlsRef: sonatype-iq
         authRef: sonatype-iq
+      # - name: query-database
+      #   kind: database
+      #   database:
+      #     dialect: postgres
+      #     endpoint: postgresql://db.example.com/app  # Native database connection.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+      # - name: relay-bridge
+      #   kind: relay
+      #   tunnel:
+      #     type: FILE  # Or CONNECT for an HTTP tunnel.
+      #     endpoint: file:///var/run/mcpbroker/relay/file_q
+      #   tls:
+      #     mode: NONE
   middleware:
     httpClientPool:
       large:

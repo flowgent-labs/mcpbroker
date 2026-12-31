@@ -13,6 +13,9 @@ from util.prometheus import Prometheus
 from util.relay import FileRelay
 
 
+from util.backend_catalog import BackendCatalog
+
+
 class E2ES32GrafanaDashboardVerifier(BaseVerifier):
     traffic = {"metrics-settlement": (3, 1), "metrics-audit": (1, 1)}
 
@@ -31,12 +34,11 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
                           "--set-string", f"mcpbroker.image.tag={tag}",
                           "--set", "mcpbroker.image.pullPolicy=Never",
                           "--set-string", f"secrets.kubernetes.workloadSecretName={FileRelay.workload_secret_name}",
-                          "--set", "mcpbroker.config.broker.deploy.workload_env[0]=RELAY_PSK",
                           "--set", "gateway.enabled=false",
                           "--set", "mcpbroker.config.broker.allowed_upstream_hosts[0]=" + self.bridge_host,
-                          "--set", "mcpbroker.config.broker.deploy.kubernetes_workload_prefix=" + self.release.prefix,
-                          "--set", "mcpbroker.config.broker.deploy.startup_timeout_seconds=150",
-                          "--set", "mcpbroker.config.broker.controller.request_timeout_seconds=170",
+                          "--set", "mcpbroker.config.broker.deploy.kubernetes.workload_prefix=" + self.release.prefix,
+                          "--set", "mcpbroker.config.controller.reconcile.startup_timeout_seconds=150",
+                          "--set", "mcpbroker.config.controller.request_timeout_seconds=170",
                           "--set", "mcpbroker.config.mgmt.enabled=true")
         for role in ("api", "controller"):
             self.release.cmd("rollout", "status", "deployment/" + self.release.workload(role), "--timeout=240s")
@@ -52,12 +54,11 @@ class E2ES32GrafanaDashboardVerifier(BaseVerifier):
     def manifest(self, name):
         return {
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": name},
-            "spec": {"deployment": "k8s_envoy", "backends": {
-                "tlss": {"relay": {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}}, "static_services": [
+            "spec": {"backends": BackendCatalog.from_services([
                 {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
-                 "tlsRef": "relay"},
+                 "tls": {"mode": "PSK", "pskSecretRef": "RELAY_PSK"}},
                 {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
-            ]}, "virtualTools": [{"name": "probe", "pipeline": [
+            ]), "virtualTools": [{"name": "probe", "pipeline": [
                 {"id": "result", "kind": "command", "spec": {
                     "backendRef": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
                 {"id": "done", "kind": "return", "spec": {"from": "$result", "expr": ".exit_code"}},

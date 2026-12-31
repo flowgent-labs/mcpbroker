@@ -53,13 +53,10 @@ fn example_and_configuration_match_the_public_contract() {
     );
     assert_eq!(document["server"].as_mapping().unwrap().len(), 3);
     assert_eq!(
-        document["broker"]["secret_mount_dir"].as_str(),
+        document["broker"]["secret_dir"].as_str(),
         Some("/run/secrets/mcpbroker/broker")
     );
-    assert_eq!(
-        document["broker"]["deploy"]["allowed_modes"][0].as_str(),
-        Some("host")
-    );
+    assert_eq!(document["broker"]["deploy"]["mode"].as_str(), Some("host"));
     assert_eq!(
         document["broker"]["protocol"]["namespace_separator"].as_str(),
         Some("__")
@@ -75,7 +72,16 @@ fn example_and_configuration_match_the_public_contract() {
         .collect();
     assert_eq!(
         sections,
-        ["server", "mgmt", "logging", "cache", "storage", "broker", "relayer"]
+        [
+            "server",
+            "mgmt",
+            "logging",
+            "cache",
+            "storage",
+            "controller",
+            "broker",
+            "relayer"
+        ]
     );
     let schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../etc/manifests/schema/virtualmcpserver.v1.schema.json"
@@ -135,21 +141,15 @@ fn example_and_configuration_match_the_public_contract() {
             resource.file_name().unwrap(),
             format!("{name}.v1.virtualmcpserver.yaml").as_str()
         );
-        let catalog = &document["spec"]["backends"];
-        for backend in catalog["static_services"].as_sequence().unwrap() {
-            let name = backend["name"].as_str().unwrap();
-            assert!(
-                catalog["auths"][backend["authRef"].as_str().unwrap()]["oidc"]["enabled"]
-                    .as_bool()
-                    .is_some(),
-                "{}: backend {name:?} must declare auth.oidc.enabled",
-                resource.display()
-            );
+        for backend in document["spec"]["backends"]["services"]
+            .as_sequence()
+            .unwrap()
+        {
             if backend["kind"].as_str() == Some("relay") {
                 assert_eq!(
                     backend["tunnel"]["type"].as_str(),
                     Some("FILE"),
-                    "{}: relay backend {name:?}",
+                    "{}",
                     resource.display()
                 );
             }
@@ -213,67 +213,78 @@ fn http_steps_select_a_named_backend() {
 }
 
 #[test]
-fn backend_profiles_are_resolved_and_preserved_by_name() {
+fn named_backend_tls_and_auth_round_trip() {
     let source = r#"
 apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
-metadata: {name: profiles}
+metadata: {name: inline-backends}
 spec:
   backends:
-    auths:
-      reader:
-        static: {tokenEnv: READER_TOKEN}
-      unused:
-        static: {tokenEnv: OTHER_TOKEN}
     tlss:
-      verified: {mode: TLS, certVerify: true}
-    static_services:
+      - name: first
+        mode: TLS
+        verify: true
+    auths:
+      - name: first
+        static:
+          tokenRef: READER_TOKEN
+    services:
       - name: first
         kind: api
         api: {endpoint: 'https://first.example.org'}
-        authRef: reader
-        tlsRef: verified
+        tlsRef: first
+        authRef: first
       - name: second
         kind: api
         api: {endpoint: 'https://second.example.org'}
-        authRef: reader
-        tlsRef: verified
+        tlsRef: first
+        authRef: first
 "#;
     let manifest = Manifest::parse(source).unwrap();
     let document = serde_json::to_value(&manifest).unwrap();
-    let catalog = &document["spec"]["backends"];
     assert_eq!(
-        catalog["auths"]["unused"]["static"]["tokenEnv"],
-        "OTHER_TOKEN"
+        document["spec"]["backends"]["auths"][0]["static"]["tokenRef"],
+        "READER_TOKEN"
     );
-    for service in catalog["static_services"].as_array().unwrap() {
-        let name = service["name"].as_str().unwrap();
-        assert_eq!(service["authRef"], "reader");
-        assert_eq!(service["tlsRef"], "verified");
-        assert!(service.get("auth").is_none() && service.get("tls").is_none());
-        assert!(manifest
-            .spec
-            .backend(name)
+    assert_eq!(document["spec"]["backends"]["tlss"][0]["mode"], "TLS");
+    assert_eq!(
+        document["spec"]["backends"]["tlss"]
+            .as_array()
             .unwrap()
-            .http_auth()
-            .unwrap()
-            .configured());
-    }
-    assert!(Manifest::from_resource(document).is_ok());
-    for (old, new, message) in [
-        ("tlsRef: verified", "tlsRef: missing", "unknown tlsRef"),
-        ("authRef: reader", "authRef: missing", "unknown authRef"),
+            .len(),
+        1
+    );
+    assert_eq!(
+        document["spec"]["backends"]["services"][1]["authRef"],
+        "first"
+    );
+    assert!(Manifest::from_resource(document.clone()).is_ok());
+    let mut duplicate = document.clone();
+    let profiles = duplicate["spec"]["backends"]["tlss"]
+        .as_array_mut()
+        .unwrap();
+    profiles.push(profiles[0].clone());
+    assert!(
+        format!("{:#}", Manifest::from_resource(duplicate).err().unwrap())
+            .contains("duplicate TLS profile")
+    );
+    let mut legacy = document;
+    legacy["spec"]["backends"] = legacy["spec"]["backends"]["services"].take();
+    assert!(Manifest::from_resource(legacy).is_err());
+    for (from, to) in [
+        ("tokenRef: READER_TOKEN", "tokenEnv: READER_TOKEN"),
         (
-            "tlsRef: verified",
-            "tls: {mode: TLS}",
-            "through authRef and tlsRef",
+            "tokenRef: READER_TOKEN",
+            "tokenRef: READER_TOKEN\n          token: Bearer secret",
         ),
+        ("verify: true", "cert_verify: true"),
+        ("authRef: first", "authRef: missing"),
+        ("tlsRef: first", "tlsRef: missing"),
     ] {
-        assert!(format!(
-            "{:#}",
-            Manifest::parse(&source.replace(old, new)).err().unwrap()
-        )
-        .contains(message));
+        assert!(
+            Manifest::parse(&source.replace(from, to)).is_err(),
+            "{from} -> {to}"
+        );
     }
 }
 
@@ -327,7 +338,7 @@ fn backend_transport_selects_an_explicit_route() {
         ("type: FILE", "type: unknown"),
         ("mode: PSK", "mode: TLS"),
         (
-            "        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.\n",
+            "        pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.\n",
             "",
         ),
         ("file:///workspace/.cache", "ftp://relay.example.com/"),
@@ -411,12 +422,12 @@ fn relay_tunnel_modes_require_their_own_credentials() {
 
     for (source, valid) in [
         ("{type: FILE, tls: {mode: NONE}}", true),
-        ("{type: FILE, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", true),
+        ("{type: FILE, tls: {mode: PSK, psk_secret_ref: RELAY_PSK}}", true),
         ("{type: FILE, tls: {mode: PSK}}", false),
         ("{type: FILE, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", false),
         ("{type: FILE, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem, client_key_env: CLIENT_TLS_KEY}}", false),
         ("{type: CONNECT, endpoint: http://127.0.0.1:8081, tls: {mode: NONE}}", true),
-        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: PSK, psk_secret_env: RELAY_PSK}}", false),
+        ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: PSK, psk_secret_ref: RELAY_PSK}}", false),
         ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS}}", false),
         ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: TLS, ca_cert: /certs/ca.pem}}", true),
         ("{type: CONNECT, endpoint: https://relay.example.com, tls: {mode: MTLS, ca_cert: /certs/ca.pem, client_cert: /certs/client.pem}}", false),
@@ -435,9 +446,17 @@ metadata: {name: backend-contract}
 spec:
   backends:
     tlss:
-      relay-bridge: {mode: PSK, pskSecretEnv: RELAY_PSK}
-      direct-upstream: {mode: TLS, certVerify: true, serverName: service.example.com}
-    static_services:
+      - name: relay-bridge
+        mode: PSK
+        pskSecretRef: RELAY_PSK
+      - name: direct-upstream
+        verify: true
+        mode: TLS
+        serverName: service.example.com
+    auths:
+      - name: reader
+        static: {tokenRef: READER_TOKEN}
+    services:
       - name: relay-bridge
         kind: relay
         tunnel: {type: FILE}
@@ -491,8 +510,8 @@ spec:
         ),
         (
             "        tunnelRef: local\n        permissions",
-            "        tunnelRef: local\n        authRef: missing\n        permissions",
-            "unknown authRef",
+            "        tunnelRef: local\n        authRef: reader\n        permissions",
+            "local command cannot configure",
         ),
         (
             "        tunnelRef: local\n        permissions",
@@ -510,18 +529,18 @@ spec:
             "TLS server_name",
         ),
         (
-            "certVerify: true",
-            "certVerify: false",
+            "verify: true",
+            "verify: false",
             "certificate verification is required",
         ),
         (
-            "certVerify: true",
-            "certVerify: true, clientCert: invalid",
+            "verify: true",
+            "verify: true\n        clientCert: invalid",
             "requires both client_cert and client_key",
         ),
         (
-            "certVerify: true",
-            "certVerify: true, caCert: invalid",
+            "verify: true",
+            "verify: true\n        caCert: invalid",
             "ca_cert",
         ),
         ("Bash(echo *)", "Bash(echo", "command permission"),
@@ -758,14 +777,8 @@ broker:
   protocol:
     namespace_separator: "__"
 relayer:
-  transport:
-    type: FILE
-    file:
-      mbox_vm_path: /workspace/mailbox
-      mbox_host_path: /srv/team/mailbox
-      poll_interval: 40ms
   backends:
-    static_services:
+    services:
       - name: command-exec
         kind: command
         permissions:
@@ -788,7 +801,14 @@ logging:
     )
     .unwrap();
     let config = Config::load_relay(file.path()).expect("load shared relay configuration");
-    let relay = config.relayer;
+    let mut relay = config.relayer;
+    let tunnel = serde_yaml::from_str(
+        "{type: FILE, endpoint: 'file:///workspace/mailbox', tls: {mode: NONE}}",
+    )
+    .unwrap();
+    relay
+        .configure_tunnel(&tunnel, Some("/srv/team/mailbox".into()))
+        .unwrap();
     assert_eq!(relay.transport.kind, TransportKind::File);
     let queue = relay.transport.file;
     assert_eq!(
@@ -799,15 +819,15 @@ logging:
         queue.mbox_host_path.as_deref(),
         Some(std::path::Path::new("/srv/team/mailbox"))
     );
-    assert_eq!(queue.poll_interval.as_millis(), 40);
+    assert_eq!(queue.poll_interval.as_millis(), 20);
     assert_eq!(relay.bridge.poll_interval.unwrap().as_millis(), 20);
     assert_eq!(relay.bridge.listen.port(), 8090);
     use mcpbroker_common::config::RelayBackend;
-    assert!(matches!(&relay.backends.static_services["command-exec"],
+    assert!(matches!(&relay.backends.services["command-exec"],
         RelayBackend::Command(command) if command.permissions.as_ref().unwrap().deny == Some(Vec::new())));
-    assert!(matches!(&relay.backends.static_services["sample"],
+    assert!(matches!(&relay.backends.services["sample"],
         RelayBackend::Api(upstream) if upstream.secret_ref == "UPSTREAM_FIXTURE_TOKEN"));
-    assert!(matches!(&relay.backends.static_services["west"],
+    assert!(matches!(&relay.backends.services["west"],
         RelayBackend::Relay(peer) if peer.timeout.unwrap().as_secs() == 45));
     assert_eq!(config.logging.level, "INFO");
 }

@@ -10,51 +10,50 @@ spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     tlss:
-      relay-bridge:
+      - name: relay-bridge
         mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
+        # verify: true  # CONNECT certificate verification.
         # caCert: ""
         # clientCert: ""
-        # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
-      # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      # command-exec-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
+        # clientKey: ""
+        pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
+      # - name: command-exec
+      #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+      #   verify: true  # CONNECT certificate verification.
+      #   caCert: ""
+      #   clientCert: ""
+      #   clientKey: ""
+      #   pskSecretRef: ""  # FILE relay only.
+      #   serverName: ""  # Must match the target hostname.
     auths:
-      relay-bridge:
+      - name: relay-bridge
         oidc:
           enabled: false
           # discoveryUrl: ""
           # clientId: ""
-          # clientSecretEnv: ""
+          # clientSecretRef: ""
           # scopes: ""
         # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
+        #   tokenRef: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
-      command-exec:
+      - name: command-exec
         oidc:
           enabled: false
           # discoveryUrl: ""
           # clientId: ""
-          # clientSecretEnv: ""
+          # clientSecretRef: ""
           # scopes: ""
         # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
-        #   tokenEnv: UPSTREAM_TOKEN
+        #   tokenRef: UPSTREAM_TOKEN
         #   header: Authorization  # Or Cookie.
+    services:
+      # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
       # endpoint: https://command.example.com/mcp  # CONNECT target.
       # timeout: 30s
       # fileMaxBytes: 1048576
-      # permissions:
       #   prefixEnvs: [APP_]
       #   allow: ['Bash(echo *)']
       #   deny: ['Read(./.env)']
-    static_services:
       - name: relay-bridge
         kind: relay
         tunnel:
@@ -67,8 +66,17 @@ spec:
       # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
         tunnelRef: relay-bridge
       # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-        # tlsRef: command-exec-tls
+        # tlsRef: command-exec
         authRef: command-exec
+      # - name: upstream-api
+      #   kind: api
+      #   api:
+      #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+      # - name: query-database
+      #   kind: database
+      #   database:
+      #     dialect: postgres
+      #     endpoint: postgresql://db.example.com/app  # Native database connection.
   virtualTools:
     - name: k8s_basic_deployment_list
       description: List Deployments in an approved namespace.

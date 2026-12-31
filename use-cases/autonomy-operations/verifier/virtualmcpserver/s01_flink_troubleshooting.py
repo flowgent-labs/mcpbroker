@@ -22,6 +22,8 @@ from util.clickhouse import ClickHouse
 from verifier.context import BaseVerifier, E2EImagesDefinitions, Http, Mcp
 from util.docker import Docker
 from util.file_relay_evidence import FileRelayEvidence
+from util.relay import RelayManifest
+from util.tls_fixture import TlsFixture
 from util.host import Host
 from util.kubernetes import Kubernetes, ScenarioRelease
 from util.opencode_fixture import OpenCodeFixture
@@ -145,6 +147,15 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         self.gateway_class = os.getenv("MCP_BROKER_E2E_GATEWAY_CLASS", self.release.prefix)
         workload_secret = "broker-workload-secrets"
         signing_key_ref = "MCPBROKER_ARTIFACT_SIGNING_KEY"
+        certificate_dir = self.release.work / "gateway-tls"
+        certificate_dir.mkdir()
+        self.gateway_ca, _, _, _ = TlsFixture.create(certificate_dir, client_auth=False, dns_names=[self.hostname])
+        self.release.apply({
+            "apiVersion": "v1", "kind": "Secret", "metadata": {"name": "mcp-gateway-tls"},
+            "type": "kubernetes.io/tls",
+            "stringData": {"tls.crt": (certificate_dir / "cert.pem").read_text(),
+                           "tls.key": (certificate_dir / "key.pem").read_text()},
+        })
         self.release.apply({
             "apiVersion": "v1", "kind": "Secret", "metadata": {"name": workload_secret},
             "stringData": {signing_key_ref: secrets.token_hex(32), "RELAY_PSK": self.relay_psk},
@@ -165,10 +176,11 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                     "api": {"write_timeout": "180s", "idle_timeout": "220s"},
                     "broker": {"write_timeout": "180s", "idle_timeout": "220s"},
                 },
+                "controller": {"request_timeout_seconds": 210,
+                               "watch_namespaces": [self.release.namespace]},
                 "broker": {
                     "allowed_upstream_hosts": [self.bridge_host],
-                    "deploy": {"kubernetes_workload_prefix": self.release.prefix, "workload_env": ["RELAY_PSK"]},
-                    "controller": {"request_timeout_seconds": 210},
+                    "deploy": {"kubernetes": {"workload_prefix": self.release.prefix}},
                     "artifacts": {"directory": "/workspace/.cache/artifacts", "secret_ref": signing_key_ref},
                 },
             }},
@@ -181,12 +193,13 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
                           "--set-string", "mcpbroker.image.tag=" + tag,
                           "--set", "mcpbroker.image.pullPolicy=Never",
                           "--set", "gateway.enabled=true", "--set", "gateway.create=true",
-                          "--set", "gateway.createClass=false", "--set", "gateway.tls.enabled=false",
+                          "--set", "gateway.createClass=false", "--set", "gateway.tls.enabled=true",
+                          "--set", "gateway.tls.secretName=mcp-gateway-tls",
                           "--set", "gateway.redirect.enabled=false", "--set", f"gateway.port={self.gateway_port}",
                           "--set", f"gateway.publicPort={self.gateway_port}",
                           "--set", "gateway.className=" + self.gateway_class,
                           "--set", "gateway.hostname=" + self.hostname,
-                          "--set", "mcpbroker.config.broker.deploy.startup_timeout_seconds=150")
+                          "--set", "mcpbroker.config.controller.reconcile.startup_timeout_seconds=150")
         for role in ("api", "controller"):
             self.release.cmd("rollout", "status", "deployment/" + self.release.workload(role), "--timeout=180s")
         gateway = json.loads(self.release.cmd("get", "gateway", "-o", "json"))["items"][0]
@@ -244,11 +257,10 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         scoped = [f"--namespace={namespace}"]
         backend = {"kind": "command", "timeout": "30s", "file_max_bytes": 1048576}
         psk = self.relay_psk
-        file = {"mbox_vm_path": "/workspace/.cache", "poll_interval": "40ms",
-                "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
+        relay_manifest = RelayManifest.file(config, "file:///workspace/.cache")
         config.write_text(json.dumps({"relayer": {
-            "transport": {"type": "FILE", "file": {**file, "mbox_host_path": str(mailbox)}},
-            "backends": {"static_services": [
+            "bridge": {"poll_interval": "40ms"},
+            "backends": {"services": [
                 {**backend, "name": "command-exec", "permissions": {"prefix_envs": ["KUBE_LOG_LEVEL"],
                                                             "allow": ["Bash(gcloud logging read *)"]}},
                 {**backend, "name": "flink-lifecycle",
@@ -280,23 +292,22 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
         self.relay_binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         self.relay_environment = {**os.environ, "PATH": str(share) + os.pathsep + os.environ["PATH"], "relay-file-psk": psk}
         relay_log = self.release.stack.enter_context((context.evidence / "file-relay-server.log").open("w"))
-        self.release.stack.enter_context(Host.service([self.relay_binary, "-c", config, "relay", "--server"],
+        self.release.stack.enter_context(Host.service([self.relay_binary, "-c", config, "relay", "--server", "-f", relay_manifest, "--mailbox-path", mailbox],
                                                      env=self.relay_environment, cwd=share, log=relay_log))
         bridge = {
-            "relayer": {"transport": {"type": "FILE", "file": file},
-                        "bridge": {"listen": "0.0.0.0:8080", "timeout": "45s"}},
+            "relayer": {"bridge": {"listen": "0.0.0.0:8080", "timeout": "45s", "poll_interval": "40ms"}},
         }
         self.release.apply(
             {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
              "stringData": {"key": psk}},
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": self.bridge},
-             "data": {"config.yaml": json.dumps(bridge)}},
+             "data": {"config.yaml": json.dumps(bridge), "relay.vms.json": relay_manifest.read_text()}},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": self.bridge},
              "spec": {"selector": {"matchLabels": {"app": self.bridge}}, "template": {
                 "metadata": {"labels": {"app": self.bridge}}, "spec": {
                 "automountServiceAccountToken": False, "securityContext": self._workspace_user(),
                 "containers": [{"name": "bridge", "image": self.broker_image, "imagePullPolicy": "Never",
-                                "args": ["-c", "/config/config.yaml", "relay", "--bridge"],
+                                "args": ["-c", "/config/config.yaml", "relay", "--bridge", "-f", "/config/relay.vms.json"],
                                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080},
                                                    "timeoutSeconds": 5},
                                 "volumeMounts": [{"name": "workspace", "mountPath": "/workspace"},
@@ -356,8 +367,7 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             file = catalog / f"{name}.v1.virtualmcpserver.yaml"
             resource = yaml.safe_load(file.read_text())
             spec = resource["spec"]
-            spec["deployment"] = "k8s_envoy"
-            for backend in spec["backends"]["static_services"]:
+            for backend in spec["backends"]["services"]:
                 if backend["kind"] == "relay":
                     backend["tunnel"]["endpoint"] = f"http://{self.bridge_host}:8080/"
             if name == "gcp-log-query":
@@ -388,6 +398,15 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             self.release.apply(resource)
             resource_name = resource["metadata"]["name"]
             self.release.cmd("wait", "--for=condition=Ready", f"virtualmcpserver/{resource_name}", "--timeout=220s")
+            workload = self.release.workload(resource_name)
+            applied = json.loads(self.release.cmd("get", "deployment", workload, "-o", "json"))
+            container = applied["spec"]["template"]["spec"]["containers"][0]
+            assert container["command"] == ["mcpbroker"]
+            assert container["args"] == ["broker", "-f", "/etc/mcpbroker-instance/manifest.yaml",
+                                         "--config", "/etc/mcpbroker-instance/config.yaml"]
+            (self.context.evidence / f"controller-{resource_name}.json").write_text(json.dumps({
+                "deployment": workload, "command": container["command"] + container["args"],
+            }, indent=2) + "\n")
             if name != "gcp-log-query":
                 continue
             deployment = self.release.workload(resource_name)
@@ -549,16 +568,16 @@ class E2ES01FlinkTroubleshootingVerifier(BaseVerifier):
             ("clickhouse-mcp", warehouse_ip), ("mock-gcp-storage-service", storage_ip),
         ):
             aliases.setdefault(address, []).append(hostname)
-        gateway = f"http://{self.hostname}:{self.gateway_port}"
+        gateway = f"https://{self.hostname}:{self.gateway_port}"
         endpoints = {
-            "cloud": gateway + "/mcp/gcp-log-query",
-            "flink": gateway + "/mcp/k8s-flink-diagnosis",
+            "cloud": gateway + "/gcp-log-query",
+            "flink": gateway + "/k8s-flink-diagnosis",
             "warehouse": "http://clickhouse-mcp:8000/mcp",
         }
         job_name = self.release.workload("opencode-troubleshooting")
         recorder_volume, recorder, recorder_url = OpenCodeFixture.mcp_recorder(
             self.release, job_name, endpoints, E2EImagesDefinitions.reference("python"),
-            namespace=self.release.mock_namespace,
+            namespace=self.release.mock_namespace, ca=self.gateway_ca,
         )
         provider = "fixture"
         model_name = "e2e-troubleshooting-fixture"
@@ -636,11 +655,13 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
                 "initContainers": [recorder, {**repair_container, "name": "prepare-repair", "args": ["prepare"],
                                     "workingDir": workspace["mountPath"]}],
                 "containers": [{"name": "opencode", "image": self.opencode_image, "imagePullPolicy": "Never",
-                    "workingDir": self.project_root, "volumeMounts": [workspace],
+                    "workingDir": self.project_root, "volumeMounts": [workspace, {"name": "mcp-wire", "mountPath": "/wire", "readOnly": True}],
                     "command": ["/bin/sh", "-c"], "args": [script],
                     "resources": {"requests": {"cpu": "200m", "memory": "256Mi"},
                                   "limits": {"cpu": "1", "memory": "768Mi"}},
                     "env": [project_env, {"name": "HOME", "value": "/work/opencode-home"},
+                            {"name": "NODE_EXTRA_CA_CERTS", "value": "/wire/ca.pem"},
+                            {"name": "SSL_CERT_FILE", "value": "/wire/ca.pem"},
                             {"name": "OPENCODE_FIXTURE_MODEL", "value": fixture_model},
                             {"name": "OPENCODE_CONFIG_CONTENT", "value": json.dumps(conf)},
                             {"name": "TROUBLESHOOTING_PROMPT", "value": (
@@ -761,7 +782,7 @@ opencode run --server http://127.0.0.1:4096 --model "$OPENCODE_FIXTURE_MODEL" --
         }, request
         download = next(action["arguments"] for action in actions if action["step"] == "e2e-read-logs")
         url = urlsplit(download["url"])
-        assert url.hostname == self.hostname and url.path == "/mcp/gcp-log-query", (url.hostname, url.path)
+        assert url.hostname == self.hostname and url.path == "/gcp-log-query", (url.hostname, url.path)
         assert parse_qs(url.query).get("artifact") and download["format"] == "text"
         mailbox = self.release.work / ".cache"
         assert all((mailbox / file).is_file() for file in ("app.log", "app.out", "app.idx", "app.out.idx"))

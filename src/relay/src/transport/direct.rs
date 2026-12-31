@@ -1,4 +1,4 @@
-use std::{fs::File, io::BufReader, net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context, Result};
 use axum::{
@@ -112,48 +112,29 @@ pub(crate) struct DirectProxy {
 }
 
 impl DirectProxy {
-    pub(crate) fn new(peer: &str, timeout: Duration) -> Result<Self> {
-        let peer = url(peer)?;
-        ensure!(
-            peer.query().is_none(),
-            "direct relay endpoint cannot contain a query"
-        );
-        let tls = if peer.scheme() == "https" {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-            Some(TlsConnector::from(Arc::new(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-            )))
-        } else {
-            None
-        };
-        Self::with_connector(peer, tls, timeout)
-    }
-
-    fn with_connector(peer: Url, tls: Option<TlsConnector>, timeout: Duration) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()?;
-        Ok(Self { peer, client, tls })
-    }
-
-    fn for_tunnel(
+    pub(crate) fn for_tunnel(
         tunnel: &RelayTunnel,
         timeout: Duration,
         secrets: &mcpbroker_common::config::Secrets,
     ) -> Result<Self> {
         tunnel.validate()?;
-        let tls = (tunnel.tls.mode != TunnelTlsMode::None)
-            .then(|| tls_connector(&tunnel.tls, secrets))
-            .transpose()?;
-        Self::with_connector(url(tunnel.endpoint())?, tls, timeout)
+        let peer = url(tunnel.endpoint())?;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout);
+        let tls = if tunnel.tls.mode == TunnelTlsMode::None {
+            None
+        } else {
+            let config = tls_config(&tunnel.tls, secrets)?;
+            builder = builder.use_preconfigured_tls(config.clone());
+            Some(TlsConnector::from(Arc::new(config)))
+        };
+        Ok(Self {
+            peer,
+            client: builder.build()?,
+            tls,
+        })
     }
 
     pub(crate) async fn handle(&self, request: Request) -> Response {
@@ -357,14 +338,15 @@ impl Drop for ConnectProxy {
     }
 }
 
-fn tls_connector(
+fn tls_config(
     tls: &TunnelTls,
     secrets: &mcpbroker_common::config::Secrets,
-) -> Result<TlsConnector> {
+) -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
-    let mut ca = BufReader::new(File::open(&tls.ca_cert).context("open tunnel CA certificate")?);
-    for cert in rustls_pemfile::certs(&mut ca) {
-        roots.add(cert?)?;
+    for cert in mcpbroker_common::route::tls::tunnel_certificates(&tls.ca_cert)
+        .context("load tunnel CA certificate")?
+    {
+        roots.add(cert)?;
     }
     ensure!(!roots.is_empty(), "tunnel CA file contains no certificates");
     let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -373,9 +355,8 @@ fn tls_connector(
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots);
     let config = if tls.mode == TunnelTlsMode::Mtls {
-        let mut cert =
-            BufReader::new(File::open(&tls.client_cert).context("open tunnel client certificate")?);
-        let cert = rustls_pemfile::certs(&mut cert).collect::<std::io::Result<Vec<_>>>()?;
+        let cert = mcpbroker_common::route::tls::tunnel_certificates(&tls.client_cert)
+            .context("load tunnel client certificate")?;
         let pem = secrets.resolve(&tls.client_key_env)?;
         let key = rustls_pemfile::private_key(&mut pem.as_bytes())?
             .context("missing tunnel client key")?;
@@ -383,5 +364,5 @@ fn tls_connector(
     } else {
         builder.with_no_client_auth()
     };
-    Ok(TlsConnector::from(Arc::new(config)))
+    Ok(config)
 }

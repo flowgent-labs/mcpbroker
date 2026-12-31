@@ -1,6 +1,7 @@
 pub mod acl;
 mod backend;
 mod backend_spec;
+pub use backend_spec::BackendCatalog;
 pub mod command;
 pub mod database;
 mod egress;
@@ -20,7 +21,6 @@ mod tunnel;
 mod upstream;
 
 pub use backend::*;
-pub use backend_spec::BackendCatalog;
 pub use egress::*;
 pub use manifest::*;
 pub use pipeline::*;

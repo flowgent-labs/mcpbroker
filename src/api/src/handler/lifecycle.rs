@@ -8,7 +8,7 @@ use mcpbroker_common::{
     storage::{VirtualServerRecord, VirtualServerStore},
 };
 
-use crate::deploy::Deployers;
+use crate::deploy::{Deployers, HostPortsExhausted, StartedBroker};
 
 use super::{
     error::{ApiError, ApiResult},
@@ -18,7 +18,7 @@ use super::{
 #[derive(Clone)]
 pub(crate) struct ControlPlane {
     pub(crate) config: Arc<Config>,
-    pub(super) store: VirtualServerStore,
+    pub(crate) store: VirtualServerStore,
     pub(super) deployers: Arc<Deployers>,
     locks: Arc<ResourceLocks>,
     pub(crate) requests: Arc<tokio::sync::Semaphore>,
@@ -65,7 +65,7 @@ impl ControlPlane {
                 continue;
             }
             let manifest = entry.manifest()?;
-            let mode = manifest.spec.deployment;
+            let mode = self.config.broker.deploy.mode;
             match tokio::time::timeout(
                 std::time::Duration::from_secs(3),
                 self.deployers
@@ -182,10 +182,17 @@ impl ControlPlane {
         self.record_workload(manifest, "provisioning", None, None)
             .await?;
         match self.start_workload(manifest).await {
-            Ok(endpoint) => {
+            Ok(StartedBroker {
+                endpoint,
+                native_tools,
+            }) => {
+                let mut resolved = manifest.clone();
+                if let Some(tools) = native_tools {
+                    resolved.spec.native_tools = tools;
+                }
                 let changed = self
                     .store
-                    .transition(name, "provisioning", "ready", Some(&endpoint))
+                    .finish_provision(&resolved, &endpoint)
                     .await
                     .map_err(ApiError::internal)?;
                 if !changed {
@@ -204,6 +211,9 @@ impl ControlPlane {
                 self.record_workload(manifest, "failed", None, Some("fail"))
                     .await?;
                 tracing::error!(%name, error = %format!("{error:#}"), "broker provisioning failed");
+                if error.is::<HostPortsExhausted>() {
+                    return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, error.to_string()));
+                }
                 Err(ApiError(
                     StatusCode::BAD_GATEWAY,
                     format!("workload {name} provisioning failed"),
@@ -212,7 +222,7 @@ impl ControlPlane {
         }
     }
 
-    pub(super) async fn start_workload(&self, manifest: &Manifest) -> Result<String> {
+    pub(super) async fn start_workload(&self, manifest: &Manifest) -> Result<StartedBroker> {
         let secret = if let Some(reference) = &manifest.spec.secret_ref {
             Some(crate::deploy::SecretMount {
                 path: self.config.broker.secret_path(reference)?,
@@ -225,7 +235,7 @@ impl ControlPlane {
             None
         };
         self.deployers
-            .select(manifest.spec.deployment)
+            .select(self.config.broker.deploy.mode)
             .start(manifest, &self.config, secret.as_ref())
             .await
     }
@@ -234,7 +244,7 @@ impl ControlPlane {
         let name = &manifest.metadata.name;
         match self
             .deployers
-            .select(manifest.spec.deployment)
+            .select(self.config.broker.deploy.mode)
             .stop(name, &self.config)
             .await
         {
@@ -281,7 +291,7 @@ impl ControlPlane {
             let operation = match entry.status.as_str() {
                 "deleting" => self.deprovision(&manifest).await,
                 "provisioning" => self.provision(&manifest).await,
-                "ready" if manifest.spec.deployment == DeploymentMode::Host => {
+                "ready" if self.config.broker.deploy.mode == DeploymentMode::Host => {
                     if !self
                         .store
                         .transition(&entry.name, "ready", "provisioning", None)

@@ -180,8 +180,9 @@ mcpbroker:
           enabled: false
       allowed_upstream_hosts: []
       deploy:
-        allowed_modes: [k8s_envoy]
-        container_port: 8081
+        mode: kubernetes
+        kubernetes:
+          container_port: 8081
     mgmt:
       enabled: false
       host: 0.0.0.0

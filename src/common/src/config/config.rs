@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
 use super::{
-    BrokerConfig, CacheConfig, LoggingConfig, MgmtConfig, RelayConfig, Secrets, ServerConfig,
-    StorageConfig,
+    BrokerConfig, CacheConfig, ControllerConfig, LoggingConfig, MgmtConfig, RelayConfig, Secrets,
+    ServerConfig, StorageConfig,
 };
 
 const ENV_PREFIX: &str = "MCPBROKER__";
@@ -27,6 +27,7 @@ pub struct Config {
     pub cache: CacheConfig,
     pub storage: StorageConfig,
     pub broker: BrokerConfig,
+    pub controller: ControllerConfig,
     pub relayer: RelayConfig,
     #[serde(skip)]
     pub secrets: Secrets,
@@ -75,12 +76,33 @@ impl Config {
         Ok(config)
     }
 
+    pub fn load_vms_secret(self, reference: &str) -> Result<Self> {
+        let expected = self.broker.secret_path(reference)?;
+        let directory = self.broker.secret_dir.clone();
+        let file = expected
+            .file_name()
+            .context("invalid VMS secret file name")?;
+        let path = std::fs::read_dir(&directory)
+            .with_context(|| format!("scan VMS secret directory {}", directory.display()))?
+            .find_map(|entry| match entry {
+                Ok(entry) if entry.file_name() == file && entry.path().is_file() => {
+                    Some(Ok(entry.path()))
+                }
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .transpose()?
+            .with_context(|| format!("VMS secret file {} is missing", expected.display()))?;
+        self.load_secret_file(&path)
+    }
+
     pub fn load_secret_file(self, path: &Path) -> Result<Self> {
         let entries = dotenvy::from_path_iter(path)
             .map_err(|_| anyhow::anyhow!("open VMS secret file {}", path.display()))?
             .collect::<std::result::Result<BTreeMap<_, _>, _>>()
             .map_err(|_| anyhow::anyhow!("invalid dotenv in VMS secret file {}", path.display()))?;
         let mut yaml = serde_yaml::to_value(&self)?;
+        yaml["broker"]["master_key"] = Value::String(self.broker.master_key.clone());
         apply_environment(&mut yaml, &entries)
             .map_err(|_| anyhow::anyhow!("invalid configuration override in VMS secret file"))?;
         let mut config = Self::from_yaml(yaml)
@@ -94,8 +116,8 @@ impl Config {
         crate::storage::validate_master_key(&config.broker.master_key)?;
         if config.broker.authguard_integration.enabled {
             ensure!(
-                config.broker.controller.api_required_scope.is_none(),
-                "AuthGuard RoleBindings replace broker.controller.api_required_scope in IAM mode"
+                config.controller.api_required_scope.is_none(),
+                "AuthGuard RoleBindings replace controller.api_required_scope in IAM mode"
             );
         }
         ensure!(
@@ -115,6 +137,8 @@ impl Config {
                 "invalid server.{name}.max_in_flight_requests"
             );
         }
+        config.broker.deploy.validate()?;
+        config.controller.validate()?;
         config
             .relayer
             .validate(config.broker.protocol.namespace_separator)?;
@@ -129,7 +153,14 @@ fn apply_environment(yaml: &mut Value, environment: &BTreeMap<String, String>) -
         if name.split_once("__").is_some_and(|(section, _)| {
             matches!(
                 section,
-                "BROKER" | "SERVER" | "MGMT" | "LOGGING" | "CACHE" | "STORAGE" | "RELAYER"
+                "BROKER"
+                    | "SERVER"
+                    | "MGMT"
+                    | "LOGGING"
+                    | "CACHE"
+                    | "STORAGE"
+                    | "RELAYER"
+                    | "CONTROLLER"
             )
         }) {
             source.insert(format!("{ENV_PREFIX}{name}"), value.clone());
@@ -259,45 +290,30 @@ broker:
                     "FIXTURE_REDIS_PASSWORD",
                 ),
                 (
-                    "MCPBROKER__BROKER__DEPLOY__WORKLOAD_SECRET_NAME",
+                    "BROKER__DEPLOY__KUBERNETES__WORKLOAD_SECRET_NAME",
                     "fixture-workload",
                 ),
                 ("MCPBROKER__BROKER__PROTOCOL__NAMESPACE_SEPARATOR", "_"),
-                ("MCPBROKER__RELAYER__TRANSPORT__TYPE", "CONNECT"),
-                (
-                    "MCPBROKER__RELAYER__TRANSPORT__CONNECT__SERVER_ENDPOINT",
-                    "http://127.0.0.1:8091",
-                ),
+                ("CONTROLLER__WATCH_NAMESPACES__0", "testing"),
+                ("CONTROLLER__RECONCILE__RETRY_BACKOFF", "2s"),
                 (
                     "MCPBROKER__RELAYER__BACKENDS__ALLOW_DYNAMIC_SERVICE_ROUTING",
                     "true",
                 ),
+                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__0__NAME", "west"),
+                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__0__KIND", "relay"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__NAME",
-                    "west",
-                ),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__KIND",
-                    "relay",
-                ),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__0__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__0__ENDPOINT",
                     "https://relay.example.org/mcp",
                 ),
+                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__1__NAME", "sonar"),
+                ("MCPBROKER__RELAYER__BACKENDS__SERVICES__1__KIND", "api"),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__NAME",
-                    "sonar",
-                ),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__KIND",
-                    "api",
-                ),
-                (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__ENDPOINT",
+                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__1__ENDPOINT",
                     "https://sonar.example.org/mcp",
                 ),
                 (
-                    "MCPBROKER__RELAYER__BACKENDS__STATIC_SERVICES__1__SECRET_REF",
+                    "MCPBROKER__RELAYER__BACKENDS__SERVICES__1__SECRET_REF",
                     "123",
                 ),
             ],
@@ -314,25 +330,19 @@ broker:
         assert_eq!(config.server.api.write_timeout.as_secs(), 60);
         assert_eq!(config.cache.redis.secret_ref, "FIXTURE_REDIS_PASSWORD");
         assert_eq!(
-            config.broker.deploy.workload_secret_name,
+            config.broker.deploy.kubernetes.workload_secret_name,
             "fixture-workload"
         );
         assert_eq!(
             config.broker.protocol.namespace_separator,
             crate::model::NamespaceSeparator::Single
         );
-        assert_eq!(
-            config.relayer.transport.kind,
-            super::super::TransportKind::Connect
-        );
-        assert_eq!(
-            config.relayer.transport.connect.server_endpoint.as_deref(),
-            Some("http://127.0.0.1:8091")
-        );
+        assert_eq!(config.controller.watch_namespaces, ["testing"]);
+        assert_eq!(config.controller.reconcile.retry_backoff.as_secs(), 2);
         assert!(config.relayer.backends.allow_dynamic_service_routing);
-        assert!(config.relayer.backends.static_services.contains_key("west"));
+        assert!(config.relayer.backends.services.contains_key("west"));
         assert!(matches!(
-            &config.relayer.backends.static_services["sonar"],
+            &config.relayer.backends.services["sonar"],
             super::super::RelayBackend::Api(backend) if backend.secret_ref == "123"
         ));
     }
@@ -354,7 +364,7 @@ broker:
             ("storage: {postgres: {password: old}}", "password"),
             ("secret: {provider: Env}", "secret"),
             ("broker: {artifacts: {directory: /tmp, signing_key: old}}", "signing_key"),
-            ("broker: {controller: {api_token_env: OLD}}", "api_token_env"),
+            ("controller: {api_token_env: OLD}", "api_token_env"),
             ("broker: {mode: online}", "mode"),
             ("broker: {settings: {manifests_dir: old}}", "settings"),
             ("broker: {virtual_mcp_server: {name: old}}", "virtual_mcp_server"),
@@ -363,13 +373,14 @@ broker:
             ("broker: {protocol: {namespace_separator: '-'}}", "expected `_` or `__`"),
             ("relay: {}", "relay"),
             ("relayer: {auth: {}}", "auth"),
-            ("relayer: {transport: {type: mqtt}}", "mqtt"),
-            ("relayer: {transport: {type: file}}", "expected `FILE` or `CONNECT`"),
-            ("relayer: {transport: {file: {encrypt_key: old}}}", "encrypt_key"),
-            ("relayer: {transport: {file: {inbox_root_on_host: .}}}", "inbox_root_on_host"),
-            ("relayer: {backends: {static_services: [{name: x, kind: api, endpoint: 'http://example.org', permissions: {}}]}}", "permissions"),
-            ("relayer: {backends: {static_services: [{name: x, kind: relay, endpoint: 'https://example.org', auth_header: Authorization}]}}", "auth_header"),
-            ("relayer: {backends: {static_services: [{name: x, kind: command, url: 'https://example.org'}]}}", "url"),
+            ("relayer: {transport: {type: FILE}}", "transport"),
+            ("broker: {secret_mount_dir: /old}", "secret_mount_dir"),
+            ("broker: {deploy: {state_dir: /old}}", "state_dir"),
+            ("broker: {deploy: {workload_env: []}}", "workload_env"),
+            ("broker: {deploy: {kubernetes: {ingress: traefik}}}", "traefik"),
+            ("relayer: {backends: {services: [{name: x, kind: api, endpoint: 'http://example.org', permissions: {}}]}}", "permissions"),
+            ("relayer: {backends: {services: [{name: x, kind: relay, endpoint: 'https://example.org', auth_header: Authorization}]}}", "auth_header"),
+            ("relayer: {backends: {services: [{name: x, kind: command, url: 'https://example.org'}]}}", "url"),
         ] {
             let error = parse(source, Scope::Runtime, &[]).err().expect("invalid configuration");
             assert!(error.to_string().contains(field), "{source}: {error:#}");
@@ -388,7 +399,7 @@ broker:
     #[test]
     fn loads_independent_broker_startup_and_access_controls() {
         let config = parse(
-            "broker: {import_manifests_on_start: false, allow_local_commands: false, allowed_upstream_hosts: [], deploy: {allowed_modes: [docker]}}",
+            "broker: {import_manifests_on_start: false, allow_local_commands: false, allowed_upstream_hosts: [], deploy: {mode: docker}}",
             Scope::Runtime,
             &[],
         )
@@ -397,8 +408,8 @@ broker:
         assert!(!config.broker.allow_local_commands);
         assert_eq!(config.broker.allowed_upstream_hosts, Some(vec![]));
         assert_eq!(
-            config.broker.deploy.allowed_modes,
-            [crate::model::DeploymentMode::Docker]
+            config.broker.deploy.mode,
+            crate::model::DeploymentMode::Docker
         );
     }
 }

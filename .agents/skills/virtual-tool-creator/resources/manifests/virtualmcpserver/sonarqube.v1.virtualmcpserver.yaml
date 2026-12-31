@@ -9,27 +9,28 @@ metadata:
 spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
-    # tlss:
-      # sonarqube-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
+    tlss: []
+      # - name: sonarqube
+      #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+      #   verify: true  # CONNECT certificate verification.
+      #   caCert: ""
+      #   clientCert: ""
+      #   clientKey: ""
+      #   pskSecretRef: ""  # FILE relay only.
+      #   serverName: ""  # Must match the target hostname.
     auths:
-      sonarqube:
+      - name: sonarqube
         oidc:
           enabled: false
           discoveryUrl: https://idp.example.com/.well-known/openid-configuration
           clientId: sonar
-          clientSecretEnv: SONAR_OIDC_SECRET
+          clientSecretRef: SONAR_OIDC_SECRET
           scopes: sonar.read
         static:
-          tokenEnv: SONARQUBE_TOKEN
+          tokenRef: SONARQUBE_TOKEN
+          # token: "Bearer <token>"  # Or Basic. Use tokenRef for deployed secrets.
           # header: Authorization  # Use Cookie for a cookie-only upstream.
-    static_services:
+    services:
       - name: sonarqube
         kind: api
         api:
@@ -37,17 +38,32 @@ spec:
         # stripMeta: true  # Strip forwarded MCP metadata.
         # method: GET  # Raw HTTP default.
         # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # openapiRef: service
+        # openapi:   # Inline OpenAPI document instead of openapiRef.
         # enableMcpSessionForward: true
         tunnelRef: local
-        # tlsRef: sonarqube-tls
+        # tlsRef: sonarqube
         authRef: sonarqube
+      # - name: query-database
+      #   kind: database
+      #   database:
+      #     dialect: postgres
+      #     endpoint: postgresql://db.example.com/app  # Native database connection.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+      # - name: relay-bridge
+      #   kind: relay
+      #   tunnel:
+      #     type: FILE  # Or CONNECT for an HTTP tunnel.
+      #     endpoint: file:///var/run/mcpbroker/relay/file_q
+      #   tls:
+      #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
     - backendRef: sonarqube
-      openapiPath: ./openapi/sonarqube.yaml
+      openapiRef: sonarqube
       expose:
         excludes: [get_issues_search, get_sources_issue_snippets]
   virtualTools:

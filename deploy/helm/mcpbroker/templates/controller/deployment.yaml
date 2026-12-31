@@ -3,6 +3,8 @@
 {{- $bundle := include "mcpbroker.roleSecretName" $role }}
 {{- $provider := include "mcpbroker.secretsProvider" . }}
 {{- $iam := .Values.authguard.integration }}
+{{- $health := dig "controller" "health" (dict) .Values.mcpbroker.config }}
+{{- $healthPort := last (splitList ":" (default "0.0.0.0:8082" $health.bind)) | int }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -50,11 +52,21 @@ spec:
             {{- include "mcpbroker.containerSecurityContext" . | nindent 12 }}
           resources:
             {{- toYaml .Values.mcpbroker.controller.resources | nindent 12 }}
-          {{- if .Values.mcpbroker.config.mgmt.enabled }}
           ports:
+            - name: health
+              containerPort: {{ $healthPort }}
+            {{- if .Values.mcpbroker.config.mgmt.enabled }}
             - name: mgmt
               containerPort: {{ .Values.mcpbroker.config.mgmt.port }}
-          {{- end }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ default "/healthz" $health.liveness_path | quote }}
+              port: health
+          readinessProbe:
+            httpGet:
+              path: {{ default "/readyz" $health.readiness_path | quote }}
+              port: health
           volumeMounts:
             {{- if $iam.enabled }}
             - name: workload-key

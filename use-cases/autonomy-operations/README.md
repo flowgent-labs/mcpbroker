@@ -21,9 +21,9 @@ The deployment folders contain the physical services. Each `<resource-name>.v1.v
 
 Scenario 09 imports the customer configuration API from OpenAPI 2 and 3 and calls the generated MCP tool. The API returns the settlement region, currency, and time zone. [Customer API fixture](deploy/mock-business-customer-api-service/README.md)
 
-Each backend declares `auth.oidc`. Set `enabled: true`, `discovery_url`, `client_id`, and a client secret reference to use client credentials for an HTTP backend. A remote command connects to the selected Relay using the channel's credentials. The examples keep OIDC disabled by default.
+Backend services select named HTTP credential profiles from `spec.backends.auths` through `authRef`. Set `enabled: true`, `discoveryUrl`, `clientId`, and `clientSecretRef` to use client credentials for an HTTP backend. A remote command connects to the selected Relay using the channel's credentials. The examples keep OIDC disabled by default.
 
-The backend's `transport` selects `local` or a named channel such as `relay-bridge`. ClickHouse declares its target URL independently and sends MCP calls through the bridge. Both the upstream and the channel can declare TLS and authentication settings. [Backend and Relay configuration](../../deploy/README.md#relay)
+The backend's `tunnelRef` selects `local` or a named relay such as `relay-bridge`. ClickHouse declares its target URL independently and sends MCP calls through the bridge. Both the upstream and the channel can declare TLS and authentication settings. [Backend and Relay configuration](../../deploy/README.md#relay)
 
 The Cloud SQL PostgreSQL, BigQuery, and ClickHouse query tools accept `columns` from manifest-defined allowlists. Grouped queries and ordered ClickHouse reads accept `order_by` and `order_direction`. Select the sort column from `columns`. E2E databases, datasets, tables, and MongoDB collections use the `e2e_autonomy_operations_` prefix. For example, the ClickHouse API verifier queries `e2e_autonomy_operations_clickhouse_api_dev.e2e_autonomy_operations_clickhouse_api_job_runs`.
 
@@ -50,6 +50,29 @@ MCPBROKER_E2E_RELAY_PSK=$(openssl rand -hex 32) \
 ```
 
 The runner supports `--no-build` with prebuilt fixture and runtime images. Reports are generated under `reports/`. The [scenario catalog](verifier/scenarios.json) covers MCP protocol, OIDC, OpenAPI import, command permissions, artifact integrity, pipeline results, encrypted Relay offsets, and GitOps.
+
+### Broker deployment scenarios
+
+The host-side runner executes these independent scenarios under `--deployer kubernetes`. Each one selects its own `broker.deploy.mode`.
+
+| Scenario | Verification |
+| --- | --- |
+| [S31 Docker](verifier/infra/s31_docker_lifecycle.py) | Start a real container with `broker -f`, call its MCP tool through the published port, and remove the container. |
+| [S41 Host](verifier/infra/s41_host_lifecycle.py) | Start a real subprocess with `broker -f`, call it on the configured port, verify port exhaustion, and confirm the subprocess exits on deletion. |
+| [S42 Kubernetes](verifier/infra/s42_kubernetes_lifecycle.py) | Reconcile a VMS into a Deployment, Service and Ingress, call the generated VMS path through the Service, and verify resource deletion. |
+
+```sh
+make e2e-k8s E2E_K8S_SCENARIOS=31,41,42
+```
+
+The existing Kubernetes application scenarios submit the VMS to kube-apiserver and wait for the Controller to reconcile it before running their application assertions. This includes the Flink troubleshooting workflow, PostgreSQL and MongoDB CONNECT queries, ClickHouse FILE queries, and direct ClickHouse and BigQuery SDK queries. The database scenarios record the reconciled workload command and preserve their result, ACL, and tunnel checks.
+
+```sh
+make e2e-k8s E2E_K8S_SCENARIOS=34,35,36,37,38,40 \
+  MCPBROKER_E2E_NATIVE_DB_IMAGE=mcpbroker-native-db:e2e
+```
+
+Build the native verifier image with `db-clickhouse,db-bigquery` enabled for S35, S36 and S38. S34 and S40 use the default PostgreSQL and MongoDB features.
 
 ### Reports and evidence
 
@@ -152,7 +175,7 @@ python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario
 
 Scenario `35` runs ClickHouse over its native socket and verifies SQL ACL denial, row counts, and a sanitized authentication failure. Build with `cargo build --locked --features db-clickhouse` and run the same command with `--scenario 35`. Its fixture image is `registry.cn-shenzhen.aliyuncs.com/wl4g/clickhouse_clickhouse-server:25.8.33.6`.
 
-Scenario `36` installs the standalone BigQuery mock in an isolated namespace. The Broker's BigQuery SDK submits a query, polls the pending job, and reads all 40 rows over paginated v2 responses. The verifier separately checks that a rejected SQL query causes zero upstream calls. Build with `cargo build --locked --features db-bigquery` and run the same command with `--scenario 36`. [BigQuery wire contract and fixture](deploy/mock-gcp-bigquery-service/README.md)
+Scenario `36` loads the BigQuery mock into the reconciled Broker pod so anonymous SDK calls stay on loopback. The Broker's BigQuery SDK submits a query, polls the pending job, and reads all 40 rows over paginated v2 responses. The verifier separately checks that a rejected SQL query causes zero upstream calls. Build the Kubernetes Broker image with `db-bigquery` and select it with `MCPBROKER_E2E_NATIVE_DB_IMAGE`. Run the same command with `--scenario 36`. [BigQuery wire contract and fixture](deploy/mock-gcp-bigquery-service/README.md)
 
 ### ClickHouse over FILE Relay
 
@@ -168,7 +191,7 @@ python3 use-cases/autonomy-operations/runner.py --deployer kubernetes --scenario
 
 ### Native ClickHouse over FILE Relay
 
-Scenario `38` sends the OpenCode request to a Broker and FILE Relay Bridge in an egress-isolated pod. The shared volume uses explicit `PSK` mode and carries the native TCP stream to a host Relay Server, which connects to ClickHouse on port 9000. The verifier uses `mcpbroker console relay` to pair the decrypted TCP opening and acknowledgment with the payload session, checks both payload directions and query rows, and verifies wrong-key rejection and live following.
+Scenario `38` sends the OpenCode request to the reconciled Broker. A NetworkPolicy limits its workload traffic to the separate FILE Relay Bridge. The shared volume uses explicit `PSK` mode and carries the native TCP stream to a host Relay Server, which connects to ClickHouse on port 9000. The verifier uses `mcpbroker console relay` to pair the decrypted TCP opening and acknowledgment with the payload session, checks both payload directions and query rows, and verifies wrong-key rejection and live following.
 
 Preload the ClickHouse image from scenario `35`. Build the runtime image and host broker with `db-clickhouse` enabled.
 

@@ -2,14 +2,17 @@
 
 import json
 import os
-from pathlib import Path
+from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.docker import Docker
-from util.host import Host
+from util.managed_vms import ManagedVms
 from util.kubernetes import ScenarioRelease
+
+
+from util.backend_catalog import BackendCatalog
 
 
 class E2ES36NativeBigQueryVerifier(BaseVerifier):
@@ -18,8 +21,6 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
     page_path = "GET /bigquery/v2/projects/fixture-project/queries/"
 
     def deploy(self, context):
-        self.binary = Path(os.getenv("MCP_BROKER_BINARY",
-                                    context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         fixture = context.root / "deploy/mock-gcp-bigquery-service"
         image = E2EImagesDefinitions.reference("mock-gcp-bigquery-service")
         self.release = ScenarioRelease(context.root, context.timeout)
@@ -30,19 +31,16 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
             Docker.run("build", "--pull=false", "--build-arg", f"PYTHON_IMAGE={python_image}",
                        "-t", image, fixture, timeout=context.timeout)
         self.release.upload_image(image, refresh=context.build_images)
-        self.release.helm("upgrade", "--install", "mock-gcp-bigquery-service", str(fixture / "helm"),
-                          "--set-string", f"image={image}", "--set", "pending=true", "--wait", "--timeout", "90s")
-        self.warehouse = self.release.start_forward("service/mock-gcp-bigquery-service", 8080)
+        self.fixture_image = image
+        self.warehouse = "http://127.0.0.1:8080"
 
     def init(self, context):
-        manifest = self.release.work / "bigquery.json"
-        manifest.write_text(json.dumps({
+        manifest = {
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer",
             "metadata": {"name": "bigquery-native-e2e"},
             "spec": {
-                "backends": {"auths": {"anonymous": {"mode": "anonymous"}},
-                             "static_services": [{"name": "warehouse", "kind": "database",
-                              "database": {"dialect": "bigquery", "database": self.project, "endpoint": self.warehouse}, "authRef": "anonymous"}]},
+                "backends": BackendCatalog.from_services([{"name": "warehouse", "kind": "database",
+                              "database": {"dialect": "bigquery", "database": self.project, "endpoint": self.warehouse}, "auth": {"mode": "anonymous"}}]),
                 "sqlAcls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
                 "virtualTools": [{
                     "name": "bigquery_events",
@@ -57,32 +55,52 @@ class E2ES36NativeBigQueryVerifier(BaseVerifier):
                     ],
                 }],
             },
-        }))
-        broker_port = Host.available_port()
-        config = self.release.work / "broker.json"
-        config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{broker_port}"}}}))
-        log = self.release.stack.enter_context((self.release.work / "broker.log").open("w+"))
-        try:
-            self.release.stack.enter_context(Host.service(
-                [self.binary, "-c", config, "broker", "--manifest", manifest],
-                broker_port, cwd=self.release.work, log=log,
-            ))
-        except (AssertionError, TimeoutError) as error:
-            log.seek(0)
-            raise RuntimeError(f"BigQuery broker did not start: {log.read()}") from error
-        self.broker = f"http://127.0.0.1:{broker_port}/mcp"
+        }
+        image = os.getenv("MCPBROKER_E2E_NATIVE_DB_IMAGE", E2EImagesDefinitions.reference("mcpbroker"))
+        self.step("Reconcile the BigQuery VMS into a Broker Deployment", self.register_broker, context, image, manifest)
+
+    def register_broker(self, context, image, manifest):
+        self.broker = ManagedVms(context, self.release, image).register(manifest)
+        name = manifest["metadata"]["name"]
+        pods = json.loads(self.release.cmd("get", "pods", "-l", f"mcpbroker/virtual-server={name}", "-o", "json"))
+        pod, = pods["items"]
+        self.pod = pod["metadata"]["name"]
+        # Anonymous BigQuery is intentionally limited to loopback.
+        self.release.cmd("debug", f"pod/{self.pod}", "--container=bigquery-fixture", "--attach=false",
+                         "--profile=baseline", f"--image={self.fixture_image}", "--image-pull-policy=Never",
+                         "--env=MOCK_BIGQUERY_PENDING=true", timeout=30)
+        self.wait_for_fixture()
+        self.release.start_forward(f"pod/{self.pod}", 8080)
+
+    def wait_for_fixture(self):
+        deadline = monotonic() + 60
+        state = {}
+        while monotonic() < deadline:
+            pod = json.loads(self.release.cmd("get", "pod", self.pod, "-o", "json", timeout=10))
+            containers = pod.get("status", {}).get("ephemeralContainerStatuses", [])
+            status = next((item for item in containers if item["name"] == "bigquery-fixture"), {})
+            state = status.get("state", {})
+            if "running" in state:
+                return
+            if "terminated" in state:
+                raise RuntimeError(f"BigQuery fixture container exited: {state}")
+            sleep(0.5)
+        raise TimeoutError(f"BigQuery fixture container did not start: {state}")
 
     def execute(self, context):
         try:
             self.step("Reject out-of-scope SQL before submitting a BigQuery job", self.reject_query)
             self.step("Read the pending job and all result pages with the BigQuery SDK", self.read_pages)
         finally:
-            logs = self.release.cmd("logs", "deployment/mock-gcp-bigquery-service")
+            logs = self.fixture_logs()
             (context.evidence / "bigquery-http.log").write_text(logs)
 
     def job_requests(self):
-        logs = self.release.cmd("logs", "deployment/mock-gcp-bigquery-service")
+        logs = self.fixture_logs()
         return [line for line in logs.splitlines() if self.job_path in line or self.page_path in line]
+
+    def fixture_logs(self):
+        return self.release.cmd("logs", f"pod/{self.pod}", "-c", "bigquery-fixture")
 
     def reject_query(self):
         assert set(item["name"] for item in Mcp.rpc(self.broker, "tools/list")["result"]["tools"]) == {"bigquery_events"}

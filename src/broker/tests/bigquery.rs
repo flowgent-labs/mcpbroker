@@ -19,8 +19,9 @@ metadata: {name: bigquery-fixture}
 spec:
   backends:
     auths:
-      warehouse: {mode: anonymous}
-    static_services:
+      - name: warehouse
+        mode: anonymous
+    services:
       - name: warehouse
         kind: database
         database:

@@ -8,43 +8,44 @@ spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     tlss:
-      relay-bridge:
+      - name: relay-bridge
         mode: MTLS  # NONE | TLS | MTLS
-        certVerify: true
+        verify: true
         caCert: /run/certs/relay-ca.pem
         clientCert: /run/certs/relay-client.pem
-        clientKeyEnv: RELAY_CLIENT_KEY
-      postgres_platdev:
+        clientKey: RELAY_CLIENT_KEY
+      - name: postgres_platdev
         mode: TLS
-        certVerify: true
+        verify: true
         # caCert: ""
         # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
+        # clientKey: ""
+        # pskSecretRef: ""  # FILE relay only.
         # serverName: ""  # Must match the target hostname.
     auths:
-      postgres_platdev: &postgres_auth
+      - &postgres_auth
+        name: postgres_platdev
         mode: password
         username: mcp_reader
         passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
         # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-      postgres_platsit:
+      - name: postgres_platsit
         <<: *postgres_auth
         passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
-      postgres_platuat:
+      - name: postgres_platuat
         <<: *postgres_auth
         passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
-      # relay-bridge:
-        # oidc:
-        #   enabled: false
-        #   discoveryUrl: ""
-        #   clientId: ""
-        #   clientSecretEnv: ""
-        #   scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
+      # - name: relay-bridge
+      #   oidc:
+      #     enabled: false
+      #     discoveryUrl: ""
+      #     clientId: ""
+      #     clientSecretRef: ""
+      #     scopes: ""
+      #   static: # Relay Bridge credentials.
+      #     tokenRef: UPSTREAM_TOKEN
+      #     header: Authorization  # Or Cookie.
+    services:
       - name: relay-bridge
         kind: relay
         tunnel:
@@ -70,16 +71,23 @@ spec:
         authRef: postgres_platdev
       - <<: *postgres_backend
         name: &postgres_platsit postgres_platsit
-        authRef: postgres_platsit
         database:
           <<: *postgres_backend_database
           endpoint: postgresql://postgres.platsit.internal:5432
+        authRef: postgres_platsit
       - <<: *postgres_backend
         name: &postgres_platuat postgres_platuat
-        authRef: postgres_platuat
         database:
           <<: *postgres_backend_database
           endpoint: postgresql://postgres.platuat.internal:5432
+        authRef: postgres_platuat
+      # - name: upstream-api
+      #   kind: api
+      #   api:
+      #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   sqlAcls:
     - name: catalog_read
       expr: |

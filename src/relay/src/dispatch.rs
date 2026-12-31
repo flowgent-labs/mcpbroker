@@ -54,7 +54,7 @@ impl Dispatch {
         let mut database_origins = BTreeMap::new();
         let mut database_targets = BTreeMap::new();
         let separator = separator.as_str();
-        let services = &config.backends.static_services;
+        let services = &config.backends.services;
         for name in services.keys() {
             validate_namespace(name, separator)?;
         }
@@ -343,7 +343,7 @@ mod tests {
             vm_artifacts: work.path().join("vm"),
         };
         let mut config: RelayConfig = serde_json::from_value(json!({
-            "backends": {"static_services":[
+            "backends": {"services":[
                 {"name":"fixed","kind":"api","endpoint":"https://configured.example/mcp"},
                 {"name":"peer","kind":"relay","endpoint":peer_endpoint}
             ]}

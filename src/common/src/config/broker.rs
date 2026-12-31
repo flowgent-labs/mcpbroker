@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{DeploymentMode, NamespaceSeparator};
 
-use super::{ArtifactConfig, ControllerConfig, HttpRoleConfig};
+use super::{ArtifactConfig, HttpRoleConfig};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -25,10 +25,8 @@ pub struct BrokerConfig {
     pub allowed_upstream_hosts: Option<Vec<String>>,
     #[serde(skip_serializing)]
     pub master_key: String,
-    pub secret_mount_dir: PathBuf,
+    pub secret_dir: PathBuf,
     pub deploy: DeployConfig,
-    pub deployment: DeploymentConfig,
-    pub controller: ControllerConfig,
 }
 
 impl Default for BrokerConfig {
@@ -48,10 +46,8 @@ impl Default for BrokerConfig {
             allowed_origins: Vec::new(),
             allowed_upstream_hosts: None,
             master_key: String::new(),
-            secret_mount_dir: "/run/secrets/mcpbroker/broker".into(),
+            secret_dir: "/run/secrets/mcpbroker/broker".into(),
             deploy: DeployConfig::default(),
-            deployment: DeploymentConfig::default(),
-            controller: ControllerConfig::default(),
         }
     }
 }
@@ -60,14 +56,14 @@ impl BrokerConfig {
     pub fn secret_path(&self, name: &str) -> anyhow::Result<PathBuf> {
         crate::model::validate_name(name)?;
         anyhow::ensure!(
-            self.secret_mount_dir.is_absolute()
-                && self.secret_mount_dir.components().all(|part| !matches!(
+            self.secret_dir.is_absolute()
+                && self.secret_dir.components().all(|part| !matches!(
                     part,
                     std::path::Component::ParentDir | std::path::Component::CurDir
                 )),
-            "broker.secret_mount_dir must be an absolute directory"
+            "broker.secret_dir must be an absolute directory"
         );
-        Ok(self.secret_mount_dir.join(format!("{name}.env")))
+        Ok(self.secret_dir.join(format!("{name}.env")))
     }
 }
 
@@ -105,18 +101,6 @@ impl AuthGuardIntegration {
 #[serde(default, deny_unknown_fields)]
 pub struct BrokerProtocol {
     pub namespace_separator: NamespaceSeparator,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DeploymentConfig {
-    pub replica_count: usize,
-}
-
-impl Default for DeploymentConfig {
-    fn default() -> Self {
-        Self { replica_count: 1 }
-    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -164,49 +148,144 @@ impl Performance {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeployConfig {
-    pub allowed_modes: Vec<DeploymentMode>,
-    pub state_dir: PathBuf,
-    pub startup_timeout_seconds: u64,
+    pub mode: DeploymentMode,
+    pub domain: String,
+    pub host: HostDeployConfig,
+    pub docker: DockerDeployConfig,
+    pub kubernetes: KubernetesDeployConfig,
+}
+
+impl DeployConfig {
+    pub fn endpoint(&self, name: &str) -> Option<String> {
+        (!self.domain.is_empty()).then(|| {
+            let port = (self.mode == DeploymentMode::Kubernetes)
+                .then_some(self.kubernetes.gateway_port)
+                .flatten()
+                .filter(|port| *port != 443)
+                .map_or_else(String::new, |port| format!(":{port}"));
+            format!("https://{}{port}/{name}", self.domain)
+        })
+    }
+
+    pub fn public_endpoint(&self, name: &str) -> Option<String> {
+        if self.mode == DeploymentMode::Kubernetes && self.kubernetes.ingress == IngressMode::None {
+            return None;
+        }
+        self.endpoint(name)
+    }
+
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        if !self.domain.is_empty() {
+            let parsed = reqwest::Url::parse(&format!("https://{}", self.domain))?;
+            anyhow::ensure!(
+                parsed.host_str() == Some(self.domain.as_str())
+                    && parsed.path() == "/"
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none(),
+                "broker.deploy.domain must be a lowercase DNS hostname"
+            );
+        }
+        self.host.ports()?;
+        if self.mode == DeploymentMode::Kubernetes && self.kubernetes.ingress != IngressMode::None {
+            anyhow::ensure!(
+                !self.domain.is_empty(),
+                "broker.deploy.domain is required for Kubernetes ingress"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostDeployConfig {
+    pub port_range: String,
+}
+
+impl Default for HostDeployConfig {
+    fn default() -> Self {
+        Self {
+            port_range: "18000-18999".into(),
+        }
+    }
+}
+
+impl HostDeployConfig {
+    pub fn ports(&self) -> anyhow::Result<std::ops::RangeInclusive<u16>> {
+        use anyhow::Context as _;
+        let (first, last) = self
+            .port_range
+            .split_once('-')
+            .context("host.port_range must use FIRST-LAST")?;
+        let (first, last): (u16, u16) = (first.parse()?, last.parse()?);
+        anyhow::ensure!(first > 0 && first <= last, "invalid host.port_range");
+        Ok(first..=last)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockerDeployConfig {
     pub image: String,
     pub container_port: u16,
-    pub docker_network: Option<String>,
-    pub docker_publish_ip: String,
-    pub docker_endpoint_host: String,
-    pub namespace: String,
-    pub kubernetes_workload_prefix: String,
+    pub network: Option<String>,
+    pub publish_ip: String,
+    pub endpoint_host: String,
+}
+
+impl Default for DockerDeployConfig {
+    fn default() -> Self {
+        Self {
+            image: "mcpbroker/mcpbroker:latest".into(),
+            container_port: 8081,
+            network: None,
+            publish_ip: "127.0.0.1".into(),
+            endpoint_host: "127.0.0.1".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IngressMode {
+    Envoy,
+    #[default]
+    Nginx,
+    None,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KubernetesDeployConfig {
+    pub ingress: IngressMode,
+    pub kube_auth: PathBuf,
+    pub image: String,
+    pub container_port: u16,
+    pub workload_prefix: String,
     pub gateway_name: String,
     pub gateway_namespace: Option<String>,
     pub gateway_section_name: Option<String>,
-    pub gateway_hostname: String,
-    pub gateway_scheme: String,
     pub gateway_port: Option<u16>,
-    pub workload_env: Vec<String>,
     pub workload_secret_name: String,
 }
 
-impl Default for DeployConfig {
+impl Default for KubernetesDeployConfig {
     fn default() -> Self {
         Self {
-            allowed_modes: vec![DeploymentMode::Host],
-            state_dir: "data/workloads".into(),
-            startup_timeout_seconds: 30,
-            image: "mcpbroker:local".into(),
+            ingress: IngressMode::Nginx,
+            kube_auth: PathBuf::new(),
+            image: "mcpbroker/mcpbroker:latest".into(),
             container_port: 8081,
-            docker_network: None,
-            docker_publish_ip: "127.0.0.1".into(),
-            docker_endpoint_host: "127.0.0.1".into(),
-            namespace: "default".into(),
-            kubernetes_workload_prefix: "mcpbroker".into(),
+            workload_prefix: "mcpbroker".into(),
             gateway_name: "envoy".into(),
             gateway_namespace: None,
             gateway_section_name: None,
-            gateway_hostname: String::new(),
-            gateway_scheme: "https".into(),
             gateway_port: None,
-            workload_env: Vec::new(),
             workload_secret_name: String::new(),
         }
     }

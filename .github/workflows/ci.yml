@@ -340,7 +340,7 @@ jobs:
           mapfile -t base_images <<< "$images"
           docker build --pull=false --target runtime \
             --build-arg "RUST_IMAGE=${base_images[0]}" --build-arg "NODE_IMAGE=${base_images[1]}" \
-            --build-arg "RUNTIME_IMAGE=${base_images[2]}" --build-arg MCPBROKER_CARGO_FEATURES=db-clickhouse \
+            --build-arg "RUNTIME_IMAGE=${base_images[2]}" --build-arg MCPBROKER_CARGO_FEATURES=db-clickhouse,db-bigquery \
             --tag mcpbroker-native-db:e2e --file deploy/docker/Dockerfile .
           echo "MCPBROKER_E2E_NATIVE_DB_IMAGE=mcpbroker-native-db:e2e" >> "$GITHUB_ENV"
       - name: Run every Kubernetes verifier

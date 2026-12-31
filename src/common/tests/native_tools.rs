@@ -62,7 +62,7 @@ fn validates_operation_ids_without_truncation_or_disambiguation() {
 }
 
 #[tokio::test]
-async fn catalog_persists_resolved_json_and_yaml_groups_and_reuses_them_on_restart() {
+async fn catalog_preserves_definitions_and_resolves_native_groups_at_startup() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path();
     let schemas = root.join("openapi");
@@ -77,12 +77,12 @@ kind: VirtualMCPServer
 metadata: {name: catalog-fixture}
 spec:
   backends:
-    static_services:
+    services:
       - {name: issues, kind: api, api: {endpoint: 'https://issues.example.test'}}
-      - {name: status, kind: api, api: {endpoint: 'https://status.example.test', openapiPath: './openapi/status.json'}}
+      - {name: status, kind: api, api: {endpoint: 'https://status.example.test', openapiRef: 'status'}}
   nativeTools:
     - backendRef: issues
-      openapiPath: ./openapi/issues.yaml
+      openapiRef: issues
       expose: {includes: [get_issues_list]}
     - backendRef: status
   virtualTools:
@@ -111,15 +111,16 @@ spec:
     let spec = &snapshot["spec"];
     assert_eq!(spec["nativeTools"][1]["backendRef"], "status");
     assert_eq!(
-        spec["backends"]["static_services"][0]["api"]["endpoint"],
+        spec["backends"]["services"][0]["api"]["endpoint"],
         "https://issues.example.test"
     );
     assert_eq!(spec["virtualTools"][0]["name"], "inspect_issue");
-    assert_eq!(spec["resolvedNativeTools"][0]["name"], "get_issue_detail");
-    assert_eq!(spec["resolvedNativeTools"][0]["exposed"], false);
-    assert_eq!(spec["resolvedNativeTools"][1]["name"], "get_issues_list");
-    assert_eq!(spec["resolvedNativeTools"][2]["name"], "http_status");
-    assert_eq!(spec["resolvedNativeTools"][2]["backendRef"], "status");
+    assert!(spec.get("resolvedNativeTools").is_none());
+    let mut runtime = stored.manifest().unwrap();
+    resolve_manifest(&mut runtime, &SchemaRoot(root)).unwrap();
+    assert_eq!(runtime.spec.native_tools.len(), 3);
+    assert_eq!(runtime.spec.native_tools[2].tool.name, "http_status");
+    assert!(!runtime.spec.native_tools[0].exposed);
     drop(store);
 
     std::fs::remove_file(yaml_path).unwrap();
@@ -145,14 +146,14 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"example"},
         "spec":{
             "expose":{"excludes":["get_private_item"]},
-            "backends":{"tlss":{"relay":{"mode":"NONE"}},"static_services":[
+            "backends":{"tlss":[{"name":"bridge","mode":"NONE"}],"services":[
                 {"name":"default","kind":"api","api":{"endpoint":"https://api.example.test","openapi":schema(&["GetPrivateItem", "get-public-item"])}},
-                {"name":"bridge","kind":"relay","tunnel":{"type":"FILE"},"tlsRef":"relay"}
+                {"name":"bridge","kind":"relay","tunnel":{"type":"FILE"},"tlsRef":"bridge"}
             ]}
         }
     });
     let work = tempfile::tempdir().unwrap();
-    let root = SchemaRoot::Catalog(work.path());
+    let root = SchemaRoot(work.path());
     let mut manifest = Manifest::from_resource(source.clone()).unwrap();
     resolve_manifest(&mut manifest, &root).unwrap();
     assert_eq!(manifest.spec.native_tools.len(), 2);
@@ -179,11 +180,11 @@ fn resolves_default_and_validates_groups_and_schema_paths() {
             "snake_case",
         ),
         (
-            json!({"backendRef":"default","openapiPath":"missing.yaml"}),
-            "missing.yaml",
+            json!({"backendRef":"default","openapiRef":"missing"}),
+            "missing",
         ),
         (
-            json!({"backendRef":"default","openapiPath":"broken.json"}),
+            json!({"backendRef":"default","openapiRef":"broken"}),
             "expected OpenAPI 2.0 or 3.x",
         ),
     ] {

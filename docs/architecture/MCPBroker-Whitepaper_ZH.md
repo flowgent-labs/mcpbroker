@@ -39,7 +39,7 @@ MUST、MUST NOT、SHOULD、SHOULD NOT 和 MAY 在使用全大写时具有 BCP 14
 | 数据面 | 每个 Broker 实例加载一份 manifest，对客户端提供 MCP 端点并执行工具。 |
 | Relay | Proxy 与宿主机 Server 通过可插拔 transport 交换请求、结果和产物引用。 |
 
-清单目录导入和管理 API 提供两种创建入口。直接运行的 Broker 可以用 SQLite 和清单目录。管理 API 创建并协调受管工作负载，可在管理入口启用 OIDC。Host、Docker 和 K8S-Envoy 由资源的 `spec.deployment` 选择，受 `broker.deploy.allowed_modes` 限定。
+清单目录导入和管理 API 提供两种创建入口。直接运行的 Broker 可以用 SQLite 和清单目录。管理 API 创建并协调受管工作负载，可在管理入口启用 OIDC。安装通过 `broker.deploy.mode` 选择 Host、Docker 或 Kubernetes。
 
 ### 2. 拓扑与运行流
 
@@ -73,7 +73,7 @@ Broker 通过 `--manifest` 加载清单，或通过 `--name` 从目录库读取�
 
 端点处理 JSON-RPC 初始化、通知、ping、`tools/list` 和 `tools/call`。工具调用独立于会话存储。POST 返回 JSON。对于已获准访问且 Origin 合规的客户端，GET 返回 HTTP 405。初始化支持 `2024-11-05`、`2025-03-26`、`2025-06-18` 和 `2025-11-25` 四个 MCP 协议版本。
 
-`spec.nativeTools` 按组将 OpenAPI 2 或 3 Schema 绑定到命名 HTTP 后端。Schema 来自组内的 `openapiPath` 或后端关联配置。省略数组时，Broker 尝试使用名为 `default` 的后端的 Schema。导入器合并路径和操作级参数并解析内部引用，外部引用应预先打包。工具名由 operationId 转换为 1 至 64 字符的 ASCII snake_case，转换后重名会中止导入。公开规则匹配转换后的名称，隐藏工具仍可由流水线 `call` 节点调用。
+`spec.nativeTools` 按组将 OpenAPI 2 或 3 Schema 绑定到命名 HTTP 后端。Schema 来自组内的 `openapiRef` 或后端关联配置。省略数组时，Broker 尝试使用名为 `default` 的后端的 Schema。导入器合并路径和操作级参数并解析内部引用，外部引用应预先打包。工具名由 operationId 转换为 1 至 64 字符的 ASCII snake_case，转换后重名会中止导入。公开规则匹配转换后的名称，隐藏工具仍可由流水线 `call` 节点调用。
 
 | 节点 | 行为 |
 | --- | --- |
@@ -87,7 +87,7 @@ Broker 通过 `--manifest` 加载清单，或通过 `--name` 从目录库读取�
 
  3.3 Relay 与 transport
 
-`RelayTransport` 提供请求发送、交付轮询和写回确认。`relayer.transport.type: FILE` 通过文件队列 provider 发现工作区并确认已持久化的 JSON-RPC 记录。`CONNECT` 传输通过 HTTP 监听器接收 JSON-RPC 和 CONNECT。两种模式共用后端分发逻辑。[传输接口](../../src/relay/src/transport/mod.rs) · [Direct 实现](../../src/relay/src/transport/direct.rs)
+`RelayTransport` 提供请求发送、交付轮询和写回确认。`tunnel.type: FILE` 通过文件队列 provider 发现工作区并确认已持久化的 JSON-RPC 记录。`CONNECT` 传输通过 HTTP 监听器接收 JSON-RPC 和 CONNECT。两种模式共用后端分发逻辑。[传输接口](../../src/relay/src/transport/mod.rs) · [Direct 实现](../../src/relay/src/transport/direct.rs)
 
 Relay Server 每跳从 `relayer.backends` 解析一段 MCP 命名空间。`kind: relay` 指向下一跳 proxy，`kind: upstream` 指向 MCP 服务，`kind: command` 选择宿主机执行。Relay 按 Internet-Draft 的前缀方案，使用 `__` 分隔 `params.name` 中的路由命名空间。Broker 的 call 和 command 节点可用 `via` 添加中继跳点。 [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
 

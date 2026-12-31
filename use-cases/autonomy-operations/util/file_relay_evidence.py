@@ -4,20 +4,22 @@ import json
 from secrets import token_hex
 import subprocess
 
+from util.backend_catalog import BackendCatalog
+
 
 class FileRelayEvidence:
     @staticmethod
     def require_psk(manifest):
         catalog = manifest["spec"]["backends"]
-        relay, = (backend for backend in catalog["static_services"] if backend["kind"] == "relay")
-        tls = catalog["tlss"][relay["tlsRef"]]
+        relay, = (backend for backend in catalog["services"] if backend["kind"] == "relay")
+        tls = BackendCatalog.profile(catalog, relay, "tls")
         assert relay["tunnel"]["type"] == "FILE" and tls["mode"] == "PSK", relay
-        assert tls["pskSecretEnv"], relay
+        assert tls["pskSecretRef"], relay
         return relay, tls
 
     @staticmethod
     def capture(binary, config, mailbox, environment, evidence):
-        command = [binary, "-c", config, "console", "relay", "--tail", "99", "--no-follow"]
+        command = [binary, "-c", config, "console", "relay", "-f", config.with_suffix(".vms.json"), "--tail", "99", "--no-follow"]
         records = {}
         for name, label in (("app.log", "requests"), ("app.out", "responses")):
             result = subprocess.run([*command, mailbox / name], env=environment,
@@ -29,15 +31,14 @@ class FileRelayEvidence:
 
     @classmethod
     def verify(cls, binary, config, mailbox, environment, evidence, method, target):
-        file_config = json.loads(config.read_text())["relayer"]["transport"]["file"]
-        assert file_config["mode"] == "PSK", file_config["mode"]
+        _, tls = cls.require_psk(json.loads(config.with_suffix(".vms.json").read_text()))
         captured = cls.capture(binary, config, mailbox, environment, evidence)
         request, = (row for row in captured["requests"] if row.get("method") == method
                     and target in (row.get("params", {}).get("name"), row.get("params", {}).get("backend_ref")))
         reply, = (row for row in captured["responses"] if row.get("id") == request["id"])
         assert request["jsonrpc"] == reply["jsonrpc"] == "2.0" and "error" not in reply, (request, reply)
-        command = [binary, "-c", config, "console", "relay", "--tail", "1", "--no-follow"]
-        other_key = {**environment, file_config["psk_secret_ref"]: token_hex(32)}
+        command = [binary, "-c", config, "console", "relay", "-f", config.with_suffix(".vms.json"), "--tail", "1", "--no-follow"]
+        other_key = {**environment, tls["pskSecretRef"]: token_hex(32)}
         encryption = {"mode": "PSK", "matchedRequestId": request["id"]}
         for name in ("app.log", "app.out"):
             rejected = subprocess.run([*command, mailbox / name], env=other_key, capture_output=True,

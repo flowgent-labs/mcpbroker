@@ -7,25 +7,40 @@ metadata:
 spec:
   backends:
     auths:
-      httpbin:
+      - name: httpbin
         oidc:
           enabled: false
           discoveryUrl: ""
           clientId: ""
-          clientSecretEnv:
+          clientSecretRef:
           scopes: ""
-    static_services:
+    services:
       - name: httpbin
         kind: api
         api:
           endpoint: https://httpbin.org
         tunnelRef: local
         authRef: httpbin
+      # - name: query-database
+      #   kind: database
+      #   database:
+      #     dialect: postgres
+      #     endpoint: postgresql://db.example.com/app  # Native database connection.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+      # - name: relay-bridge
+      #   kind: relay
+      #   tunnel:
+      #     type: FILE  # Or CONNECT for an HTTP tunnel.
+      #     endpoint: file:///var/run/mcpbroker/relay/file_q
+      #   tls:
+      #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
     - backendRef: httpbin
-      openapiPath: ./openapi/httpbin.yaml
+      openapiRef: httpbin
   virtualTools:
     - name: inspect_http_request
       description: Generate a request ID, echo it with a tag, and return a compact request summary.

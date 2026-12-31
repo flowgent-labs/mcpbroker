@@ -13,6 +13,8 @@ from uuid import uuid4
 import yaml
 
 from util.file_relay_evidence import FileRelayEvidence
+from util.relay import FileRelayBridge, RelayManifest
+from util.managed_vms import ManagedVms
 from util.host import Host
 from util.kubernetes import ScenarioRelease
 from util.opencode_fixture import OpenCodeFixture
@@ -101,16 +103,16 @@ GRANT SELECT ON {self.database}.{self.table} TO report_reader;
                   / "clickhouse-api-query-file-relay.v1.virtualmcpserver.yaml")
         self.manifest = yaml.safe_load(sample.read_text())
         relay, tls = FileRelayEvidence.require_psk(self.manifest)
-        self.broker_psk_env = tls["pskSecretEnv"]
+        self.broker_psk_env = tls["pskSecretRef"]
         for tool in self.manifest["spec"]["virtualTools"]:
             environment = tool["name"].rsplit("_plat", 1)[-1]
             database = f"e2e_autonomy_operations_clickhouse_api_{environment}"
             database_input = tool["inputSchema"]["properties"]["database"]
             database_input.update(enum=[database], default=database)
         targets = [{"name": backend["name"], "kind": "api", "endpoint": self.upstream, "tls": {"ca_cert": ca.read_text()}}
-                   for backend in self.manifest["spec"]["backends"]["static_services"] if backend["kind"] == "api"]
+                   for backend in self.manifest["spec"]["backends"]["services"] if backend["kind"] == "api"]
         self.dynamic_endpoint = f"http://127.0.0.1:{self.upstream_port}/mcp"
-        self.manifest["spec"]["backends"]["static_services"].append({
+        self.manifest["spec"]["backends"]["services"].append({
             "name": "clickhouse-dynamic", "kind": "api", "api": {"endpoint": self.dynamic_endpoint},
             "tunnelRef": relay["name"],
         })
@@ -125,17 +127,16 @@ GRANT SELECT ON {self.database}.{self.table} TO report_reader;
         self.mailbox = self.release.work / "mailbox"
         self.mailbox.mkdir(mode=0o700)
         psk = token_hex(32)
-        vm_mailbox = {"mbox_vm_path": "/workspace/mailbox", "poll_interval": "25ms",
-                      "mode": "PSK", "psk_secret_ref": "relay-file-psk"}
         server = self.relay_config = self.release.work / "server.json"
         server_port = Host.available_port()
         server.write_text(json.dumps({
             "mgmt": {"enabled": True, "host": "127.0.0.1", "port": server_port},
             "relayer": {
-                "transport": {"type": "FILE", "file": {**vm_mailbox, "mbox_host_path": str(self.mailbox)}},
-                "backends": {"allow_dynamic_service_routing": True, "static_services": targets},
+                "bridge": {"poll_interval": "25ms"},
+                "backends": {"allow_dynamic_service_routing": True, "services": targets},
             },
         }))
+        relay_manifest = RelayManifest.file(server, "file:///workspace/mailbox")
         binary = self.binary = Path(os.getenv(
             "MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker"
         )).resolve(strict=True)
@@ -144,63 +145,18 @@ GRANT SELECT ON {self.database}.{self.table} TO report_reader;
         env["relay-file-psk"] = psk
         log = self.release.stack.enter_context((context.evidence / "file-relay-server.log").open("w"))
         self.release.stack.enter_context(Host.service(
-            [binary, "-c", server, "relay", "--server"], server_port, env=env, cwd=self.release.work, log=log,
+            [binary, "-c", server, "relay", "--server", "-f", relay_manifest, "--mailbox-path", self.mailbox], server_port, env=env, cwd=self.release.work, log=log,
         ))
-        self._deploy_broker(vm_mailbox, psk)
+        self.step("Reconcile the ClickHouse API VMS into a Broker Deployment",
+                  self.deploy_broker, context, relay, psk)
 
-    def _deploy_broker(self, vm_mailbox, psk):
-        name = "file-relay-broker"
-        labels = {"app": name}
-        config = {
-            "broker.json": {"server": {"broker": {"bind": "0.0.0.0:8080"}}},
-            "bridge.json": {"relayer": {
-                "transport": {"type": "FILE", "file": vm_mailbox},
-                "bridge": {"listen": "0.0.0.0:8081", "timeout": "20s"},
-            }},
-            "manifest.json": self.manifest,
-        }
-        containers = []
-        for role, port, args in (
-            ("broker", 8080, ["broker", "--manifest", "/etc/fixture/manifest.json"]),
-            ("bridge", 8081, ["relay", "--bridge"]),
-        ):
-            mounts = [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True},
-                      {"name": "mailbox", "mountPath": "/workspace/mailbox", "readOnly": role == "broker"}]
-            if role == "bridge":
-                mounts.append({"name": "relay-psk", "mountPath": "/var/run/secrets/mcpbroker/relay-file-psk",
-                               "readOnly": True})
-            else:
-                mounts.append({"name": "credentials", "mountPath": "/run/secrets/mcpbroker/broker/file-relay-credentials.env",
-                               "subPath": "credentials.env", "readOnly": True})
-            containers.append({
-                "name": role, "image": self.broker_image, "imagePullPolicy": "Never",
-                "args": ["-c", f"/etc/fixture/{role}.json", *args], "volumeMounts": mounts,
-                "readinessProbe": {"httpGet": {"path": "/healthz", "port": port}, "periodSeconds": 1},
-            })
-        self.release.apply(
-            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
-             "data": {key: json.dumps(value) for key, value in config.items()}},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "relay-file-psk"},
-             "stringData": {"key": psk}},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "file-relay-credentials"},
-             "stringData": {"credentials.env": f"{self.broker_psk_env}={psk}\n"}},
-            {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name},
-             "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Egress"]}},
-            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
-             "spec": {"selector": labels, "ports": [{"port": 8080}]}},
-            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
-             "spec": {"selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": {
-                 "automountServiceAccountToken": False,
-                 "securityContext": {"runAsUser": os.getuid(), "runAsGroup": os.getgid()},
-                 "containers": containers,
-                 "volumes": [{"name": "config", "configMap": {"name": name}},
-                             {"name": "relay-psk", "secret": {"secretName": "relay-file-psk"}},
-                             {"name": "credentials", "secret": {"secretName": "file-relay-credentials",
-                                 "items": [{"key": "credentials.env", "path": "credentials.env"}]}},
-                             {"name": "mailbox", "hostPath": {"path": str(self.mailbox), "type": "Directory"}}],
-             }}}},
-        )
-        self.release.cmd("rollout", "status", f"deployment/{name}", "--timeout=240s", timeout=245)
+    def deploy_broker(self, context, relay, psk):
+        name = self.manifest["metadata"]["name"]
+        relay["tunnel"]["endpoint"] = FileRelayBridge.deploy(self.release, self.broker_image, self.mailbox,
+                                                             "/workspace/mailbox", psk, name)
+        manager = ManagedVms(context, self.release, self.broker_image)
+        self.endpoint = manager.register(self.manifest, {self.broker_psk_env: psk})
+        self.cluster_endpoint = manager.cluster_endpoint(name)
 
     result_columns = ["version_id", "status", "job_name"]
 
@@ -234,7 +190,7 @@ FORMAT JSONEachRow;
         before = [path.stat().st_size if path.exists() else 0 for path in queues]
         columns = self.result_columns
         rows = self.step("Query ClickHouse over FILE from OpenCode and verify both rows", OpenCodeFixture.query,
-                         context, self.release, "http://file-relay-broker:8080/mcp", "e2e-clickhouse-api-query-file-relay",
+                         context, self.release, self.cluster_endpoint, "e2e-clickhouse-api-query-file-relay",
                          columns, [[3, "succeeded", f"reconciliation-{self.run_id}"],
                                    [1, "succeeded", f"settlement-{self.run_id}"]], decode=self.decode_rows)
         assert any(item["method"] == "POST" and item["tls"] for item in self.tls_requests), self.tls_requests
@@ -260,7 +216,7 @@ FORMAT JSONEachRow;
         }, indent=2))
 
     def verify_dynamic(self, context, expected_rows):
-        endpoint = self.release.start_forward("deployment/file-relay-broker", 8080) + "/mcp"
+        endpoint = self.endpoint
         rows = Mcp.call(endpoint, "clickhouse_select_dynamic_fixture", {
             "database": self.database, "table_name": self.table, "limit": 3, "columns": self.result_columns,
             "order_columns": ["version_id"], "order_direction": "desc", "filter": {"status": "succeeded"},

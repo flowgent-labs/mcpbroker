@@ -29,14 +29,10 @@ enum Command {
     /// Run the management API and web console.
     Api,
     /// Serve one virtual MCP server.
-    #[command(group(ArgGroup::new("source").args(["manifest", "name"])))]
     Broker {
-        /// Run this VirtualMCPServer manifest using its metadata.name.
-        #[arg(long)]
-        manifest: Option<PathBuf>,
-        /// Load the named VirtualMCPServer from the configured catalog.
-        #[arg(long)]
-        name: Option<String>,
+        /// A file containing exactly one VirtualMCPServer.
+        #[arg(short = 'f', long = "manifest")]
+        manifest: PathBuf,
     },
     /// Reconcile VirtualMCPServer custom resources through the management API.
     Controller,
@@ -47,6 +43,12 @@ enum Command {
         bridge: bool,
         #[arg(long)]
         server: bool,
+        #[arg(short = 'f', long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        mailbox_path: Option<PathBuf>,
     },
     /// Connect to the management API from a terminal.
     Console {
@@ -68,6 +70,10 @@ enum ConsoleTool {
         no_follow: bool,
         /// Path to app.log or app.out.
         file: PathBuf,
+        #[arg(short = 'f', long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        backend: Option<String>,
     },
 }
 
@@ -86,15 +92,20 @@ fn main() -> Result<()> {
                 tail,
                 no_follow,
                 file,
+                manifest,
+                backend,
             }),
         ..
     } = &cli.command
     {
-        let config = if cli.config == Path::new("etc/mcpbroker.yaml") && !cli.config.exists() {
+        let mut config = if cli.config == Path::new("etc/mcpbroker.yaml") && !cli.config.exists() {
             Config::default()
         } else {
             Config::load_relay(&cli.config)?
         };
+        if let Some(path) = manifest {
+            config = relay_config(config, path, backend.as_deref(), None)?;
+        }
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -106,10 +117,36 @@ fn main() -> Result<()> {
                 &config.secrets,
             ));
     }
-    let config = match &cli.command {
-        Command::Relay { .. } => Config::load_relay(&cli.config)?,
+    let mut config = match &cli.command {
+        Command::Relay {
+            manifest,
+            backend,
+            mailbox_path,
+            ..
+        } => relay_config(
+            Config::load_relay(&cli.config)?,
+            manifest,
+            backend.as_deref(),
+            mailbox_path.clone(),
+        )?,
         _ => Config::load(&cli.config)?,
     };
+    if matches!(cli.command, Command::Relay { server: true, .. }) {
+        if let Some(tunnel) = &config.relayer.transport.connect.tunnel {
+            use mcpbroker_common::model::TunnelTlsMode;
+            if tunnel.tls.mode != TunnelTlsMode::None {
+                let ca =
+                    (tunnel.tls.mode == TunnelTlsMode::Mtls).then_some(tunnel.tls.ca_cert.as_str());
+                let acceptor = mcpbroker_common::route::tls::acceptor_with_client_ca(
+                    &config.server.tls,
+                    &config.secrets,
+                    ca,
+                )?
+                .context("CONNECT TLS server requires server.tls certificate and key")?;
+                config.relayer.transport.connect.acceptor = Some(acceptor);
+            }
+        }
+    }
     let workers = match &cli.command {
         Command::Broker { .. } => config.server.broker.worker_threads,
         _ => config.server.api.worker_threads,
@@ -139,15 +176,15 @@ fn main() -> Result<()> {
             match cli.command {
                 Command::Api => mcpbroker_api::run(config).await,
                 Command::Controller => {
-                    mcpbroker_controller::run(&config.broker.controller, &config.secrets).await
+                    mcpbroker_controller::run(
+                        &config.controller,
+                        &config.broker.deploy.kubernetes.kube_auth,
+                        &config.secrets,
+                    )
+                    .await
                 }
-                Command::Broker { manifest, name } => {
-                    let source = match (manifest, name) {
-                        (Some(path), _) => BrokerSource::Manifest(path),
-                        (_, Some(name)) => BrokerSource::Catalog(name),
-                        (None, None) => BrokerSource::Configured,
-                    };
-                    mcpbroker_runtime::run(config, source).await
+                Command::Broker { manifest } => {
+                    mcpbroker_runtime::run(config, BrokerSource::Manifest(manifest)).await
                 }
                 Command::Relay { bridge: true, .. } => {
                     let _heartbeat = mcpbroker_relay::monitor::heartbeat(
@@ -179,4 +216,31 @@ fn main() -> Result<()> {
                 Command::Console { url, .. } => console::run(&config, url).await,
             }
         })
+}
+
+fn relay_config(
+    mut config: Config,
+    path: &Path,
+    backend: Option<&str>,
+    mailbox: Option<PathBuf>,
+) -> Result<Config> {
+    use mcpbroker_common::model::{BackendKind, Manifest};
+    let manifest = Manifest::parse(&std::fs::read_to_string(path)?)?;
+    if let Some(reference) = manifest.spec.secret_ref.as_deref() {
+        config = config.load_vms_secret(reference)?;
+    }
+    let mut choices = manifest.spec.backends.iter().filter(|candidate| {
+        candidate.kind == BackendKind::Relay && backend.is_none_or(|name| name == candidate.name)
+    });
+    let selected = choices
+        .next()
+        .context("manifest has no matching relay backend")?;
+    ensure!(
+        choices.next().is_none(),
+        "select the relay backend with --backend"
+    );
+    config
+        .relayer
+        .configure_tunnel(selected.relay_tunnel()?, mailbox)?;
+    Ok(config)
 }

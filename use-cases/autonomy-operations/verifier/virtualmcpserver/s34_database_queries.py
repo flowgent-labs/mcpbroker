@@ -12,6 +12,9 @@ import yaml
 
 from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
 from util.host import Host
+from util.backend_catalog import BackendCatalog
+from util.managed_vms import ManagedVms
+from util.relay import RelayManifest
 from util.kubernetes import Kubernetes, ScenarioRelease
 from util.opencode_fixture import OpenCodeFixture
 from util.tls_fixture import TlsFixture
@@ -86,8 +89,7 @@ class ConnectDatabaseVerifier(DatabaseFixtureVerifier):
         )
         self.deploy_relay(self.server, "--server")
         self.deploy_relay(self.bridge, "--bridge")
-        self.deploy_broker()
-        self.endpoint = self.release.start_forward(f"deployment/{self.broker}", 8080) + "/mcp"
+        self.step("Reconcile the database VMS into a Broker Deployment", self.deploy_broker, context)
 
     def configure_mtls(self):
         work = self.release.work
@@ -103,16 +105,15 @@ class ConnectDatabaseVerifier(DatabaseFixtureVerifier):
 
     def deploy_relay(self, name, role):
         labels = {"app": name}
-        connect = {"listen": "127.0.0.1:8080"}
-        relay = {"transport": {"type": "CONNECT", "connect": connect}}
+        relay = {"bridge": {"listen": "127.0.0.1:8080"}}
+        peer = "http://127.0.0.1:8080"
         if role == "--server":
-            relay["backends"] = {"static_services": [
+            relay["backends"] = {"services": [
                 {"name": self.database_name, "kind": "database", "endpoint": f"tcp://{self.authority}"},
             ]}
         else:
-            connect["server_endpoint"] = ("http://127.0.0.1:8444" if self.connect_mode == "MTLS"
-                                          else f"http://{self.server}:{self.peer_port}")
-            relay["bridge"] = {"listen": "127.0.0.1:8080"}
+            peer = ("http://127.0.0.1:8444" if self.connect_mode == "MTLS"
+                    else f"http://{self.server}:{self.peer_port}")
         config = {
             "logging": {"mode": "JSON", "level": "info,mcpbroker_relay::transport=debug"},
             "relayer": relay,
@@ -135,12 +136,13 @@ class ConnectDatabaseVerifier(DatabaseFixtureVerifier):
                 audit["volumeMounts"].append({"name": "client", "mountPath": "/etc/client", "readOnly": True})
         relay_container = {
             "name": "relay", "image": self.image, "imagePullPolicy": "Never",
-            "args": ["-c", "/etc/fixture/relay.json", "relay", role],
+            "args": ["-c", "/etc/fixture/relay.json", "relay", role, "-f", "/etc/fixture/relay.vms.json"],
             "volumeMounts": [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True}],
         }
         self.release.apply(
             {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
-             "data": {"relay.json": json.dumps(config)}},
+             "data": {"relay.json": json.dumps(config),
+                      "relay.vms.json": json.dumps(RelayManifest.definition(peer, kind="CONNECT", mode="NONE"))}},
             {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
              "spec": {"selector": labels, "ports": [{"port": self.peer_port}]}},
             {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
@@ -154,52 +156,32 @@ class ConnectDatabaseVerifier(DatabaseFixtureVerifier):
     def authority(self):
         return f"{self.database_name}:{self.database_port}"
 
-    def deploy_broker(self):
-        name = self.broker
-        labels = {"app": name}
+    def deploy_broker(self, context):
         manifest, credentials = self.manifest_fixture(self.database_name, self.database_scheme, self.authority)
+        manifest["metadata"]["name"] = self.broker
         catalog = manifest["spec"]["backends"]
-        relay, = (backend for backend in catalog["static_services"] if backend["kind"] == "relay")
-        tls = catalog["tlss"][relay["tlsRef"]]
+        relay, = (backend for backend in catalog["services"] if backend["kind"] == "relay")
+        tls = BackendCatalog.profile(catalog, relay, "tls")
         assert relay["tunnel"]["type"] == "CONNECT" and tls["mode"] == self.connect_mode, relay
         scheme = "https" if self.connect_mode == "MTLS" else "http"
         relay["tunnel"]["endpoint"] = f"{scheme}://{self.bridge}:{self.peer_port}"
-        volumes = [{"name": "config", "configMap": {"name": name}}]
-        mounts = [{"name": "config", "mountPath": "/etc/fixture", "readOnly": True}]
         if self.connect_mode == "MTLS":
-            tls.update(caCert="/etc/relay-tls/ca.pem", clientCert="/etc/relay-tls/broker.pem")
-            credentials[tls["clientKeyEnv"]] = self.broker_key.read_text()
-            volumes.append({"name": "ca", "configMap": {"name": "connect-wire", "items": [
-                {"key": "ca.pem", "path": "ca.pem"}, {"key": "broker.pem", "path": "broker.pem"},
-            ]}})
-            mounts.append({"name": "ca", "mountPath": "/etc/relay-tls", "readOnly": True})
-        config = {"server": {"broker": {"bind": "0.0.0.0:8080"}},
-                  "logging": {"mode": "JSON", "level": "info,mcpbroker_runtime::pipeline::database::relay=debug"}}
+            tls.update(caCert=self.ca.read_text(), clientCert=self.broker_cert.read_text())
+            credentials[tls["clientKey"]] = self.broker_key.read_text()
         self.release.apply(
-            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
-             "data": {"broker.json": json.dumps(config), "manifest.json": json.dumps(manifest)}},
-            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name}, "stringData": credentials},
-            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
-             "spec": {"selector": labels, "ports": [{"port": 8080}]}},
             {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "relay-server-ingress"},
              "spec": {"podSelector": {"matchLabels": {"app": self.server}}, "policyTypes": ["Ingress"],
                       "ingress": [{"from": [{"podSelector": {"matchLabels": {"app": self.bridge}}}],
                                    "ports": [{"port": self.peer_port}]}]}},
             {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": "relay-bridge-ingress"},
              "spec": {"podSelector": {"matchLabels": {"app": self.bridge}}, "policyTypes": ["Ingress"],
-                      "ingress": [{"from": [{"podSelector": {"matchLabels": labels}}],
+                      "ingress": [{"from": [{"podSelector": {"matchLabels": {"mcpbroker/virtual-server": self.broker}}}],
                                    "ports": [{"port": self.peer_port}]}]}},
-            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
-             "spec": {"selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": {
-                 "automountServiceAccountToken": False,
-                 "volumes": volumes,
-                 "containers": [{"name": "broker", "image": self.image, "imagePullPolicy": "Never",
-                     "args": ["-c", "/etc/fixture/broker.json", "broker", "--manifest", "/etc/fixture/manifest.json"],
-                     "envFrom": [{"secretRef": {"name": name}}],
-                     "volumeMounts": mounts,
-                     "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080}, "periodSeconds": 1}}],
-             }}}},
         )
+        manager = ManagedVms(context, self.release, self.image,
+                             log_level="info,mcpbroker_runtime::pipeline::database::relay=debug")
+        self.endpoint = manager.register(manifest, credentials)
+        self.cluster_endpoint = manager.cluster_endpoint(self.broker)
 
     def forward_listener(self, workload, port):
         return Host.service(["kubectl", "--context", Kubernetes.context, "-n", self.release.namespace,
@@ -245,17 +227,17 @@ class ConnectDatabaseVerifier(DatabaseFixtureVerifier):
         spec = manifest["spec"]
         credentials = {}
         catalog = spec["backends"]
-        for backend in catalog["static_services"]:
+        for backend in catalog["services"]:
             if backend["kind"] != "database":
                 continue
             environment = backend["name"].rsplit("_", 1)[-1]
             backend["database"]["endpoint"] = f"{scheme}://{authority}"
-            catalog["tlss"][backend["tlsRef"]]["mode"] = "NONE"
+            BackendCatalog.profile(catalog, backend, "tls")["mode"] = "NONE"
             database = f"e2e_autonomy_operations_{name}"
             if environment != "platdev":
                 database = f"{database}_{environment}"
             backend["database"]["database"] = database
-            credentials[catalog["auths"][backend["authRef"]]["passwordRef"]] = self.passwords[name]
+            credentials[BackendCatalog.profile(catalog, backend, "auth")["passwordRef"]] = self.passwords[name]
         if name == "postgres":
             spec["virtualTools"].append({
                 "name": "postgres_result_fixture",
@@ -345,7 +327,7 @@ class E2ES34DatabaseQueriesVerifier(ConnectDatabaseVerifier):
     def execute(self, context):
         columns = ["customer_id", "display_name", "status", "version_id"]
         self.step("Query PostgreSQL from OpenCode and verify both rows", OpenCodeFixture.query, context, self.release,
-                  f"http://{self.broker}:8080/mcp", "e2e-postgres-query-connect-relay", columns,
+                  self.cluster_endpoint, "e2e-postgres-query-connect-relay", columns,
                   [{"customer_id": 2, "display_name": "Nguyen", "status": "active", "version_id": 2},
                    {"customer_id": 1, "display_name": "O'Reilly", "status": "active", "version_id": 1}])
         self.step("Verify both mTLS hops and native PostgreSQL TCP payloads", self.verify_connect_traffic, context)

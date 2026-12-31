@@ -1,15 +1,7 @@
 relayer:
-  transport:
-    type: FILE
-    file:
-      mode: PSK # NONE | PSK | TLS | MTLS
-      psk_secret_ref: relay-file-psk
-      poll_interval: 40ms
-      mbox_vm_path: /workspace/.cache
-      mbox_host_path: /workspace/.cache
   backends:
     allow_dynamic_service_routing: false
-    static_services:
+    services:
       - name: sonarqube-mcp
         kind: api
         endpoint: http://sonarqube-mcp:8081/mcp
@@ -72,3 +64,5 @@ relayer:
         timeout: 5s
         permissions:
           allow: []
+  bridge:
+    poll_interval: 25ms

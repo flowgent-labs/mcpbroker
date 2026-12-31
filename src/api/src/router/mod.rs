@@ -1,4 +1,5 @@
 mod authguard;
+mod vms;
 
 use std::sync::Arc;
 
@@ -99,14 +100,15 @@ pub(super) fn routes(
                 .with_state(proxy),
         );
     }
-    let mut public = public.layer(middleware::from_fn_with_state(metrics, metrics::record));
-    if index.is_file() {
+    let public = public.layer(middleware::from_fn_with_state(metrics, metrics::record));
+    let mut public = public;
+    let public = if index.is_file() {
         if settings.enabled {
             public = public
                 .route_service("/access-management", ServeFile::new(index.clone()))
                 .route_service("/profile", ServeFile::new(index.clone()));
         }
-        Ok([
+        [
             "/",
             "/servers",
             "/servers/create",
@@ -118,10 +120,30 @@ pub(super) fn routes(
         .fold(public, |router, path| {
             router.route_service(path, ServeFile::new(index.clone()))
         })
-        .fallback_service(ServeDir::new(&state.config.broker.web_root)))
+        .fallback_service(ServeDir::new(&state.config.broker.web_root))
     } else {
-        Ok(public)
-    }
+        public
+    };
+    let public = if state.config.broker.deploy.mode
+        != mcpbroker_common::model::DeploymentMode::Kubernetes
+        && !state.config.broker.deploy.domain.is_empty()
+    {
+        Router::new()
+            .fallback_service(public)
+            .layer(middleware::from_fn_with_state(
+                (
+                    state.clone(),
+                    reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()?,
+                ),
+                vms::route,
+            ))
+    } else {
+        public
+    };
+    Ok(public)
 }
 
 async fn management_limits(

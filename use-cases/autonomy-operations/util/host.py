@@ -41,15 +41,17 @@ class Host:
                         time.sleep(0.05)
                 else:
                     raise TimeoutError(f"Service did not listen on loopback port {address}")
-            yield
+            yield child
         finally:
             cls.stop(child, shutdown_timeout)
 
     @classmethod
     @contextmanager
-    def broker(cls, binary, config, role, evidence, overrides=None):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MCPBROKER__")}
+    def broker(cls, binary, config, role, evidence, overrides=None, *, cwd=None):
+        prefixes = ("MCPBROKER__", "SERVER__", "CONTROLLER__", "BROKER__", "RELAYER__", "MGMT__",
+                    "STORAGE__", "CACHE__", "LOGGING__")
+        env = {key: value for key, value in os.environ.items() if not key.startswith(prefixes)}
         env.update(overrides or {})
         with (evidence / f"{role}.log").open("w") as stream:
-            with cls.service([binary, "-c", config, role], env=env, log=stream, shutdown_timeout=8):
-                yield
+            with cls.service([binary, "-c", config, role], env=env, cwd=cwd, log=stream, shutdown_timeout=8) as child:
+                yield child

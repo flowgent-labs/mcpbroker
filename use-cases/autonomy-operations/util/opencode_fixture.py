@@ -10,11 +10,14 @@ from verifier.context import E2EImagesDefinitions
 
 class OpenCodeFixture:
     @staticmethod
-    def mcp_recorder(release, job_name, targets, image, *, namespace=None):
+    def mcp_recorder(release, job_name, targets, image, *, namespace=None, ca=None):
         name = job_name + "-mcp-wire"
         source = Path(__file__).with_name("mcp_wire.py").read_text()
+        files = {"mcp_wire.py": source}
+        if ca is not None:
+            files["ca.pem"] = ca.read_text()
         release.apply(
-            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": {"mcp_wire.py": source}},
+            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": files},
             {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
              "spec": {"selector": {"job-name": job_name}, "ports": [{"port": 8082}], "publishNotReadyAddresses": True}},
             namespace=namespace,
@@ -25,6 +28,8 @@ class OpenCodeFixture:
                      "env": [{"name": "MCP_WIRE_TARGETS", "value": json.dumps(targets)}],
                      "volumeMounts": [{"name": "mcp-wire", "mountPath": "/wire", "readOnly": True}],
                      "startupProbe": {"httpGet": {"path": "/healthz", "port": 8082}, "periodSeconds": 1}}
+        if ca is not None:
+            container["env"].append({"name": "MCP_WIRE_CA_FILE", "value": "/wire/ca.pem"})
         return volume, container, f"http://{name}:8082/mcp"
 
     @staticmethod

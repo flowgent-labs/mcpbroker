@@ -7,14 +7,14 @@ metadata:
 spec:
   backends:
     auths:
-      default:
+      - name: default
         oidc:
           enabled: false
           discoveryUrl: ""
           clientId: ""
-          clientSecretEnv:
+          clientSecretRef:
           scopes: ""
-    static_services:
+    services:
       - name: default
         kind: api
         api:
@@ -51,6 +51,21 @@ spec:
                     '200':
                       description: Successful response
         authRef: default
+      # - name: query-database
+      #   kind: database
+      #   database:
+      #     dialect: postgres
+      #     endpoint: postgresql://db.example.com/app  # Native database connection.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+      # - name: relay-bridge
+      #   kind: relay
+      #   tunnel:
+      #     type: FILE  # Or CONNECT for an HTTP tunnel.
+      #     endpoint: file:///var/run/mcpbroker/relay/file_q
+      #   tls:
+      #     mode: NONE
   nativeTools:
     - backendRef: default
   virtualTools:

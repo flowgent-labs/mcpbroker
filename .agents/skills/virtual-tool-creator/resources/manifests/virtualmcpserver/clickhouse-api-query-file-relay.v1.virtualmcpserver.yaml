@@ -8,48 +8,44 @@ spec:
   # secretRef: workload-credentials  # Reusable Secrets entry in the console.
   backends:
     tlss:
-      relay-bridge:
+      - name: relay-bridge
         mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
+        # verify: true  # CONNECT certificate verification.
         # caCert: ""
         # clientCert: ""
-        # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
+        # clientKey: ""
+        pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
+        # verify: true
+        # caCert: ""
+        # clientCert: ""
+        # clientKey: ""
+        # pskSecretRef: ""  # FILE relay only.
+        # serverName: ""  # Must match the target hostname.
+    auths:
+      - name: relay-bridge
+        oidc:
+          enabled: false
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretRef: ""
+          # scopes: ""
+        # static: # Relay Bridge credentials.
+        #   tokenRef: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+      - name: clickhouse-mcp_platdev
+        oidc:
+          enabled: false
+          # discoveryUrl: ""
+          # clientId: ""
+          # clientSecretRef: ""
+          # scopes: ""
+        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+        #   tokenRef: UPSTREAM_TOKEN
+        #   header: Authorization  # Or Cookie.
+    services:
       # CONNECT requires a direct relay and an approved HTTPS origin.
       # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
       # clickhouse-mcp_platdev-tls:  # Target TLS for direct or CONNECT. FILE uses Relay Server settings.
-        # certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      relay-bridge:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      clickhouse-mcp_platdev:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      # warehouse-native:
-        #     mode: password
-        #     username: mcp_reader
-        #     passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV  # Credential reference.
-    static_services:
       - name: relay-bridge
         kind: relay
         tunnel:
@@ -65,12 +61,12 @@ spec:
           stripMeta: false
         # method: GET  # Raw HTTP default.
         # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
+        # openapiRef: service
+        # openapi:   # Inline OpenAPI document instead of openapiRef.
         # enableMcpSessionForward: true
       # Register this backend name and its target endpoint in the Relay Server.
         tunnelRef: relay-bridge
-        # tlsRef: clickhouse-mcp_platdev-tls
+        # tls:
         authRef: clickhouse-mcp_platdev
       - <<: *clickhouse_backend
         name: &clickhouse_platsit clickhouse-mcp_platsit
@@ -86,7 +82,13 @@ spec:
       #     connectTimeout: 10s
       #     idleTimeout: 5m
       #   tunnelRef: relay-bridge
-      #   authRef: warehouse-native
+      # auth:
+      #       mode: password
+      #       username: mcp_reader
+      #       passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV  # Credential reference.
+      # - name: command-exec
+      #   kind: command
+      #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   virtualTools:
     - &clickhouse_columns
       name: clickhouse_select_columns_platdev

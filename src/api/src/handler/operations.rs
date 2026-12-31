@@ -244,17 +244,16 @@ pub async fn update_manifest(
         .transpose()
         .map_err(ApiError::internal)?
         .unwrap_or(entry.manifest().map_err(ApiError::internal)?);
-    let root = app.config.broker.manifests_dir.clone();
     let expected_name = name.clone();
     let definition = tokio::task::spawn_blocking(move || -> anyhow::Result<Manifest> {
         let mut document = serde_yaml::from_str(&change.yaml)?;
         redaction::restore(&mut document, &editable_document(&baseline)?)?;
-        let mut parsed: Manifest = serde_json::from_value(document)?;
+        let parsed: Manifest = serde_json::from_value(document)?;
         anyhow::ensure!(
             parsed.metadata.name == expected_name,
             "manifest name does not match the resource"
         );
-        manifest::resolve(&mut parsed, &root)?;
+        manifest::validate_definition(&parsed)?;
         Ok(parsed)
     })
     .await
@@ -314,7 +313,8 @@ pub async fn workload_action(
             return Err(ownership());
         }
         let applied = entry.manifest().map_err(ApiError::internal)?;
-        if workload.deployer != deployer_name(applied.spec.deployment) && action != "rollback" {
+        if workload.deployer != deployer_name(app.config.broker.deploy.mode) && action != "rollback"
+        {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "this workload is no longer current".into(),
@@ -375,7 +375,7 @@ fn deployer_name(mode: DeploymentMode) -> &'static str {
     match mode {
         DeploymentMode::Host => "host",
         DeploymentMode::Docker => "docker",
-        DeploymentMode::K8sEnvoy => "k8s_envoy",
+        DeploymentMode::Kubernetes => "k8s_envoy",
     }
 }
 
@@ -396,7 +396,7 @@ impl ControlPlane {
         event: Option<&str>,
     ) -> ApiResult<()> {
         let name = &manifest.metadata.name;
-        let mode = manifest.spec.deployment;
+        let mode = self.config.broker.deploy.mode;
         let workload =
             crate::deploy::named_workload(name, mode, &self.config).map_err(ApiError::internal)?;
         self.store
@@ -408,8 +408,8 @@ impl ControlPlane {
                 endpoint,
                 event,
                 message: None,
-                namespace: (mode == DeploymentMode::K8sEnvoy)
-                    .then_some(self.config.broker.deploy.namespace.as_str()),
+                namespace: (mode == DeploymentMode::Kubernetes)
+                    .then_some(self.config.controller.namespace.as_str()),
             })
             .await
             .map_err(ApiError::internal)
@@ -418,7 +418,7 @@ impl ControlPlane {
     async fn stop_workload(&self, manifest: &Manifest, status: &str, event: &str) -> ApiResult<()> {
         let result = self
             .deployers
-            .select(manifest.spec.deployment)
+            .select(self.config.broker.deploy.mode)
             .stop(&manifest.metadata.name, &self.config)
             .await;
         if result.is_err() {
@@ -454,7 +454,7 @@ impl ControlPlane {
                 && entry.attempted_generation == desired.generation)
             || (entry.applied_generation == desired.generation
                 && entry.status == "ready"
-                && !(restore_host && applied.spec.deployment == DeploymentMode::Host))
+                && !(restore_host && self.config.broker.deploy.mode == DeploymentMode::Host))
         {
             return Ok(AppliedResource {
                 endpoint: entry.endpoint,
@@ -499,9 +499,16 @@ impl ControlPlane {
             .await?;
         let started = self.start_workload(desired).await;
         match started {
-            Ok(endpoint) => {
+            Ok(crate::deploy::StartedBroker {
+                endpoint,
+                native_tools,
+            }) => {
+                let mut resolved = desired.clone();
+                if let Some(tools) = native_tools {
+                    resolved.spec.native_tools = tools;
+                }
                 self.store
-                    .finish_console(desired, generation, &endpoint)
+                    .finish_console(&resolved, generation, &endpoint)
                     .await
                     .map_err(ApiError::internal)?;
                 self.record_workload(desired, "running", Some(&endpoint), Some(event))
@@ -513,7 +520,7 @@ impl ControlPlane {
             Err(_) => {
                 let _ = self
                     .deployers
-                    .select(desired.spec.deployment)
+                    .select(self.config.broker.deploy.mode)
                     .stop(name, &self.config)
                     .await;
                 self.store

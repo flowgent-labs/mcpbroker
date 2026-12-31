@@ -2,10 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{ensure, Context, Result};
 
-use crate::{
-    model::{Manifest, NamespaceSeparator},
-    openapi::{resolve_manifest, SchemaRoot},
-};
+use crate::model::{Manifest, NamespaceSeparator};
 
 use super::VirtualServerStore;
 
@@ -43,7 +40,20 @@ pub async fn import_manifests(
     }
     paths.sort();
     for path in paths {
-        for manifest in read_manifests(&path).await? {
+        let source = tokio::fs::read_to_string(&path).await?;
+        if metadata.is_dir() {
+            let document: serde_yaml::Value = serde::Deserialize::deserialize(
+                serde_yaml::Deserializer::from_str(&source)
+                    .into_iter()
+                    .next()
+                    .context("empty catalog file")?,
+            )
+            .with_context(|| format!("read catalog file {}", path.display()))?;
+            if document.get("openapi").is_some() || document.get("swagger").is_some() {
+                continue;
+            }
+        }
+        for manifest in Manifest::parse_documents(&source)? {
             manifest
                 .validate_routing(separator)
                 .with_context(|| format!("validate routing in {}", path.display()))?;
@@ -52,7 +62,7 @@ pub async fn import_manifests(
                 "duplicate local manifest {}",
                 manifest.metadata.name
             );
-            if let Some(manifest) = resolve_local(store, manifest, &path).await? {
+            if let Some(manifest) = new_definition(store, manifest).await? {
                 manifests.push(manifest);
             }
         }
@@ -63,24 +73,6 @@ pub async fn import_manifests(
     Ok(())
 }
 
-pub async fn import_manifest(
-    store: &VirtualServerStore,
-    manifest: Manifest,
-    path: &Path,
-    separator: NamespaceSeparator,
-) -> Result<Manifest> {
-    manifest.validate_routing(separator)?;
-    let name = manifest.metadata.name.clone();
-    if let Some(manifest) = resolve_local(store, manifest, path).await? {
-        store.import(&[manifest]).await?;
-    }
-    store
-        .get(&name)
-        .await?
-        .context("imported manifest is missing")?
-        .manifest()
-}
-
 pub async fn read_manifests(path: &Path) -> Result<Vec<Manifest>> {
     let source = tokio::fs::read_to_string(path)
         .await
@@ -88,10 +80,9 @@ pub async fn read_manifests(path: &Path) -> Result<Vec<Manifest>> {
     Manifest::parse_documents(&source).with_context(|| format!("validate {}", path.display()))
 }
 
-async fn resolve_local(
+async fn new_definition(
     store: &VirtualServerStore,
-    mut manifest: Manifest,
-    path: &Path,
+    manifest: Manifest,
 ) -> Result<Option<Manifest>> {
     let name = &manifest.metadata.name;
     if let Some(record) = store.get(name).await? {
@@ -103,11 +94,5 @@ async fn resolve_local(
             return Ok(None);
         }
     }
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        resolve_manifest(&mut manifest, &SchemaRoot::file(&path))
-            .with_context(|| format!("resolve native tools in {}", path.display()))?;
-        Ok(Some(manifest))
-    })
-    .await?
+    Ok(Some(manifest))
 }

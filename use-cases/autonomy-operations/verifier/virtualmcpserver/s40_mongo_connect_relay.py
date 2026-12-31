@@ -25,7 +25,7 @@ class E2ES40MongoConnectRelayVerifier(ConnectDatabaseVerifier):
     def execute(self, context):
         columns = ["customer_id", "display_name", "status", "version_id"]
         self.step("Query MongoDB from OpenCode and verify both documents", OpenCodeFixture.query, context, self.release,
-                  f"http://{self.broker}:8080/mcp", "e2e-mongo-query-connect-relay", columns,
+                  self.cluster_endpoint, "e2e-mongo-query-connect-relay", columns,
                   [{"customer_id": 2, "display_name": "Nguyen", "status": "active", "version_id": 2},
                    {"customer_id": 1, "display_name": "O'Reilly", "status": "active", "version_id": 1}])
         self.step("Verify both plaintext CONNECT hops and native MongoDB TCP payloads", self.verify_connect_traffic, context)

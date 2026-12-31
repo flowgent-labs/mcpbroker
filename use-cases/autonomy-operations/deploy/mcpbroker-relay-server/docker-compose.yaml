@@ -3,11 +3,12 @@ services:
     extends:
       file: ../compose-images.yaml
       service: fixtures
-    command: ["-c", "/config/mcpbroker.yaml", "relay", "--server"]
+    command: ["-c", "/config/mcpbroker.yaml", "relay", "--server", "-f", "/relay-tunnel.yaml"]
     environment:
       relay-file-psk: ${MCPBROKER_E2E_RELAY_PSK:-}
       PATH: /config:/usr/local/bin:/usr/bin:/bin
       MCP_RELAY_COMMAND_ENV_KUBE_LOG_LEVEL: "1"
     volumes:
+      - ../relay-file.v1.virtualmcpserver.yaml:/relay-tunnel.yaml:ro
       - ./config:/config:ro
       - relay-workspace:/workspace

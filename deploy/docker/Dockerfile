@@ -32,14 +32,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 broker \
     && useradd --uid 65532 --gid 65532 --create-home broker \
-    && install -d -o 65532 -g 65532 /opt/mcpbroker/.sqlite /workspace /sandboxes
+    && install -d -o 65532 -g 65532 /opt/mcpbroker/.sqlite /opt/mcpbroker/data/workloads /run/secrets/mcpbroker/broker /workspace /sandboxes
 WORKDIR /opt/mcpbroker
 COPY --from=broker-build /src/target/release/mcpbroker /usr/local/bin/mcpbroker
 COPY --from=web-build /web/dist ./web/dist
 COPY etc ./etc
 USER 65532:65532
 ENTRYPOINT ["mcpbroker"]
-CMD ["broker", "--manifest", "etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"]
+CMD ["broker", "-f", "etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml"]
 
 FROM ${FIXTURE_BASE_IMAGE} AS fixtures
 USER root

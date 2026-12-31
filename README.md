@@ -29,7 +29,7 @@ Use Rust 1.99.1 and run from the repository root.
 ```sh
 cargo build --locked
 MCPBROKER__STORAGE__SQLITE__URL=sqlite://./.sqlite/mcpbroker.db \
-  ./target/debug/mcpbroker -c etc/mcpbroker.yaml broker --name httpbin-mcp
+  ./target/debug/mcpbroker broker -f etc/manifests/mcpserver/httpbin.v1.virtualmcpserver.yaml --config etc/mcpbroker.yaml
 ```
 
 The broker imports `broker.manifests_dir` at startup and serves `httpbin-mcp` at `http://127.0.0.1:8081/mcp`. You can omit `--name` when the catalog contains exactly one server. Each `spec.nativeTools` entry binds an OpenAPI 2 or 3 schema to a named HTTP backend. Exposure rules use names such as `get_issues_list`, converted from `getIssuesList`. Use `tools/list` to discover the available names. [Manifest examples](etc/manifests/mcpserver/README.md)

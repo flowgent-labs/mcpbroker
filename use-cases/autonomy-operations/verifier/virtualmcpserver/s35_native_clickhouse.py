@@ -2,18 +2,17 @@
 
 import json
 import os
-from pathlib import Path
 from secrets import token_hex
 from uuid import uuid4
 
 from verifier.context import BaseVerifier, E2EImagesDefinitions, Mcp
-from util.host import Host
+from util.backend_catalog import BackendCatalog
+from util.managed_vms import ManagedVms
 from util.kubernetes import Kubernetes, ScenarioRelease
 
 
 class E2ES35NativeClickHouseVerifier(BaseVerifier):
     def deploy(self, context):
-        self.binary = Path(os.getenv("MCP_BROKER_BINARY", context.root.parents[1] / "target/debug/mcpbroker")).resolve(strict=True)
         self.release = ScenarioRelease(context.root, context.timeout)
         self.release.namespace = f"mcpbroker-native-ch-{uuid4().hex[:8]}"
         self.release.open()
@@ -38,7 +37,9 @@ class E2ES35NativeClickHouseVerifier(BaseVerifier):
             "spec": {"replicas": 1, "selector": {"matchLabels": labels},
                      "template": {"metadata": {"labels": labels}, "spec": {"containers": [container]}}},
         }
-        self.release.apply(secret, workload)
+        service = {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "clickhouse"},
+                   "spec": {"selector": labels, "ports": [{"port": 9000, "targetPort": 9000}]}}
+        self.release.apply(secret, workload, service)
         self.release.cmd("rollout", "status", "deployment/clickhouse", "--timeout=120s", timeout=125)
 
     def init(self, context):
@@ -48,24 +49,19 @@ class E2ES35NativeClickHouseVerifier(BaseVerifier):
 CREATE TABLE e2e_autonomy_operations_clickhouse_direct_events (customer_id UInt64, status String, internal_note String) ENGINE = Memory;
 INSERT INTO e2e_autonomy_operations_clickhouse_direct_events VALUES (1, 'active', 'internal'), (2, 'inactive', 'internal');
 """)
-        port = Host.available_port()
-        self.release.stack.enter_context(Host.service(
-            ["kubectl", "--context", Kubernetes.context, "-n", self.release.namespace,
-             "port-forward", "deployment/clickhouse", f"{port}:9000"], port,
-        ))
-        config = self.release.work / "broker.json"
-        broker_port = Host.available_port()
-        config.write_text(json.dumps({"server": {"broker": {"bind": f"127.0.0.1:{broker_port}"}}}))
-        manifest = self.release.work / "clickhouse.json"
+        credentials = {"CLICKHOUSE_FIXTURE_PASSWORD": self.password,
+                       "CLICKHOUSE_WRONG_PASSWORD": token_hex(18)}
+        self.wrong_password = credentials["CLICKHOUSE_WRONG_PASSWORD"]
         backends = [{
             "name": name, "kind": "database",
-            "database": {"dialect": "clickhouse", "endpoint": f"tcp://127.0.0.1:{port}", "database": "e2e_autonomy_operations_clickhouse_direct",
+            "database": {"dialect": "clickhouse", "endpoint": "tcp://clickhouse:9000", "database": "e2e_autonomy_operations_clickhouse_direct",
                          "maxConnections": 2, "connectTimeout": "3s", "idleTimeout": "15s"},
-            "authRef": name,
         } for name in ("warehouse", "bad-login")]
         auths = {name: {"mode": "password", "username": "fixture_user", "secretRef": reference}
                  for name, reference in (("warehouse", "CLICKHOUSE_FIXTURE_PASSWORD"),
                                          ("bad-login", "CLICKHOUSE_WRONG_PASSWORD"))}
+        for backend in backends:
+            backend["auth"] = auths[backend["name"]]
         tools = [{
             "name": tool, "pipeline": [
                 {"id": "rows", "kind": "sql", "spec": {
@@ -80,24 +76,17 @@ INSERT INTO e2e_autonomy_operations_clickhouse_direct_events VALUES (1, 'active'
             ("denied_column", "warehouse", "SELECT internal_note FROM e2e_autonomy_operations_clickhouse_direct.e2e_autonomy_operations_clickhouse_direct_events"),
             ("bad_login", "bad-login", "SELECT customer_id FROM e2e_autonomy_operations_clickhouse_direct.e2e_autonomy_operations_clickhouse_direct_events"),
         )]
-        manifest.write_text(json.dumps({
+        manifest = {
             "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": "native-clickhouse"},
-            "spec": {"backends": {"static_services": backends, "auths": auths}, "sqlAcls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
+            "spec": {"backends": BackendCatalog.from_services(backends), "sqlAcls": [{"name": "readonly", "expr": "sql.verb == 'select'"}],
                      "virtualTools": tools},
-        }))
-        wrong_password = token_hex(18)
-        env = {**os.environ, "CLICKHOUSE_FIXTURE_PASSWORD": self.password, "CLICKHOUSE_WRONG_PASSWORD": wrong_password}
-        log = self.release.stack.enter_context((self.release.work / "broker.log").open("w+"))
-        try:
-            self.release.stack.enter_context(Host.service(
-                [self.binary, "-c", config, "broker", "--manifest", manifest],
-                broker_port, env=env, cwd=self.release.work, log=log,
-            ))
-        except (AssertionError, TimeoutError) as error:
-            log.seek(0)
-            raise RuntimeError(f"ClickHouse broker did not start: {log.read()}") from error
-        self.endpoint = f"http://127.0.0.1:{broker_port}/mcp"
-        self.wrong_password = wrong_password
+        }
+        image = os.getenv("MCPBROKER_E2E_NATIVE_DB_IMAGE", E2EImagesDefinitions.reference("mcpbroker"))
+        self.step("Reconcile the direct ClickHouse VMS into a Broker Deployment",
+                  self.register_broker, context, image, manifest, credentials)
+
+    def register_broker(self, context, image, manifest, credentials):
+        self.endpoint = ManagedVms(context, self.release, image).register(manifest, credentials)
 
     def execute(self, context):
         result = Mcp.call(self.endpoint, "native_rows")

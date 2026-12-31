@@ -12,6 +12,7 @@ from verifier.context import BaseVerifier, BrowserSession, E2EImagesDefinitions,
 from util.kubernetes import ScenarioRelease
 from util.prometheus import Prometheus
 from util.relay import FileRelay
+from util.backend_catalog import BackendCatalog
 
 
 class E2ES33ConsoleUiVerifier(BaseVerifier):
@@ -44,7 +45,6 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
                           "--set", "mcpbroker.image.pullPolicy=Never",
                           "--set", "mcpbroker.controller.enabled=false",
                           "--set-string", f"secrets.kubernetes.workloadSecretName={FileRelay.workload_secret_name}",
-                          "--set", "mcpbroker.config.broker.deploy.workload_env[0]=RELAY_PSK",
                           "--set", "gateway.enabled=false",
                           "--set", "jaeger.enabled=true",
                           "--set", f"jaeger.image.repository={jaeger_repository}",
@@ -56,7 +56,7 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
                           "--set", "mcpbroker.config.relayer.heartbeat.offline_after=8s",
                           "--set", f"mcpbroker.config.mgmt.observability.prometheus.endpoint=http://{prometheus}:9090",
                           "--set", f"mcpbroker.config.mgmt.observability.jaeger.endpoint=http://{jaeger}:16686",
-                          "--set", "mcpbroker.config.broker.deploy.kubernetes_workload_prefix=" + self.release.prefix,
+                          "--set", "mcpbroker.config.broker.deploy.kubernetes.workload_prefix=" + self.release.prefix,
                           "--set", f"mcpbroker.config.broker.allowed_upstream_hosts={{{self.upstream_host},{self.bridge_host}}}")
         self.release.cmd("rollout", "status", "deployment/" + api, "--timeout=240s")
         self.console = self.release.start_forward("service/" + api, 8081)
@@ -253,7 +253,7 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         assert manifest["metadata"]["name"] == self.server, manifest
         assert {tool["name"] for tool in manifest["spec"]["resolvedNativeTools"]} >= {"get_customer_configuration"}, manifest
         expect(page.get_by_role("heading", name="Deployment mode")).to_be_visible()
-        expect(page.locator('input[name="deployment"][value="k8s_envoy"]')).to_be_checked()
+        expect(page.get_by_text("Kubernetes", exact=True)).to_be_visible()
         self.screenshot(page, "wizard-deployment-mode.png")
         page.get_by_text("Review manifest", exact=True).click()
         expect(page.locator("pre")).to_contain_text("get_customer_configuration")
@@ -282,12 +282,13 @@ class E2ES33ConsoleUiVerifier(BaseVerifier):
         description = "Read the revised customer settlement configuration"
         resource["metadata"]["annotations"]["mcpbroker.io/description"] = description
         catalog = resource["spec"]["backends"]
-        catalog.setdefault("tlss", {})["relay"] = {"mode": "PSK", "pskSecretEnv": "RELAY_PSK"}
-        catalog["static_services"].extend([
+        extra = BackendCatalog.from_services([
             {"name": "relay-bridge", "kind": "relay", "tunnel": {"type": "FILE", "endpoint": f"http://{self.bridge_host}:8080/"},
-                 "tlsRef": "relay"},
+                 "tls": {"mode": "PSK", "pskSecretRef": "RELAY_PSK"}},
             {"name": "latency-probe", "kind": "command", "tunnelRef": "relay-bridge"},
         ])
+        for field in ("tlss", "auths", "services"):
+            catalog.setdefault(field, []).extend(extra[field])
         resource["spec"]["virtualTools"] = [{"name": "relay_health_probe", "pipeline": [
             {"id": "probe", "kind": "command", "spec": {"backendRef": "latency-probe", "invoke": {"command": "sleep", "args": ["0.4"]}}},
             {"id": "result", "kind": "return", "spec": {"from": "$probe", "expr": ".exit_code"}},

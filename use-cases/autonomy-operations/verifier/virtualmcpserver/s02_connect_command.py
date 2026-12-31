@@ -10,7 +10,11 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from verifier.context import BaseVerifier, Mcp
 from util.host import Host
+from util.relay import RelayManifest
 from util.tls_fixture import TlsFixture
+
+
+from util.backend_catalog import BackendCatalog
 
 
 class RelayTlsEndpoint(BaseHTTPRequestHandler):
@@ -59,8 +63,8 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             relay_config.write_text(json.dumps({
                 "broker": {"protocol": {"namespace_separator": "_"}},
                 "relayer": {
-                    "transport": {"type": "CONNECT", "connect": {"listen": f"127.0.0.1:{self.relay_port}"}},
-                    "backends": {"static_services": [
+                    "bridge": {"listen": f"127.0.0.1:{self.relay_port}"},
+                    "backends": {"services": [
                         {"name": "tls-ingress", "kind": "api", "endpoint": terminal, "strip_meta": False},
                         {"name": "command-exec", "kind": "command", "rules": {
                             "echo": {"program": "/bin/echo", "argv": [["troubleshooting-connect-ok"]]},
@@ -68,23 +72,22 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
                     ]},
                 },
             }))
-            stack.enter_context(Host.service([self.binary, "-c", relay_config, "relay", "--server"], self.relay_port, cwd=work))
+            relay_manifest = work / "connect-relay.vms.json"
+            relay_manifest.write_text(json.dumps(RelayManifest.definition(proxy, kind="CONNECT", mode="NONE")))
+            stack.enter_context(Host.service([self.binary, "-c", relay_config, "relay", "--server", "-f", relay_manifest], self.relay_port, cwd=work))
             manifest = work / "command.v1.virtualmcpserver.json"
             manifest.write_text(json.dumps({
                 "apiVersion": "mcpbroker.io/v1", "kind": "VirtualMCPServer", "metadata": {"name": "connect-command"},
                 "spec": {
-                    "backends": {
-                        "tlss": {"relay": {"mode": "nOnE"}, "command": {
-                            "mode": "MTLS", "certVerify": True, "caCert": ca.read_text(),
-                            "clientCert": client_cert.read_text(), "clientKeyEnv": "FIXTURE_CLIENT_KEY",
-                        }},
-                        "static_services": [
-                            {"name": "relay-bridge", "kind": "relay", "tlsRef": "relay",
-                             "tunnel": {"type": "cOnNeCt", "endpoint": proxy}},
-                            {"name": "command-exec", "kind": "command", "endpoint": terminal,
-                             "tunnelRef": "relay-bridge", "tlsRef": "command"},
-                        ],
-                    },
+                    "backends": BackendCatalog.from_services([
+                        {"name": "relay-bridge", "kind": "relay",
+                         "tunnel": {"type": "cOnNeCt", "endpoint": proxy}, "tls": {"mode": "nOnE"}},
+                        {"name": "command-exec", "kind": "command", "endpoint": terminal,
+                         "tunnelRef": "relay-bridge", "tls": {
+                             "mode": "MTLS", "verify": True, "caCert": ca.read_text(),
+                             "clientCert": client_cert.read_text(), "clientKey": "FIXTURE_CLIENT_KEY",
+                         }},
+                    ]),
                     "virtualTools": [{
                         "name": "connect-command",
                         "inputSchema": {"type": "object", "additionalProperties": False},
@@ -103,7 +106,7 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
                 "server": {"broker": {"bind": f"127.0.0.1:{self.broker_port}"}},
                 "broker": {"protocol": {"namespace_separator": "_"}},
             }))
-            stack.enter_context(Host.service([self.binary, "-c", broker_config, "broker", "--manifest", manifest], self.broker_port, cwd=work, env=self.broker_env))
+            stack.enter_context(Host.service([self.binary, "-c", broker_config, "broker", "-f", manifest], self.broker_port, cwd=work, env=self.broker_env))
             result = self.step("MCP command through CONNECT with the client key from the environment", Mcp.call,
                                f"http://127.0.0.1:{self.broker_port}/mcp", "connect-command")
             assert result["exit_code"] == 0 and result["stdout"] == "troubleshooting-connect-ok\n", result
@@ -114,7 +117,8 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
             assert request["params"]["arguments"]["args"] == ["troubleshooting-connect-ok"], request
 
             resource = json.loads(manifest.read_text())
-            del resource["spec"]["backends"]["tlss"]["command"]["caCert"]
+            command = next(backend for backend in resource["spec"]["backends"]["services"] if backend["kind"] == "command")
+            del BackendCatalog.profile(resource["spec"]["backends"], command, "tls")["caCert"]
             untrusted_url = self.alternate_broker(stack, work, "untrusted", resource)
             reply = self.step("Reject an untrusted TLS certificate on the permitted CONNECT origin", Mcp.rpc,
                               untrusted_url, "tools/call", {"name": "connect-command"})
@@ -122,13 +126,13 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
 
             denied_proxy = Host.available_port()
             rejected_config = json.loads(relay_config.read_text())
-            rejected_config["relayer"]["transport"]["connect"]["listen"] = f"127.0.0.1:{denied_proxy}"
-            rejected_config["relayer"]["backends"]["static_services"].pop(0)
+            rejected_config["relayer"]["bridge"]["listen"] = f"127.0.0.1:{denied_proxy}"
+            rejected_config["relayer"]["backends"]["services"].pop(0)
             denied_relay_config = work / "denied-relayer.json"
             denied_relay_config.write_text(json.dumps(rejected_config))
-            stack.enter_context(Host.service([self.binary, "-c", denied_relay_config, "relay", "--server"], denied_proxy, cwd=work))
+            stack.enter_context(Host.service([self.binary, "-c", denied_relay_config, "relay", "--server", "-f", relay_manifest], denied_proxy, cwd=work))
             resource = json.loads(manifest.read_text())
-            next(backend for backend in resource["spec"]["backends"]["static_services"] if backend["name"] == "relay-bridge")["tunnel"]["endpoint"] = f"http://127.0.0.1:{denied_proxy}/"
+            next(backend for backend in resource["spec"]["backends"]["services"] if backend["name"] == "relay-bridge")["tunnel"]["endpoint"] = f"http://127.0.0.1:{denied_proxy}/"
             denied_url = self.alternate_broker(stack, work, "denied", resource)
             reply = self.step("Reject a CONNECT origin outside the relay allowlist", Mcp.rpc,
                               denied_url, "tools/call", {"name": "connect-command"})
@@ -142,5 +146,5 @@ class E2ES02ConnectCommandVerifier(BaseVerifier):
         settings["server"]["broker"]["bind"] = f"127.0.0.1:{port}"
         config = work / f"{name}-broker.json"
         config.write_text(json.dumps(settings))
-        stack.enter_context(Host.service([self.binary, "-c", config, "broker", "--manifest", manifest], port, cwd=work, env=self.broker_env))
+        stack.enter_context(Host.service([self.binary, "-c", config, "broker", "-f", manifest], port, cwd=work, env=self.broker_env))
         return f"http://127.0.0.1:{port}/mcp"

@@ -315,9 +315,13 @@ metadata: {name: command-test}
 spec:
   backends:
     tlss:
-      relay-bridge: {mode: NONE}
-    static_services:
-      - {name: relay-bridge, kind: relay, tunnel: {type: FILE}, tlsRef: relay-bridge}
+      - name: relay-bridge
+        mode: NONE
+    services:
+      - name: relay-bridge
+        kind: relay
+        tunnel: {type: FILE}
+        tlsRef: relay-bridge
       - name: command-local
         kind: command
         tunnelRef: local

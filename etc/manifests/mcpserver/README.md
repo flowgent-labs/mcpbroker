@@ -1,6 +1,6 @@
 # MCPBroker configuration examples
 
-These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends.static_services` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
+These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker manifest schema. A `call`, `sql`, or `command` node selects a named entry in the `spec.backends.services` array through `spec.backendRef`. Use `tunnelRef: local` for direct connections and local execution, or select a named relay such as `tunnelRef: relay-bridge`. The command examples use a Relay Bridge on `127.0.0.1:8080` and matching command policies on the Relay Server. The default catalog contains HTTPBin. [Autonomy operations catalog](../../../use-cases/autonomy-operations)
 
 | Example | Workflow |
 | --- | --- |
@@ -16,31 +16,31 @@ These `VirtualMCPServer` manifests adapt the MCPFather examples to the Broker ma
 | [Kubernetes](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-basic-diagnosis.v1.virtualmcpserver.yaml) | Read workloads, pod logs, warning events, and Gateway API resources. |
 | [Flink](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) | Inspect FlinkDeployments and workload logs. Apply a validated application-mode manifest or delete a named deployment after [enabling the scoped host policy](#flink-host-relay-policy). |
 
-Run a manifest with `mcpbroker -c etc/mcpbroker.yaml broker --manifest <path>`. To import a catalog and select one server, set `broker.manifests_dir` and run `mcpbroker broker --name <metadata.name>`. Use `broker.artifacts` to configure signed downloads for file output. [Deployment guide](../../../deploy/README.md#relay)
+Run one manifest with `mcpbroker broker -f <vms.yaml> --config etc/mcpbroker.yaml`. The management API can import definitions from `broker.manifests_dir` when it starts. Use `broker.artifacts` to configure signed downloads for file output. [Deployment guide](../../../deploy/README.md#relay)
 
 ## Backend fields
 
 API backends configure `api.endpoint` and optional `api.stripMeta`. A raw HTTP call can inherit `api.method` and `api.path`. Database backends put their connection settings under `database`. PostgreSQL accepts `database.schema` as its default application schema.
 
-A relay declares `tunnel.type`, `tunnel.endpoint`, and sibling `tls`. Other backends select it with `tunnelRef`. Tunnel type and TLS mode values are case-insensitive. FILE accepts NONE or PSK. CONNECT accepts NONE, TLS or MTLS. Use `caCert` and `clientCert` for CONNECT certificate paths and `clientKeyEnv` for the private key variable.
+A relay declares `tunnel.type` and `tunnel.endpoint`. Other services select it with `tunnelRef`. Each service can reference named array entries from `spec.backends.tlss` and `spec.backends.auths` through `tlsRef` and `authRef`. Tunnel type and TLS mode values are case-insensitive. FILE accepts NONE or PSK. CONNECT accepts NONE, TLS or MTLS. Use `caCert` and `clientCert` for CONNECT certificate paths or PEM documents and `clientKey` for the private key variable.
 
-For HTTP credentials, use `auth.oidc.clientSecretEnv` or `auth.static.tokenEnv`. The token value can include a Bearer or Basic prefix. For an upstream that uses a cookie, set `auth.static.header: Cookie` and store the full cookie header value in the referenced key. The VMS loads these keys from the reusable console Secret named in `spec.secretRef`.
+For HTTP credentials, use `oidc.clientSecretRef` or `static.tokenRef` in the named auth profile. Set `static.token` for a literal Bearer or Basic value, or resolve it through `tokenRef`. For an upstream that uses a cookie, set `static.header: Cookie` and store the full cookie header value in the referenced key. The VMS loads these keys from the reusable console Secret named in `spec.secretRef`.
 
 ## Native tools from OpenAPI
 
-Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends.static_services`. Omit a group's `openapiPath` to use that backend's `api.openapiPath` or inline `api.openapi` document. Local paths are relative to the manifest. Management API and GitOps paths are relative to the API's `broker.manifests_dir`.
+Register one schema per group under `spec.nativeTools`. The `backendRef` must name an HTTP-capable `kind: api` entry in `spec.backends.services`. Omit a group's `openapiRef` to use that backend's `api.openapiRef` or inline `api.openapi` document. Use a file stem such as `sonarqube`, the document's `x-mcpbroker-name`, or its `info.title`. Place schemas in `broker.manifests_dir` or a subdirectory. A missing or ambiguous reference prevents the Broker from starting.
 
 ```yaml
 nativeTools:
   - backendRef: sonarqube
-    openapiPath: ./openapi/sonarqube.yaml
+    openapiRef: sonarqube
     expose:
       includes: [get_issues_search]
 ```
 
 Use the converted names in `expose` and pipeline `call` steps. For example, `getIssuesList` becomes `get_issues_list`. A nonempty `includes` list limits what's published, and `excludes` hides selected tools. Hidden tools are still available to `call` steps. Omit `expose` to publish all operations and discover them through `tools/list`. Omit `nativeTools` to use the schema on the backend named `default` and the optional `spec.expose` filter. Use `nativeTools: []` to disable native imports explicitly.
 
-The catalog stores the resolved tools with the full manifest. An unchanged manifest reuses its saved tools even when the schema file is unavailable. When updating a referenced schema, update its path or revision annotation in the manifest so the catalog rebuilds the tool definitions.
+Deployers copy the manifest and schema files. The Broker resolves the references and converts operations when it starts. Managed instances return the resulting operations to the control plane for the native-tool catalog.
 
 ## Direct ClickHouse queries
 
@@ -54,22 +54,22 @@ Explicit projections are required by default. An ACL can also express the rule a
 spec:
   backends:
     tlss:
-      clickhouse:
+      - name: clickhouse-transport
         mode: TLS
-        certVerify: true
+        verify: true
     auths:
-      clickhouse-reader:
+      - name: clickhouse-reader
         mode: password
         username: mcp_reader
         passwordRef: CLICKHOUSE_ETL_PASSWORD
-    static_services:
+    services:
       - name: clickhouse-etl
         kind: database
         database:
           dialect: clickhouse
           endpoint: tcps://clickhouse.internal:9440
           database: etl_dev
-        tlsRef: clickhouse
+        tlsRef: clickhouse-transport
         authRef: clickhouse-reader
   sqlAcls:
     - name: readonly
@@ -112,7 +112,7 @@ Both SQL and MongoDB steps return `{rows: [...], rowCount: N}`. See [scenarios 3
 
 The [Flink manifest](../../../use-cases/autonomy-operations/deploy/mcpbroker-api/config/manifests/mcpserver/k8s-flink-diagnosis.v1.virtualmcpserver.yaml) contains the diagnostics and lifecycle tools. Diagnostics use the host's existing `command-exec` backend. Lifecycle tools use a separate `flink-lifecycle` backend through the same Relay Bridge.
 
-The optional `flink-lifecycle` entry in `relayer.backends.static_services` in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
+The optional `flink-lifecycle` entry in `relayer.backends.services` in [mcpbroker.yaml](../../mcpbroker.yaml) contains the host policy. Enable that entry and set its approved kubeconfig on the host. Apply and delete require both `enabled: true` on the chosen tool and `allow_write: true` on the host rule. Both switches default to false.
 
 ## Native database drivers
 

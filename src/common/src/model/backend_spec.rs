@@ -1,11 +1,10 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ops::{Deref, DerefMut},
-    path::PathBuf,
 };
 
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::TransportKind;
@@ -19,23 +18,44 @@ use super::{
 #[serde(try_from = "CatalogSpec", into = "CatalogSpec")]
 pub struct BackendCatalog {
     services: Vec<Backend>,
-    auths: BTreeMap<String, BackendAuth>,
     tlss: BTreeMap<String, TlsSpec>,
+    auths: BTreeMap<String, BackendAuth>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct CatalogSpec {
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    tlss: BTreeMap<String, TlsSpec>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    auths: BTreeMap<String, BackendAuth>,
-    static_services: Vec<BackendSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tlss: Vec<Profile<TlsSpec>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    auths: Vec<Profile<BackendAuth>>,
+    services: Vec<BackendSpec>,
+}
+
+#[derive(Serialize)]
+struct Profile<T> {
+    name: String,
+    #[serde(flatten)]
+    settings: T,
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Profile<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        let name = fields
+            .remove("name")
+            .ok_or_else(|| serde::de::Error::missing_field("name"))?;
+        Ok(Self {
+            name: serde_json::from_value(name).map_err(serde::de::Error::custom)?,
+            settings: serde_json::from_value(Value::Object(fields))
+                .map_err(serde::de::Error::custom)?,
+        })
+    }
 }
 
 impl BackendCatalog {
     pub(crate) fn is_empty(&self) -> bool {
-        self.services.is_empty() && self.auths.is_empty() && self.tlss.is_empty()
+        self.services.is_empty() && self.tlss.is_empty() && self.auths.is_empty()
     }
 }
 
@@ -84,85 +104,103 @@ impl TryFrom<CatalogSpec> for BackendCatalog {
     type Error = anyhow::Error;
 
     fn try_from(spec: CatalogSpec) -> Result<Self> {
-        ensure!(
-            spec.auths.len() <= 128 && spec.tlss.len() <= 128,
-            "backend catalog supports at most 128 profiles in each of auths and tlss"
-        );
-        for name in spec.auths.keys().chain(spec.tlss.keys()) {
-            super::validate_backend_name(name)?;
-        }
+        let tlss = profile_index(
+            spec.tlss
+                .into_iter()
+                .map(|mut profile| {
+                    if profile.settings.verify == Some(true) {
+                        profile.settings.verify = None;
+                    }
+                    profile
+                })
+                .collect(),
+            "TLS",
+        )?;
+        let auths = profile_index(spec.auths, "auth")?;
         let services = spec
-            .static_services
+            .services
             .into_iter()
             .map(|mut service| {
                 ensure!(
-                    service.auth.is_none() && service.tls.is_none(),
-                    "backend {} configures credentials and TLS through authRef and tlsRef",
+                    service.tls.is_none() && service.auth.is_none(),
+                    "backend {} must use tlsRef and authRef for TLS and credentials",
                     service.name
                 );
-                service.auth =
-                    resolve_profile(&spec.auths, service.auth_ref.as_deref(), "authRef")?;
-                service.tls = resolve_profile(&spec.tlss, service.tls_ref.as_deref(), "tlsRef")?;
-                if let Some(tls) = &mut service.tls {
-                    tls.cert_verify = Some(tls.cert_verify.unwrap_or(true));
-                }
+                service.tls = get_profile(&tlss, service.tls_ref.as_deref(), "tlsRef")?;
+                service.auth = get_profile(&auths, service.auth_ref.as_deref(), "authRef")?;
                 Backend::try_from(service)
             })
             .collect::<Result<_>>()?;
         Ok(Self {
             services,
-            auths: spec.auths,
-            tlss: spec.tlss,
+            tlss,
+            auths,
         })
     }
 }
 
 impl From<BackendCatalog> for CatalogSpec {
     fn from(catalog: BackendCatalog) -> Self {
-        let mut auths = catalog.auths;
         let mut tlss = catalog.tlss;
-        let mut used_auths = BTreeSet::new();
-        let mut used_tlss = BTreeSet::new();
-        let static_services = catalog
+        let mut auths = catalog.auths;
+        let services = catalog
             .services
             .into_iter()
             .map(|backend| {
                 let mut service = BackendSpec::from(backend);
-                service.auth_ref = store_profile(
-                    &mut auths,
-                    &mut used_auths,
-                    service.auth_ref.take(),
-                    &service.name,
-                    "auth",
-                    service.auth.take(),
-                );
-                service.tls_ref = store_profile(
+                service.tls_ref = put_profile(
                     &mut tlss,
-                    &mut used_tlss,
                     service.tls_ref.take(),
                     &service.name,
-                    "tls",
                     service.tls.take(),
+                );
+                service.auth_ref = put_profile(
+                    &mut auths,
+                    service.auth_ref.take(),
+                    &service.name,
+                    service.auth.take(),
                 );
                 service
             })
             .collect();
         Self {
-            static_services,
-            auths,
-            tlss,
+            tlss: tlss
+                .into_iter()
+                .map(|(name, settings)| Profile { name, settings })
+                .collect(),
+            auths: auths
+                .into_iter()
+                .map(|(name, settings)| Profile { name, settings })
+                .collect(),
+            services,
         }
     }
 }
 
-fn resolve_profile<T: Clone>(
-    profiles: &BTreeMap<String, T>,
+fn profile_index<T>(items: Vec<Profile<T>>, kind: &str) -> Result<BTreeMap<String, T>> {
+    ensure!(
+        items.len() <= 128,
+        "manifest supports at most 128 {kind} profiles"
+    );
+    let mut index = BTreeMap::new();
+    for Profile { name, settings } in items {
+        super::validate_backend_name(&name)?;
+        ensure!(
+            index.insert(name.clone(), settings).is_none(),
+            "duplicate {kind} profile {name}"
+        );
+    }
+    Ok(index)
+}
+
+fn get_profile<T: Clone>(
+    index: &BTreeMap<String, T>,
     reference: Option<&str>,
     field: &str,
 ) -> Result<Option<T>> {
     reference
         .map(|name| {
-            profiles
+            index
                 .get(name)
                 .cloned()
                 .with_context(|| format!("unknown {field} {name:?}"))
@@ -170,33 +208,27 @@ fn resolve_profile<T: Clone>(
         .transpose()
 }
 
-fn store_profile<T: Eq>(
-    profiles: &mut BTreeMap<String, T>,
-    used: &mut BTreeSet<String>,
-    reference: Option<String>,
+fn put_profile<T: Eq>(
+    index: &mut BTreeMap<String, T>,
+    preferred: Option<String>,
     service: &str,
-    kind: &str,
-    value: Option<T>,
+    settings: Option<T>,
 ) -> Option<String> {
-    let value = value?;
-    if let Some(name) = reference {
-        if !used.contains(&name) || profiles.get(&name) == Some(&value) {
-            used.insert(name.clone());
-            profiles.insert(name.clone(), value);
+    let settings = settings?;
+    let preferred = preferred.unwrap_or_else(|| service.to_owned());
+    if index.get(&preferred).is_none_or(|saved| *saved == settings) {
+        index.insert(preferred.clone(), settings);
+        return Some(preferred);
+    }
+    let base: String = service.chars().take(110).collect();
+    for number in 2.. {
+        let name = format!("{base}-{number}");
+        if index.get(&name).is_none_or(|saved| *saved == settings) {
+            index.insert(name.clone(), settings);
             return Some(name);
         }
     }
-    let prefix: String = service.chars().take(100).collect();
-    let base = format!("{prefix}-{kind}");
-    let mut name = base.clone();
-    let mut index = 1;
-    while profiles.contains_key(&name) {
-        name = format!("{base}-{index}");
-        index += 1;
-    }
-    used.insert(name.clone());
-    profiles.insert(name.clone(), value);
-    Some(name)
+    unreachable!("profile index is finite")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -213,13 +245,13 @@ pub(super) struct BackendSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     tunnel_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tls: Option<TlsSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auth: Option<BackendAuth>,
+    tls_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tls_ref: Option<String>,
+    tls: Option<TlsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<BackendAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -244,7 +276,7 @@ struct ApiSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    openapi_path: Option<PathBuf>,
+    openapi_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     openapi: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,17 +334,18 @@ struct TlsSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<TunnelTlsMode>,
     #[serde(skip_serializing_if = "String::is_empty")]
-    psk_secret_env: String,
+    psk_secret_ref: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     ca_cert: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     client_cert: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(rename = "clientKey")]
     client_key_env: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     server_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cert_verify: Option<bool>,
+    verify: Option<bool>,
 }
 
 impl TryFrom<BackendSpec> for Backend {
@@ -341,8 +374,8 @@ impl TryFrom<BackendSpec> for Backend {
             kind,
             endpoint: spec.endpoint.unwrap_or_default(),
             auth: spec.auth,
-            auth_ref: spec.auth_ref,
             tls_ref: spec.tls_ref,
+            auth_ref: spec.auth_ref,
             via: spec.via,
             timeout: spec.timeout,
             file_max_bytes: spec.file_max_bytes,
@@ -360,7 +393,7 @@ impl TryFrom<BackendSpec> for Backend {
             backend.strip_meta = api.strip_meta;
             backend.method = api.method;
             backend.path = api.path;
-            backend.openapi_path = api.openapi_path;
+            backend.openapi_ref = api.openapi_ref;
             backend.openapi = api.openapi;
             backend.enable_mcp_session_forward = api.enable_mcp_session_forward;
         }
@@ -390,8 +423,8 @@ impl TryFrom<BackendSpec> for Backend {
                 endpoint: tunnel.endpoint,
                 tls: TunnelTls {
                     mode: tls.mode.context("relay backend requires tls.mode")?,
-                    verify: tls.cert_verify,
-                    psk_secret_env: tls.psk_secret_env,
+                    verify: tls.verify,
+                    psk_secret_ref: tls.psk_secret_ref,
                     ca_cert: tls.ca_cert,
                     client_cert: tls.client_cert,
                     client_key_env: tls.client_key_env,
@@ -417,8 +450,8 @@ impl From<Backend> for BackendSpec {
             tunnel_ref: None,
             tls: backend.tls.map(TlsSpec::from),
             auth: backend.auth,
-            auth_ref: backend.auth_ref,
             tls_ref: backend.tls_ref,
+            auth_ref: backend.auth_ref,
             via: backend.via,
             timeout: backend.timeout,
             file_max_bytes: backend.file_max_bytes,
@@ -431,7 +464,7 @@ impl From<Backend> for BackendSpec {
                     strip_meta: backend.strip_meta,
                     method: backend.method,
                     path: backend.path,
-                    openapi_path: backend.openapi_path,
+                    openapi_ref: backend.openapi_ref,
                     openapi: backend.openapi,
                     enable_mcp_session_forward: backend.enable_mcp_session_forward,
                 })
@@ -463,8 +496,8 @@ impl From<Backend> for BackendSpec {
                 });
                 spec.tls = Some(TlsSpec {
                     mode: Some(tunnel.tls.mode),
-                    cert_verify: tunnel.tls.verify,
-                    psk_secret_env: tunnel.tls.psk_secret_env,
+                    verify: tunnel.tls.verify,
+                    psk_secret_ref: tunnel.tls.psk_secret_ref,
                     ca_cert: tunnel.tls.ca_cert,
                     client_cert: tunnel.tls.client_cert,
                     client_key_env: tunnel.tls.client_key_env,
@@ -484,20 +517,20 @@ impl TryFrom<TlsSpec> for BackendTls {
         use TunnelTlsMode::{Mtls, Psk, Tls};
         ensure!(
             tls.client_key_env.is_empty() || super::tunnel::is_credential_env(&tls.client_key_env),
-            "clientKeyEnv must name a credential environment variable"
+            "clientKey must name a credential environment variable"
         );
         ensure!(
-            tls.mode != Some(Psk) && tls.psk_secret_env.is_empty(),
+            tls.mode != Some(Psk) && tls.psk_secret_ref.is_empty(),
             "PSK is only supported by FILE relay backends"
         );
         ensure!(
             tls.mode != Some(Mtls)
                 || (!tls.client_cert.is_empty() && !tls.client_key_env.is_empty()),
-            "MTLS requires clientCert and clientKeyEnv"
+            "MTLS requires clientCert and clientKey"
         );
         Ok(Self {
             enabled: tls.mode.map(|mode| matches!(mode, Tls | Mtls)),
-            verify: tls.cert_verify.unwrap_or(true),
+            verify: tls.verify.unwrap_or(true),
             ca_cert: tls.ca_cert,
             client_cert: tls.client_cert,
             client_key: tls.client_key_env,
@@ -519,7 +552,7 @@ impl From<BackendTls> for TlsSpec {
                     Mtls
                 }
             }),
-            cert_verify: Some(tls.verify),
+            verify: (!tls.verify).then_some(false),
             ca_cert: tls.ca_cert,
             client_cert: tls.client_cert,
             client_key_env: tls.client_key,
@@ -547,7 +580,9 @@ pub(super) mod http_auth {
     #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
     struct Static {
         #[serde(skip_serializing_if = "Option::is_none")]
-        token_env: Option<String>,
+        token_ref: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         header: Option<String>,
     }
@@ -564,8 +599,9 @@ pub(super) mod http_auth {
         discovery_url: String,
         client_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "clientSecretRef")]
         client_secret_env: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(skip)]
         client_secret_file: Option<String>,
         scopes: String,
     }
@@ -580,17 +616,20 @@ pub(super) mod http_auth {
             || configured.cookie_token_file.is_some()
         {
             return Err(serde::ser::Error::custom(
-                "VMS static auth accepts tokenEnv and header",
+                "VMS static auth accepts token, tokenRef and header",
             ));
         }
         let static_auth = Static {
-            token_env: value
+            token: configured.token.clone(),
+            token_ref: value
                 .env
                 .clone()
                 .or_else(|| configured.web_token_env.clone()),
             header: value.header.clone(),
         };
-        let has_static = static_auth.token_env.is_some() || static_auth.header.is_some();
+        let has_static = static_auth.token_ref.is_some()
+            || static_auth.token.is_some()
+            || static_auth.header.is_some();
         HttpAuth {
             oidc: value.oidc.clone(),
             static_auth: has_static.then_some(static_auth),
@@ -603,11 +642,19 @@ pub(super) mod http_auth {
     ) -> Result<UpstreamAuth, D::Error> {
         let HttpAuth { oidc, static_auth } = HttpAuth::deserialize(deserializer)?;
         let credentials = static_auth.unwrap_or_default();
+        if credentials.token.is_some() && credentials.token_ref.is_some() {
+            return Err(serde::de::Error::custom(
+                "static auth accepts either token or tokenRef",
+            ));
+        }
         Ok(UpstreamAuth {
             oidc,
             header: credentials.header,
-            env: credentials.token_env,
-            static_auth: StaticAuth::default(),
+            env: credentials.token_ref,
+            static_auth: StaticAuth {
+                token: credentials.token,
+                ..StaticAuth::default()
+            },
         })
     }
 }

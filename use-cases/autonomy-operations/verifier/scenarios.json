@@ -240,5 +240,17 @@
     "verifier": "verifier.virtualmcpserver.s40_mongo_connect_relay.E2ES40MongoConnectRelayVerifier",
     "deployer": "kubernetes",
     "default": false
+  },
+  {
+    "id": "host-broker-lifecycle",
+    "number": "41",
+    "verifier": "verifier.infra.s41_host_lifecycle.E2ES41HostLifecycleVerifier",
+    "deployer": "kubernetes"
+  },
+  {
+    "id": "kubernetes-broker-lifecycle",
+    "number": "42",
+    "verifier": "verifier.infra.s42_kubernetes_lifecycle.E2ES42KubernetesLifecycleVerifier",
+    "deployer": "kubernetes"
   }
 ]

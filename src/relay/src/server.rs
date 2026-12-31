@@ -217,7 +217,18 @@ async fn run_connect(
             async move { connect_request(dispatcher, request, timeout, counts).await }
         })
         .layer(middleware::from_fn_with_state(metrics, metrics::record));
-    serve(router, listen).await
+    if let Some(acceptor) = config.transport.connect.acceptor.clone() {
+        let listener = tokio::net::TcpListener::bind(listen).await?;
+        mcpbroker_common::route::server::serve_http(
+            listener,
+            router,
+            &mcpbroker_common::config::HttpRoleConfig::default(),
+            Some(acceptor),
+        )
+        .await
+    } else {
+        serve(router, listen).await
+    }
 }
 
 #[tracing::instrument(skip_all, name = "relay.server")]

@@ -3,6 +3,7 @@ x-broker-environment: &broker-environment
   MCPBROKER__BROKER__ARTIFACTS__DIRECTORY: /workspace/.cache/artifacts
   MCPBROKER__BROKER__ARTIFACTS__SECRET_REF: MCPBROKER_ARTIFACT_SIGNING_KEY
   MCPBROKER__RELAYER: "{}"
+  BROKER__MANIFESTS_DIR: /tmp/openapi
   MCPBROKER_ARTIFACT_SIGNING_KEY: local-fixture-download-signing-key-only
   RELAY_PSK: ${MCPBROKER_E2E_RELAY_PSK:-}
 
@@ -38,7 +39,6 @@ x-broker-fixture: &broker-fixture
                     -e 's|enum: \[rengine\]|enum: [demo, qa, retry-project]|' \
                     -e 's|https://idp.example.com/|http://keycloak:8080/realms/mcpbroker-e2e/|' \
                     -e '/^        oidc:/,+1 s/enabled: false/enabled: true/' \
-                    -e '/^        env: SONARQUBE_TOKEN$$/d' \
                     -e '/^[[:space:]]\{10,\}backendRef: sonarqube$$/ {
                           N
                           s/^\([[:space:]]\{10,\}\)backendRef: sonarqube\n\1method: GET$$/&\n\1retry: fixture-sonar/
@@ -52,7 +52,7 @@ x-broker-fixture: &broker-fixture
         EOF
                 ;;
         esac
-        exec mcpbroker -c /fixtures/mcpbroker.yaml broker --manifest "$$manifest"
+        exec mcpbroker -c /fixtures/mcpbroker.yaml broker -f "$$manifest"
   volumes:
     - &broker-config ./config/mcpbroker.yaml:/fixtures/mcpbroker.yaml:ro
     - &relay-workspace-mount relay-workspace:/workspace:ro

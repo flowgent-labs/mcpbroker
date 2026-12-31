@@ -57,7 +57,7 @@ async fn verify() {
     let manifest = json!({
         "apiVersion":"mcpbroker.io/v1", "kind":"VirtualMCPServer", "metadata":{"name":"native-files"},
         "spec":{
-            "backends":{"static_services":[
+            "backends":{"services":[
                 {"name":"files","kind":"api","api":{"endpoint":endpoint,"openapi":files}},
                 {"name":"private","kind":"api","api":{"endpoint":endpoint,"openapi":private,"enableMcpSessionForward":false}}
             ]},
