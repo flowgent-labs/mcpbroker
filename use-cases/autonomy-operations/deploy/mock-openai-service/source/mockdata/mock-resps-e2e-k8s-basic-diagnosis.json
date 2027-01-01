@@ -1,0 +1,56 @@
+{
+  "prompt_pattern": "Check the live deployment and pods for the Kubernetes diagnostics fixture\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "k8s_basic_deployment_list": "broker_k8s_basic_deployment_list",
+    "k8s_basic_pod_list": "broker_k8s_basic_pod_list"
+  },
+  "steps": [
+    {
+      "id": "e2e-deployments",
+      "tool": "k8s_basic_deployment_list",
+      "arguments": {
+        "namespace": "${namespace}",
+        "kube_context": "diagnostics"
+      },
+      "expect": [
+        {
+          "pattern": "diagnostic-workload",
+          "message": "Missing expected result in k8s-basic-diagnosis deployments"
+        }
+      ]
+    },
+    {
+      "id": "e2e-pods",
+      "tool": "k8s_basic_pod_list",
+      "arguments": {
+        "namespace": "${namespace}",
+        "kube_context": "diagnostics"
+      },
+      "expect": [
+        {
+          "pattern": "diagnostic-workload",
+          "message": "Missing expected result in k8s-basic-diagnosis pods"
+        },
+        {
+          "pattern": "Running",
+          "message": "Missing expected result in k8s-basic-diagnosis pods"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The Kubernetes diagnostics workload has a ready Deployment and a running Pod."
+  }
+}

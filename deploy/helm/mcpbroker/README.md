@@ -50,9 +50,9 @@ deploy/helm/mcpbroker/bootstrap/secret-setup.sh \
 
 The cloud and Vault subcommands publish the role bundle and emit a Helm values fragment containing references. Review the plan with `--dry-run`, then pass the generated role fragments to Helm with `-f`. Both fragments use the same `secrets.provider`. Use `--help` for encryption, replication and policy options. On a chart-created ServiceAccount, set workload identity annotations under `mcpbroker.api.serviceAccount.annotations` or `mcpbroker.controller.serviceAccount.annotations`.
 
-The API and controller read their role bundles from `/var/secret/mcpbroker/env` with `--env-file` at startup. Use `secret_ref` in `mcpbroker.config` to name an entry in the appropriate role bundle. When management OIDC is enabled and a controller bundle is configured, `mcpbroker.config.broker.controller.secret_ref` defaults to `MCP_BROKER_CONTROLLER_TOKEN`. Restart the pod after changing an env bundle.
+The API and controller read their role bundles from `/var/secret/mcpbroker/env` with `--env-file` at startup. Use `secret_ref` in `mcpbroker.config` to name an entry in the appropriate role bundle. When management OIDC is enabled and a controller bundle is configured, `mcpbroker.config.controller.secret_ref` defaults to `MCP_BROKER_CONTROLLER_TOKEN`. Restart the pod after changing an env bundle.
 
-Dynamic Broker workloads receive a separate key-per-entry Secret through `secrets.kubernetes.workloadSecretName`. The Kubernetes bootstrap subcommand accepts `--component workload` to render this format. Approve manifest credential references in `mcpbroker.config.broker.deploy.workload_env`.
+Dynamic Broker workloads receive a separate key-per-entry Secret through `secrets.kubernetes.workloadSecretName`. The Kubernetes bootstrap subcommand accepts `--component workload` to render this format. Use `spec.secretRef` for per-VMS credentials. The API mounts the selected Secret as a single dotenv file under `broker.secret_dir`.
 
 ## Observability
 

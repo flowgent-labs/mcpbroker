@@ -18,7 +18,7 @@ spec:
         fsGroup: 472
       containers:
         - name: grafana
-          image: {{ required "select image from verifier/context.py" .Values.image | quote }}
+          image: {{ required "select image from verifiers/context.py" .Values.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           env:
             - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}

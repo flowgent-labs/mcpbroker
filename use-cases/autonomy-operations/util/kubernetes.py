@@ -15,6 +15,10 @@ from util.host import Host
 
 
 class Kubernetes:
+    @staticmethod
+    def kubeconfig():
+        return os.getenv("KUBECONFIG") or str(Path.home() / ".kube" / "config")
+
     context = os.getenv("MCPBROKER_E2E_KUBE_CONTEXT", "colima")
 
     @classmethod
@@ -73,6 +77,30 @@ class ScenarioRelease:
     def apply(self, *objects, namespace=None):
         self.cmd("apply", "-f", "-", namespace=namespace,
                  payload=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}))
+
+    def scoped_kubeconfig(self, identity, namespace, rules, *, context):
+        self.apply(
+            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": identity}},
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": {"name": identity},
+             "rules": rules},
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": identity},
+             "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": identity},
+             "subjects": [{"kind": "ServiceAccount", "name": identity}]},
+            namespace=namespace,
+        )
+        token = self.cmd("create", "token", identity, "--duration=20m", namespace=namespace).strip()
+        args = ("config", "view", "--minify", "--flatten", "--raw")
+        server = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.server}")
+        ca = Kubernetes.run(*args, "-o", "jsonpath={.clusters[0].cluster.certificate-authority-data}")
+        path = self.work / f"{identity}.kubeconfig"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump({"apiVersion": "v1", "kind": "Config", "current-context": context,
+                       "clusters": [{"name": "fixture", "cluster": {"server": server, "certificate-authority-data": ca}}],
+                       "users": [{"name": identity, "user": {"token": token}}],
+                       "contexts": [{"name": context, "context": {"cluster": "fixture", "user": identity,
+                                                                 "namespace": namespace}}]}, stream)
+        return path
 
     @classmethod
     def workload(cls, name):

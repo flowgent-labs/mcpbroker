@@ -33,6 +33,7 @@ mcpbroker-relay.workspace = true
 mongodb = { workspace = true, optional = true }
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+ring.workspace = true
 rustls.workspace = true
 rustls-native-certs = "0.8"
 rustls-pemfile.workspace = true

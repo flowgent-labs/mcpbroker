@@ -3,9 +3,10 @@ services:
     extends:
       file: ../compose-images.yaml
       service: runtime
-    command: ["-c", "/config.yaml", "relay", "--bridge"]
+    command: ["-c", "/config.yaml", "relay", "--bridge", "-f", "/relay-tunnel.yaml"]
     environment:
       relay-file-psk: ${MCPBROKER_E2E_RELAY_PSK:-}
     volumes:
+      - ../relay-file.v1.virtualmcpserver.yaml:/relay-tunnel.yaml:ro
       - ./config/mcpbroker.yaml:/config.yaml:ro
       - relay-workspace:/workspace

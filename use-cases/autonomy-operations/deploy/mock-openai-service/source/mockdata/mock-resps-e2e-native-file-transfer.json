@@ -1,0 +1,64 @@
+{
+  "prompt_pattern": "Upload the staged customer export, download it again, and verify session privacy\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "upload": "broker_upload",
+    "download": "broker_download",
+    "check_private_session": "broker_check_private_session"
+  },
+  "steps": [
+    {
+      "id": "e2e-upload",
+      "tool": "upload",
+      "arguments": {
+        "body": "${staged_file}"
+      },
+      "expect": [
+        {
+          "pattern": "size",
+          "message": "Missing expected result in native-file-transfer upload"
+        }
+      ]
+    },
+    {
+      "id": "e2e-download",
+      "tool": "download",
+      "arguments": {},
+      "expect": [
+        {
+          "pattern": "dl\\.tfs\\.mcpfather\\.com",
+          "message": "Missing expected result in native-file-transfer download"
+        },
+        {
+          "pattern": "url",
+          "message": "Missing expected result in native-file-transfer download"
+        }
+      ]
+    },
+    {
+      "id": "e2e-session",
+      "tool": "check_private_session",
+      "arguments": {},
+      "expect": [
+        {
+          "pattern": "forwarded",
+          "message": "Missing expected result in native-file-transfer session"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The customer export was uploaded and downloaded with private session handling."
+  }
+}

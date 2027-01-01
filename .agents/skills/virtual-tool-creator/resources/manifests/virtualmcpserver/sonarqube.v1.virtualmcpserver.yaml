@@ -7,55 +7,68 @@ metadata:
   annotations:
     mcpbroker.io/description: Aggregate SonarQube issues and source snippets.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss: []
+    # - name: sonarqube
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: sonarqube
+      oidc:
+        enabled: false
+        discoveryUrl: https://idp.example.com/.well-known/openid-configuration
+        clientId: sonar
+        clientSecretRef: SONAR_OIDC_SECRET
+        scopes: sonar.read
+      static:
+        tokenRef: SONARQUBE_TOKEN
+        # token: "Bearer <token>"  # Or Basic. Use tokenRef for deployed secrets.
+        # header: Authorization  # Use Cookie for a cookie-only upstream.
   backends:
-    # tlss:
-      # sonarqube-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      sonarqube:
-        oidc:
-          enabled: false
-          discoveryUrl: https://idp.example.com/.well-known/openid-configuration
-          clientId: sonar
-          clientSecretEnv: SONAR_OIDC_SECRET
-          scopes: sonar.read
-        static:
-          tokenEnv: SONARQUBE_TOKEN
-          # header: Authorization  # Use Cookie for a cookie-only upstream.
-    static_services:
-      - name: sonarqube
-        kind: api
-        api:
-          endpoint: https://sonarqube.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-        tunnelRef: local
-        # tlsRef: sonarqube-tls
-        authRef: sonarqube
+    - name: sonarqube
+      kind: api
+      api:
+        endpoint: https://sonarqube.example.com
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+      tunnelRef: local
+      # tlsRef: sonarqube
+      authRef: sonarqube
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
     - backendRef: sonarqube
-      openapiPath: ./openapi/sonarqube.yaml
+      openapiRef: sonarqube
       expose:
         excludes: [get_issues_search, get_sources_issue_snippets]
   virtualTools:
     - name: get_newcode_issues
       enabled: true
-      description: |
-        Get compact PR new-code findings for AI agents: Sonar issues, uncovered
-        source lines and conditions, plus duplication metrics by file.
+      description: Inspect SonarQube new-code issues, uncovered lines and conditions, and duplication for a pull request.
       inputSchema:
         type: object
         required:
@@ -572,10 +585,7 @@ spec:
               }
     - name: get_overall_issues
       enabled: true
-      description: |
-        Get all open issues for a project on a branch, optionally filtered
-        by source file path. Returns minimal fields + code snippet lines
-        to conserve AI agent tokens.
+      description: List open SonarQube issues and source snippets on a branch, with optional file and new-code filters.
       inputSchema:
         type: object
         required:

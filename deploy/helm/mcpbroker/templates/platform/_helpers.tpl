@@ -7,21 +7,33 @@
 {{- $broker := get $cfg "broker" | default dict -}}
 {{- $iam := .Values.authguard.integration -}}
 {{- $deploy := get $broker "deploy" | default dict -}}
-{{- $_ := set $deploy "namespace" .Release.Namespace -}}
-{{- $_ := set $deploy "image" (include "mcpbroker.image" .) -}}
+{{- $kubernetes := get $deploy "kubernetes" | default dict -}}
+{{- if not (get $kubernetes "image") -}}
+{{- $_ := set $kubernetes "image" (include "mcpbroker.image" .) -}}
+{{- end -}}
+{{- if not (get $kubernetes "ingress") -}}
+{{- $_ := set $kubernetes "ingress" (ternary "envoy" "none" .Values.gateway.enabled) -}}
+{{- end -}}
 {{- if .Values.gateway.enabled -}}
-{{- $_ := set $deploy "gateway_name" (include "mcpbroker.gatewayName" .) -}}
-{{- $_ := set $deploy "gateway_namespace" (include "mcpbroker.gatewayNamespace" .) -}}
-{{- $_ := set $deploy "gateway_hostname" .Values.gateway.hostname -}}
-{{- $_ := set $deploy "gateway_section_name" .Values.gateway.listener -}}
-{{- $_ := set $deploy "gateway_scheme" (ternary "https" "http" .Values.gateway.tls.enabled) -}}
+{{- $_ := set $kubernetes "gateway_name" (include "mcpbroker.gatewayName" .) -}}
+{{- $_ := set $kubernetes "gateway_namespace" (include "mcpbroker.gatewayNamespace" .) -}}
+{{- $_ := set $kubernetes "gateway_section_name" .Values.gateway.listener -}}
 {{- if .Values.gateway.publicPort -}}
-{{- $_ := set $deploy "gateway_port" .Values.gateway.publicPort -}}
+{{- $_ := set $kubernetes "gateway_port" (.Values.gateway.publicPort | int) -}}
+{{- end -}}
+{{- if not (get $deploy "domain") -}}
+{{- $_ := set $deploy "domain" .Values.gateway.hostname -}}
 {{- end -}}
 {{- end -}}
+{{- $_ := set $deploy "kubernetes" $kubernetes -}}
 {{- $_ := set $broker "deploy" $deploy -}}
-{{- $controller := get $broker "controller" | default dict -}}
+{{- $controller := get $cfg "controller" | default dict -}}
 {{- $_ := set $controller "namespace" .Release.Namespace -}}
+{{- $health := get $controller "health" | default dict -}}
+{{- if not (get $health "bind") -}}
+{{- $_ := set $health "bind" "0.0.0.0:8082" -}}
+{{- end -}}
+{{- $_ := set $controller "health" $health -}}
 {{- $tls := get $server "tls" | default dict -}}
 {{- $apiScheme := ternary "https" "http" (not (empty (coalesce (get $tls "certificate_base64") (get $tls "secret_ref")))) -}}
 {{- if $iam.enabled -}}
@@ -57,7 +69,7 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $broker "controller" $controller -}}
+{{- $_ := set $cfg "controller" $controller -}}
 {{- $_ := set $cfg "server" $server -}}
 {{- $_ := set $cfg "broker" $broker -}}
 {{- $mgmt := get $cfg "mgmt" | default dict -}}
@@ -67,7 +79,7 @@
 {{- $_ := set $mgmt "otel" $otel -}}
 {{- $_ := set $cfg "mgmt" $mgmt -}}
 {{- end -}}
-{{- $sections := list "server" "mgmt" "logging" "cache" "storage" "broker" "relayer" -}}
+{{- $sections := list "server" "mgmt" "logging" "cache" "storage" "controller" "broker" "relayer" -}}
 {{- range $section := keys $cfg -}}
 {{- if not (has $section $sections) -}}
 {{- fail (printf "unknown MCPBroker configuration section %q" $section) -}}
@@ -97,7 +109,7 @@ capabilities:
   drop: [ALL]
 {{- end }}
 {{- define "mcpbroker.kubernetesEnabled" -}}
-{{- if has "k8s_envoy" .Values.mcpbroker.config.broker.deploy.allowed_modes }}true{{ end -}}
+{{- if eq "kubernetes" .Values.mcpbroker.config.broker.deploy.mode }}true{{ end -}}
 {{- end }}
 
 {{- define "mcpbroker.secretsProvider" -}}

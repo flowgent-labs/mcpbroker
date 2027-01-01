@@ -88,15 +88,8 @@ impl ControlPlane {
         } else {
             None
         };
-        let root = self.config.broker.manifests_dir.clone();
-        let mut definition = request.manifest;
-        let definition = tokio::task::spawn_blocking(move || {
-            manifest::resolve(&mut definition, &root)?;
-            Ok::<_, anyhow::Error>(definition)
-        })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(ApiError::bad)?;
+        let definition = request.manifest;
+        manifest::validate_definition(&definition).map_err(ApiError::bad)?;
         if !self
             .store
             .set_resource(&definition, &owner, request.generation, replacing)
@@ -167,7 +160,7 @@ impl ControlPlane {
             return Err(owner_conflict());
         }
         let manifest = desired_manifest(&desired).map_err(ApiError::bad)?;
-        let Some(mut manifest) = manifest else {
+        let Some(manifest) = manifest else {
             if let Some(entry) = active {
                 self.stop_resource(entry).await?;
             }
@@ -184,24 +177,10 @@ impl ControlPlane {
             .transpose()
             .map_err(ApiError::internal)?
             .unwrap_or(false);
-        if manifest.spec.needs_native_tools() {
-            if let Some(current) = current.filter(|_| same) {
-                manifest = current;
-            } else {
-                let root = self.config.broker.manifests_dir.clone();
-                manifest = tokio::task::spawn_blocking(move || {
-                    manifest::resolve(&mut manifest, &root)?;
-                    Ok::<_, anyhow::Error>(manifest)
-                })
-                .await
-                .map_err(ApiError::internal)?
-                .map_err(ApiError::bad)?;
-            }
-        }
         if let Some(entry) = active {
             if same
                 && entry.status == "ready"
-                && !(restore_host && manifest.spec.deployment == DeploymentMode::Host)
+                && !(restore_host && self.config.broker.deploy.mode == DeploymentMode::Host)
             {
                 return Ok(AppliedResource {
                     endpoint: entry.endpoint,

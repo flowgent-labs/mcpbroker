@@ -27,6 +27,7 @@ impl UpstreamAuth {
     pub fn configured(&self) -> bool {
         self.oidc.enabled
             || self.env.is_some()
+            || self.static_auth.token.is_some()
             || self.static_auth.web_token_env.is_some()
             || self.static_auth.web_token_file.is_some()
             || self.static_auth.cookie_token_env.is_some()
@@ -37,6 +38,8 @@ impl UpstreamAuth {
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StaticAuth {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     pub web_token_env: Option<String>,
     pub web_token_file: Option<String>,
     pub cookie_token_env: Option<String>,

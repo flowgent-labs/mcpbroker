@@ -28,7 +28,7 @@ The runner removes its Kubernetes workloads after each scenario. The GitOps veri
 
 ## Fixture images
 
-[The verifier context](autonomy-operations/verifier/context.py) defines `BaseVerifier` and the
+[The verifier context](autonomy-operations/verifiers/context.py) defines `BaseVerifier` and the
 `official_mirror_images` and `china_mirror_images` catalogs used by Compose, Helm, and CI.
 
 `make e2e` honors an explicit `IN_CN_GFW=true` or `false` first. GitHub Actions selects the official
@@ -40,7 +40,7 @@ outside GitHub Actions.
 ```sh
 make image-source IN_CN_GFW=true
 make e2e IN_CN_GFW=false E2E_K8S_SCENARIOS=02
-python3 use-cases/autonomy-operations/verifier/context.py --region domestic clickhouse flink-operator
+python3 use-cases/autonomy-operations/verifiers/context.py --region domestic clickhouse flink-operator
 ```
 
 For a one-off replacement, set `MCPBROKER_E2E_<COMPONENT>_IMAGE`, for example

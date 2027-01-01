@@ -3,15 +3,19 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use mcpbroker_common::{
     apm::metrics::{self, Metrics},
     auth::oidc::Authenticator,
     cache::Cache,
     config::Config,
-    model::{url, validate_name, Manifest},
-    route::{server::serve_http, tls},
-    storage::{import_manifest, import_manifests, read_manifests, VirtualServerStore},
+    model::{url, Manifest},
+    route::{
+        server::serve_http,
+        tls,
+        vms::{INVENTORY_PATH, INVENTORY_TOKEN_ENV, INVENTORY_TOKEN_HEADER},
+    },
+    storage::read_manifests,
     utils::fs::write_atomic,
 };
 use tokio::net::TcpListener;
@@ -20,65 +24,27 @@ use crate::{artifact::Artifacts, router, tfs::Tfs};
 
 pub enum BrokerSource {
     Manifest(PathBuf),
-    Catalog(String),
-    Configured,
 }
 
 pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
-    let (config, manifest, database) = match source {
-        BrokerSource::Manifest(path) => {
-            let mut manifests = read_manifests(&path).await?;
-            ensure!(
-                manifests.len() == 1,
-                "expected one VirtualMCPServer document in {}",
-                path.display()
-            );
-            let manifest = manifests.remove(0);
-            let config = workload_config(config, &manifest)?;
-            if manifest.spec.needs_native_tools() {
-                let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
-                let manifest = import_manifest(
-                    &store,
-                    manifest,
-                    &path,
-                    config.broker.protocol.namespace_separator,
-                )
-                .await?;
-                (config, manifest, Some(store))
-            } else {
-                (config, manifest, None)
-            }
-        }
-        source => {
-            let store = VirtualServerStore::connect(&config.storage, &config.secrets).await?;
-            if config.broker.import_manifests_on_start {
-                import_manifests(
-                    &store,
-                    &config.broker.manifests_dir,
-                    config.broker.protocol.namespace_separator,
-                )
-                .await?;
-            }
-            let name = if let BrokerSource::Catalog(name) = source {
-                validate_name(&name).context("invalid broker catalog name")?;
-                name
-            } else {
-                let mut entries = store.list().await?;
-                ensure!(entries.len() == 1, "broker requires --name when the catalog does not contain exactly one VirtualMCPServer");
-                entries.remove(0).name
-            };
-            let manifest = store
-                .get(&name)
-                .await?
-                .with_context(|| format!("manifest {name} is missing"))?
-                .manifest()?;
-            ensure!(
-                name == manifest.metadata.name,
-                "catalog name does not match manifest metadata.name"
-            );
-            (workload_config(config, &manifest)?, manifest, Some(store))
-        }
-    };
+    let BrokerSource::Manifest(path) = source;
+    let mut manifests = read_manifests(&path).await?;
+    ensure!(
+        manifests.len() == 1,
+        "expected one VirtualMCPServer document in {}",
+        path.display()
+    );
+    let mut manifest = manifests.remove(0);
+    let config = workload_config(config, &manifest)?;
+    let directory = config.broker.manifests_dir.clone();
+    manifest = tokio::task::spawn_blocking(move || {
+        mcpbroker_common::openapi::resolve_manifest(
+            &mut manifest,
+            &mcpbroker_common::openapi::SchemaRoot(&directory),
+        )?;
+        Ok::<_, anyhow::Error>(manifest)
+    })
+    .await??;
     let mut broker = config.broker;
     let separator = broker.protocol.namespace_separator;
     manifest.validate_resolved()?;
@@ -93,7 +59,7 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
     let cache = Cache::connect(&config.cache, &config.secrets).await?;
     let auth = Authenticator::new(broker.auth.oidc.clone(), cache)?;
     let metrics = Arc::new(Metrics::default());
-    let _management = metrics::start(&config.mgmt, metrics.clone(), database).await?;
+    let _management = metrics::start(&config.mgmt, metrics.clone(), None).await?;
     let listener = TcpListener::bind(server.broker.bind).await?;
     let listen = listener.local_addr()?;
     let scheme = if transport.is_some() { "https" } else { "http" };
@@ -121,6 +87,10 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
         .as_ref()
         .map(|settings| Artifacts::new(settings, &config.secrets, &name, public).map(Arc::new))
         .transpose()?;
+    let inventory = std::env::var(INVENTORY_TOKEN_ENV)
+        .ok()
+        .filter(|token| !token.is_empty())
+        .map(|token| Arc::new((token, manifest.spec.native_tools.clone())));
     let state = router::McpState::new(
         manifest,
         server.broker.clone(),
@@ -132,7 +102,56 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
         metrics.clone(),
         config.logging.mcp_debug_max_bytes,
     )?;
+    let public_name = name.clone();
     let router = router::routes(state, auth, metrics, resource, artifacts, tfs);
+    let router = if let Some(inventory) = inventory {
+        router.route(
+            INVENTORY_PATH,
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let inventory = inventory.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    #[allow(deprecated)]
+                    let approved = headers.get(INVENTORY_TOKEN_HEADER).is_some_and(|header| {
+                        ring::constant_time::verify_slices_are_equal(
+                            header.as_bytes(),
+                            inventory.0.as_bytes(),
+                        )
+                        .is_ok()
+                    });
+                    if approved {
+                        axum::Json(&inventory.1).into_response()
+                    } else {
+                        axum::http::StatusCode::NOT_FOUND.into_response()
+                    }
+                }
+            }),
+        )
+    } else {
+        router
+    };
+    let router = axum::Router::new()
+        .fallback_service(router)
+        .layer(axum::middleware::from_fn(
+            move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+                let name = public_name.clone();
+                async move {
+                    let uri = request.uri();
+                    if let Some((_, target)) =
+                        mcpbroker_common::route::vms::workload_path(uri.path())
+                            .filter(|(candidate, _)| *candidate == name)
+                    {
+                        let target = uri
+                            .query()
+                            .map_or(target.clone(), |query| format!("{target}?{query}"));
+                        if let Ok(uri) = target.parse() {
+                            *request.uri_mut() = uri;
+                        }
+                    }
+                    next.run(request).await
+                }
+            },
+        ));
     if let Some(path) = std::env::var_os("MCP_BROKER_READY_FILE") {
         write_atomic(Path::new(&path), listen.to_string().as_bytes())?;
     }
@@ -142,8 +161,7 @@ pub async fn run(config: Config, source: BrokerSource) -> Result<()> {
 
 fn workload_config(config: Config, manifest: &Manifest) -> Result<Config> {
     if let Some(secret) = &manifest.spec.secret_ref {
-        let path = config.broker.secret_path(secret)?;
-        return config.load_secret_file(&path);
+        return config.load_vms_secret(secret);
     }
     Ok(config)
 }

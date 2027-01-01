@@ -7,42 +7,56 @@ metadata:
   annotations:
     mcpbroker.io/description: Aggregate policy findings and remediation guidance for an IQ scan.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss: []
+    # - name: sonatype-iq
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: sonatype-iq
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Upstream credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
   backends:
-    # tlss:
-      # sonatype-iq-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      sonatype-iq:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
-      - name: sonatype-iq
-        kind: api
-        api:
-          endpoint: https://iq.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-        tunnelRef: local
-        # tlsRef: sonatype-iq-tls
-        authRef: sonatype-iq
+    - name: sonatype-iq
+      kind: api
+      api:
+        endpoint: https://iq.example.com
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+      tunnelRef: local
+      # tlsRef: sonatype-iq
+      authRef: sonatype-iq
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   middleware:
     httpClientPool:
       large:
@@ -53,8 +67,7 @@ spec:
         requestTimeout: 60s
   virtualTools:
     - name: get_scan_all_issues_recommends
-      description: |
-        Retrieve policy violations and Open security vulnerabilities for a scan, then enrich affected components with remediation suggestions.
+      description: Get Sonatype IQ policy violations, security vulnerabilities, and remediation suggestions for a named scan.
       annotations:
         readOnlyHint: true
         destructiveHint: false

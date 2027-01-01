@@ -5,81 +5,88 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover MongoDB collections and find documents with bounded filters and pagination.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss:
+    - name: relay-bridge
+      mode: NONE  # NONE | TLS | MTLS
+      # verify: true  # TLS and MTLS only.
+      # caCert: /run/certs/relay-ca.pem
+      # clientCert: /run/certs/relay-client.pem  # MTLS only.
+      # clientKey: RELAY_CLIENT_KEY  # MTLS only.
+    - name: mongo_platdev
+      mode: TLS
+      verify: true
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      # pskSecretRef: ""  # FILE relay only.
+      # serverName: ""  # Must match the target hostname.
+  auths:
+    - &mongo_auth
+      name: mongo_platdev
+      mode: password
+      username: mcp_reader
+      passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
+      # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+    - name: mongo_platsit
+      <<: *mongo_auth
+      passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
+    - name: mongo_platuat
+      <<: *mongo_auth
+      passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
+    # - name: relay-bridge
+    #   oidc:
+    #     enabled: false
+    #     discoveryUrl: ""
+    #     clientId: ""
+    #     clientSecretRef: ""
+    #     scopes: ""
+    #   static: # Relay Bridge credentials.
+    #     tokenRef: UPSTREAM_TOKEN
+    #     header: Authorization  # Or Cookie.
   backends:
-    tlss:
-      relay-bridge:
-        mode: NONE  # NONE | TLS | MTLS
-        # certVerify: true  # TLS and MTLS only.
-        # caCert: /run/certs/relay-ca.pem
-        # clientCert: /run/certs/relay-client.pem  # MTLS only.
-        # clientKeyEnv: RELAY_CLIENT_KEY  # MTLS only.
-      mongo_platdev:
-        mode: TLS
-        certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      mongo_platdev: &mongo_auth
-        mode: password
-        username: mcp_reader
-        passwordRef: MONGO_QUERY_PASSWORD_PLATDEV
-        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-      mongo_platsit:
-        <<: *mongo_auth
-        passwordRef: MONGO_QUERY_PASSWORD_PLATSIT
-      mongo_platuat:
-        <<: *mongo_auth
-        passwordRef: MONGO_QUERY_PASSWORD_PLATUAT
-      # relay-bridge:
-        # oidc:
-        #   enabled: false
-        #   discoveryUrl: ""
-        #   clientId: ""
-        #   clientSecretEnv: ""
-        #   scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: CONNECT
-          endpoint: http://relay.example.com # Use only on an isolated development network.
-        tlsRef: relay-bridge
-        # authRef: relay-bridge
-      - &mongo_backend
-        name: &mongo_platdev mongo_platdev
-        kind: database
-        database: &mongo_backend_database
-          dialect: mongodb
-          endpoint: mongodb://mongo.platdev.internal:27017
-          database: operations
-        # schema: public  # PostgreSQL only.
-        # host: db.example.com  # Alternative to endpoint.
-        # port: 5432  # Used with host.
-        # maxConnections: 8
-        # connectTimeout: 10s
-        # idleTimeout: 5m
-        tunnelRef: relay-bridge
-        tlsRef: mongo_platdev
-        authRef: mongo_platdev
-      - <<: *mongo_backend
-        name: &mongo_platsit mongo_platsit
-        authRef: mongo_platsit
-        database:
-          <<: *mongo_backend_database
-          endpoint: mongodb://mongo.platsit.internal:27017
-      - <<: *mongo_backend
-        name: &mongo_platuat mongo_platuat
-        authRef: mongo_platuat
-        database:
-          <<: *mongo_backend_database
-          endpoint: mongodb://mongo.platuat.internal:27017
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: CONNECT
+        endpoint: http://relay.example.com # Use only on an isolated development network.
+      tlsRef: relay-bridge
+      # authRef: relay-bridge
+    - &mongo_backend
+      name: &mongo_platdev mongo_platdev
+      kind: database
+      database: &mongo_backend_database
+        dialect: mongodb
+        endpoint: mongodb://mongo.platdev.internal:27017
+        database: operations
+      # schema: public  # PostgreSQL only.
+      # host: db.example.com  # Alternative to endpoint.
+      # port: 5432  # Used with host.
+      # maxConnections: 8
+      # connectTimeout: 10s
+      # idleTimeout: 5m
+      tunnelRef: relay-bridge
+      tlsRef: mongo_platdev
+      authRef: mongo_platdev
+    - <<: *mongo_backend
+      name: &mongo_platsit mongo_platsit
+      database:
+        <<: *mongo_backend_database
+        endpoint: mongodb://mongo.platsit.internal:27017
+      authRef: mongo_platsit
+    - <<: *mongo_backend
+      name: &mongo_platuat mongo_platuat
+      database:
+        <<: *mongo_backend_database
+        endpoint: mongodb://mongo.platuat.internal:27017
+      authRef: mongo_platuat
+    # - name: upstream-api
+    #   kind: api
+    #   api:
+    #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   sqlAcls:
     - name: collection_read
       expr: |
@@ -90,7 +97,7 @@ spec:
   virtualTools:
     - &mongo_collections
       name: mongo_list_collections_platdev
-      description: List collections and views visible to the configured role within the approved collection scope.
+      description: List MongoDB collections and views visible to the approved read role in platdev.
       annotations: &read_only
         readOnlyHint: true
       inputSchema:
@@ -126,7 +133,7 @@ spec:
 
     - &mongo_find
       name: mongo_find_documents_platdev
-      description: Find matching documents with optional field selection and sorted pagination.
+      description: Find matching MongoDB documents in a named platdev collection with projection and sorted pagination.
       annotations: *read_only
       inputSchema:
         type: object
@@ -224,6 +231,7 @@ spec:
 
     - <<: *mongo_collections
       name: mongo_list_collections_platsit
+      description: List MongoDB collections and views visible to the approved read role in platsit.
       pipeline:
         - <<: *mongo_collections_step
           spec:
@@ -232,6 +240,7 @@ spec:
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platsit
+      description: Find matching MongoDB documents in a named platsit collection with projection and sorted pagination.
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step
@@ -242,6 +251,7 @@ spec:
 
     - <<: *mongo_collections
       name: mongo_list_collections_platuat
+      description: List MongoDB collections and views visible to the approved read role in platuat.
       pipeline:
         - <<: *mongo_collections_step
           spec:
@@ -250,6 +260,7 @@ spec:
         - *mongo_collections_return
     - <<: *mongo_find
       name: mongo_find_documents_platuat
+      description: Find matching MongoDB documents in a named platuat collection with projection and sorted pagination.
       pipeline:
         - *mongo_find_request
         - <<: *mongo_find_step

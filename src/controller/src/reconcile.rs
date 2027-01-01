@@ -19,9 +19,12 @@ use super::{api::BrokerApi, status};
 const FINALIZER: &str = "mcpbroker.io/workload";
 
 pub(super) struct Context {
-    pub(super) api: Api<DynamicObject>,
+    pub(super) client: kube::Client,
+    pub(super) resource: kube::api::ApiResource,
+    pub(super) permits: tokio::sync::Semaphore,
     pub(super) broker: BrokerApi,
     pub(super) interval: Duration,
+    pub(super) retry: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -34,9 +37,18 @@ pub(super) async fn reconcile(
     resource: Arc<DynamicObject>,
     context: Arc<Context>,
 ) -> Result<Action, Error> {
-    finalizer::finalizer(&context.api, FINALIZER, resource, |event| async {
+    let Some(namespace) = resource.namespace() else {
+        return Ok(Action::await_change());
+    };
+    let api = Api::namespaced_with(context.client.clone(), &namespace, &context.resource);
+    let _permit = context
+        .permits
+        .acquire()
+        .await
+        .expect("reconcile semaphore remains open");
+    finalizer::finalizer(&api, FINALIZER, resource, |event| async {
         match event {
-            Event::Apply(resource) => apply(&context, &resource)
+            Event::Apply(resource) => apply(&context, &api, &resource)
                 .await
                 .map_err(ReconcileError::from),
             Event::Cleanup(resource) => cleanup(&context, &resource)
@@ -50,12 +62,16 @@ pub(super) async fn reconcile(
 pub(super) fn retry(
     _resource: Arc<DynamicObject>,
     _error: &Error,
-    _context: Arc<Context>,
+    context: Arc<Context>,
 ) -> Action {
-    Action::requeue(Duration::from_secs(10))
+    Action::requeue(context.retry)
 }
 
-async fn apply(context: &Context, resource: &DynamicObject) -> anyhow::Result<Action> {
+async fn apply(
+    context: &Context,
+    api: &Api<DynamicObject>,
+    resource: &DynamicObject,
+) -> anyhow::Result<Action> {
     let generation = resource.metadata.generation.unwrap_or(1);
     let outcome = async {
         let manifest = Manifest::from_resource(serde_json::to_value(resource)?)?;
@@ -77,7 +93,7 @@ async fn apply(context: &Context, resource: &DynamicObject) -> anyhow::Result<Ac
     match outcome {
         Ok(applied) => {
             status::update(
-                &context.api,
+                api,
                 resource,
                 generation,
                 true,
@@ -91,7 +107,7 @@ async fn apply(context: &Context, resource: &DynamicObject) -> anyhow::Result<Ac
         Err(error) => {
             let message: String = error.to_string().chars().take(1024).collect();
             if let Err(status_error) = status::update(
-                &context.api,
+                api,
                 resource,
                 generation,
                 false,

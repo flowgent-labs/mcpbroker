@@ -11,8 +11,8 @@ Build a complete `mcpbroker.io/v1` `VirtualMCPServer` manifest or extend the use
 
 1. Determine the requested inputs, output shape, dependencies, and execution environment. Read the manifest's `spec.nativeTools` before referencing a native tool. For an existing MCP endpoint, use its tool catalog to verify names and schemas. Keep operation names and targets fixed in the manifest.
 2. For a new workflow, map each operation and its data dependencies before writing the pipeline. For a script translation, identify its API calls, transformations, loop boundaries, and exit conditions. Use [Bash-to-pipeline patterns](references/bash-to-pipeline-mapping.md) for translation.
-3. Define a bounded object `inputSchema` before `pipeline` on each new virtual tool. Use `additionalProperties: false`, typed values, enums for approved targets, and length, pattern, or numeric bounds for dynamic values.
-4. Validate the manifest against the repository schema. The repository's `cargo test --workspace --locked` checks the bundled manifests, backend references, and runtime contracts. For a requested runtime check, use `mcpbroker broker --manifest <path>` and exercise `tools/list` and `tools/call` with appropriate fixtures.
+3. Describe each virtual tool in one sentence. State what it does, which target it applies to, and what it returns when that helps the caller choose. Distinguish tools with similar names, especially across environments and between inspection and write operations. Define a bounded object `inputSchema` before `pipeline`. Use `additionalProperties: false`, typed values, enums for approved targets, and length, pattern, or numeric bounds for dynamic values.
+4. Validate the manifest against the repository schema. The repository's `cargo test --workspace --locked` checks the bundled manifests, backend references, and runtime contracts. For a requested runtime check, use `mcpbroker broker -f <path> --config <config.yaml>` and exercise `tools/list` and `tools/call` with appropriate fixtures.
 
 ## Pipeline Semantics
 
@@ -31,9 +31,9 @@ Keep step IDs unique within their pipeline. Use `$input.field` for input values,
 
 ## Backends and Credentials
 
-- List each backend by `name` in `spec.backends.static_services`. Define profiles in `spec.backends.tlss` and `spec.backends.auths` and select them with `tlsRef` and `authRef`. Direct or CONNECT API backends declare `api.endpoint`. FILE APIs can omit it when the Relay Server registers the backend name. A FILE API with an endpoint can use dynamic routing on an enabled Relay Server. Register native tools in `spec.nativeTools` with `backendRef` and an OpenAPI document supplied by `openapiPath` or the backend under `api.openapiPath` or `api.openapi`. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `tunnelRef: local` for a direct connection or a relay backend with `tunnel.type: CONNECT` for relayed HTTP operations. Relay backends declare `tunnel.type: FILE` for file queues.
+- List each backend by `name` in `spec.backends`. Define named profiles in the `spec.tlss` and `spec.auths` arrays and reference them with `tlsRef` and `authRef`. Direct or CONNECT API backends declare `api.endpoint`. FILE APIs can omit it when the Relay Server registers the backend name. A FILE API with an endpoint can use dynamic routing on an enabled Relay Server. Register native tools in `spec.nativeTools` with `backendRef` and an OpenAPI document supplied by `openapiRef` or the backend under `api.openapiRef` or `api.openapi`. Use a file stem or document name indexed under `broker.manifests_dir`. Without groups, the schema on the backend named `default` is used. Write `expose` entries and `call` tool references in `snake_case`, e.g. `getIssuesList` becomes `get_issues_list`. Use `tunnelRef: local` for a direct connection or a relay backend with `tunnel.type: CONNECT` for relayed HTTP operations. Relay backends declare `tunnel.type: FILE` for file queues.
 - A command backend declares `tunnelRef` explicitly. Use `direct-exec` by convention with `tunnelRef: local`. Such a backend runs inside the Broker and requires `permissions` and `broker.allow_local_commands: true`. Use `command-exec` or a purpose-specific name for a relayed command. The Relay Server independently applies its host permissions.
-- A relay backend's `authRef` selects credentials for the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `auth` authenticates the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
+- A relay backend's `authRef` selects credentials for the Broker's connection to the Relay Bridge. With direct HTTP or CONNECT, the target backend's `authRef` selects the upstream credentials that authenticate the actual upstream. With file-queue or other JSON-RPC relay, configure target credentials on the Relay Server. Add an adjacent `IMPORTANT` comment when writing either auth block.
 - Relayed calls use standard MCP `tools/call`. Match `broker.protocol.namespace_separator` across the Broker and Relay Server, and on any additional relay hop. It defaults to `"__"`. Use `spec.tool` when the public virtual tool name differs from the upstream MCP tool name. The MCP reply exposes `content` and `structuredContent`. Use `timeout` and `maxResponseBytes` to bound the call.
 
 ## Command and Data Boundaries
@@ -47,9 +47,10 @@ For SQL, keep statements and clauses developer-controlled, allowlist identifiers
 ## Shared Examples
 
 The files in `resources/manifests/virtualmcpserver/` are the canonical example manifests. The autonomy-operations catalog points to these files through relative symlinks.
+Set `spec.secretRef` to the reusable VMS Secret name. For a standalone Host Broker, place `<secretRef>.env` under `broker.secret_dir`. For Kubernetes, create the matching Secrets entry in the console so reconciliation can project the dotenv file into the Broker Pod.
 Show optional settings as short comments beside the applicable configuration in each example.
-For static HTTP credentials, show `tokenEnv` and `header` alongside `auth.oidc`.
-For FILE PSK, show `pskSecretEnv` naming the key in the VMS Secret's dotenv file.
+For static HTTP credentials, show `tokenRef` and `header` alongside `oidc` in the auth profile.
+For FILE PSK, show `pskSecretRef` naming the key in the VMS Secret's dotenv file.
 
 Use one tool name when a backend credential covers multiple approved targets. Cloud Logging, BigQuery, and Cloud SQL PostgreSQL require `project_id` and `account`. Cloud Storage uses the bucket and object path to select the target and requires `account` to select credentials. Edit the applicable enums for the deployment. The Relay Server must already have Google Cloud CLI credentials for the selected account. A custom `allowed_flags.gcloud` list must include the flags used by its tools.
 

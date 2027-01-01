@@ -32,13 +32,13 @@ use crate::{TCP_OPEN, TCP_TARGET_HEADER, TCP_UPGRADE};
 
 pub async fn run(config: &RelayConfig, secrets: &Secrets, metrics: Arc<Metrics>) -> Result<()> {
     if config.transport.kind == TransportKind::Connect {
-        let peer = config
+        let tunnel = config
             .transport
             .connect
-            .server_endpoint
-            .as_deref()
-            .context("CONNECT bridge requires relayer.transport.connect.server_endpoint")?;
-        let proxy = DirectProxy::new(peer, config.transport.connect.timeout)?;
+            .tunnel
+            .as_ref()
+            .context("CONNECT bridge requires a tunnel endpoint")?;
+        let proxy = DirectProxy::for_tunnel(tunnel, config.transport.connect.timeout, secrets)?;
         let counts = metrics.clone();
         let router = Router::new()
             .route("/healthz", get(|| async { "ok" }))

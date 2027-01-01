@@ -1,9 +1,11 @@
 """Capture the actual MCP HTTP exchanges in an isolated OpenCode E2E pod."""
 
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import ssl
+import sys
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
@@ -37,7 +39,11 @@ class McpWire(BaseHTTPRequestHandler):
         headers = {key: self.headers[key] for key in self.request_headers if key in self.headers}
         record = {"event": "mcp_http", "route": path, "target": target.geturl(),
                   "request": {"method": self.command, "body": self.json_or_text(body)}}
-        client = HTTPConnection(target.hostname, target.port, timeout=45)
+        if target.scheme == "https":
+            tls = ssl.create_default_context(cafile=os.getenv("MCP_WIRE_CA_FILE"))
+            client = HTTPSConnection(target.hostname, target.port, context=tls, timeout=45)
+        else:
+            client = HTTPConnection(target.hostname, target.port, timeout=45)
         captured = bytearray()
         sent_headers = False
         try:
@@ -66,8 +72,14 @@ class McpWire(BaseHTTPRequestHandler):
             if "response" in record:
                 record["response"]["body"] = self.json_or_text(captured)
             record["durationMs"] = round((monotonic() - started) * 1000, 2)
+            payload = json.dumps(record)
             with self.lock:
-                print(json.dumps(record, ensure_ascii=True), flush=True)
+                # Keep each CRI log line well below the container log record limit.
+                for offset in range(0, len(payload), 1500):
+                    line = {"event": "mcp_http", "offset": offset, "payload": payload[offset:offset + 1500],
+                            "last": offset + 1500 >= len(payload)}
+                    sys.stdout.write(json.dumps(line) + "\n")
+                    sys.stdout.flush()
 
     do_GET = forward
     do_POST = forward

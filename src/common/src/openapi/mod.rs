@@ -2,7 +2,7 @@ mod manifest;
 mod operation;
 mod schema;
 
-pub use manifest::{resolve_manifest, SchemaRoot};
+pub use manifest::{assets, resolve_manifest, validate_reference, SchemaRoot};
 use operation::convert;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +29,7 @@ pub fn parse(source: &str) -> Result<Value> {
     Ok(serde_json::to_value(yaml)?)
 }
 
-pub fn import_document(doc: &Value, endpoint: Option<&str>, backend: &str) -> Result<Imported> {
+pub fn document_endpoint(doc: &Value, endpoint: Option<&str>) -> Result<String> {
     let v2 = doc["swagger"] == "2.0";
     ensure!(
         v2 || doc["openapi"]
@@ -64,6 +64,12 @@ pub fn import_document(doc: &Value, endpoint: Option<&str>, backend: &str) -> Re
             url(&endpoint)?.to_string()
         }
     };
+    Ok(endpoint)
+}
+
+pub fn import_document(doc: &Value, endpoint: Option<&str>, backend: &str) -> Result<Imported> {
+    let endpoint = document_endpoint(doc, endpoint)?;
+    let v2 = doc["swagger"] == "2.0";
     let paths = doc["paths"]
         .as_object()
         .context("OpenAPI paths must be an object")?;

@@ -7,54 +7,67 @@ metadata:
   annotations:
     mcpbroker.io/description: Find recent Maven artifact versions in Nexus Repository.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss: []
+    # - name: sonatype-nexus
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: sonatype-nexus
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Upstream credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
   backends:
-    # tlss:
-      # sonatype-nexus-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      sonatype-nexus:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
-      - name: sonatype-nexus
-        kind: api
-        api:
-          endpoint: https://nexus.example.com
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-        tunnelRef: local
-        # tlsRef: sonatype-nexus-tls
-        authRef: sonatype-nexus
+    - name: sonatype-nexus
+      kind: api
+      api:
+        endpoint: https://nexus.example.com
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+      tunnelRef: local
+      # tlsRef: sonatype-nexus
+      authRef: sonatype-nexus
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
     - backendRef: sonatype-nexus
-      openapiPath: ./openapi/sonatype-nexus.yaml
+      openapiRef: sonatype-nexus
       expose:
         excludes: [list_search]
   virtualTools:
     - name: find_maven_any_version
       enabled: true
-      description: |
-        Resolve up to five recent versions for a Maven artifact in the selected repository.
+      description: Find up to five recent versions of a Maven artifact in the selected Nexus repository.
       annotations:
         readOnlyHint: true
         destructiveHint: false

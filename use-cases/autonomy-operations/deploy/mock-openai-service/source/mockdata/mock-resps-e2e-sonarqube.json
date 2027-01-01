@@ -1,0 +1,61 @@
+{
+  "prompt_pattern": "Investigate the SonarQube issues on main and pull request 99 for project qa\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "get_overall_issues": "broker_get_overall_issues",
+    "get_newcode_issues": "broker_get_newcode_issues"
+  },
+  "steps": [
+    {
+      "id": "e2e-overall",
+      "tool": "get_overall_issues",
+      "arguments": {
+        "projectKey": "qa",
+        "branch": "main"
+      },
+      "expect": [
+        {
+          "pattern": "line-A",
+          "message": "Missing expected result in sonarqube overall"
+        },
+        {
+          "pattern": "line-B",
+          "message": "Missing expected result in sonarqube overall"
+        }
+      ]
+    },
+    {
+      "id": "e2e-pull-request",
+      "tool": "get_newcode_issues",
+      "arguments": {
+        "projectKey": "qa",
+        "branch": "main",
+        "pullRequest": "99"
+      },
+      "expect": [
+        {
+          "pattern": "line-A",
+          "message": "Missing expected result in sonarqube pull-request"
+        },
+        {
+          "pattern": "line-B",
+          "message": "Missing expected result in sonarqube pull-request"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "SonarQube returned the two expected issues and source snippets."
+  }
+}

@@ -11,20 +11,19 @@ kind: VirtualMCPServer
 metadata: {name: operations-fixture}
 spec:
   backends:
-    static_services:
-      - name: service
-        kind: api
-        api:
-          endpoint: https://fixture.example/
-          openapi:
-            openapi: 3.0.3
-            info: {title: Fixture, version: '1'}
-            paths:
-              /customers:
-                get:
-                  operationId: listCustomers
-                  responses:
-                    '200': {description: ok}
+    - name: service
+      kind: api
+      api:
+        endpoint: https://fixture.example/
+        openapi:
+          openapi: 3.0.3
+          info: {title: Fixture, version: '1'}
+          paths:
+            /customers:
+              get:
+                operationId: listCustomers
+                responses:
+                  '200': {description: ok}
   nativeTools:
     - backendRef: service
   virtualTools:
@@ -54,7 +53,7 @@ async fn applied_inventory_and_history_follow_console_generations() {
     let work = tempfile::tempdir().unwrap();
     let store = store(&work).await;
     let mut manifest = Manifest::parse(MANIFEST).unwrap();
-    resolve_manifest(&mut manifest, &SchemaRoot::Catalog(work.path())).unwrap();
+    resolve_manifest(&mut manifest, &SchemaRoot(work.path())).unwrap();
     manifest.metadata.name = format!("fixture-{}", uuid::Uuid::now_v7());
     manifest.spec.virtual_tools[0].namespace = Some("alpha".into());
     let mut namespaced_tool = manifest.spec.virtual_tools[0].clone();

@@ -6,73 +6,86 @@ metadata:
   annotations:
     mcpbroker.io/description: Verify native binary upload, signed download and upstream session handling.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
-  deployment: host
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
   auth:
     oidc:
       enabled: false
+  tlss: []
+    # - name: file-transfer
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+    # - name: private
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: file-transfer
+      oidc:
+        enabled: false
+      # static: # Upstream credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
+    - name: private
+      oidc:
+        enabled: false
+      # static: # Upstream credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
   backends:
-    # tlss:
-      # file-transfer-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      # private-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      file-transfer:
-        oidc:
-          enabled: false
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      private:
-        oidc:
-          enabled: false
-        # static: # Upstream credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
-      - name: file-transfer
-        kind: api
-        api:
-          endpoint: http://mock-business-customer-api-service:8080
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-        tunnelRef: local
-        # tlsRef: file-transfer-tls
-        authRef: file-transfer
-      - name: private
-        kind: api
-        api:
-          endpoint: http://mock-business-customer-api-service:8080
-          enableMcpSessionForward: false
-        # stripMeta: true  # Strip forwarded MCP metadata.
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        tunnelRef: local
-        # tlsRef: private-tls
-        authRef: private
+    - name: file-transfer
+      kind: api
+      api:
+        endpoint: http://mock-business-customer-api-service:8080
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+      tunnelRef: local
+      # tlsRef: file-transfer
+      authRef: file-transfer
+    - name: private
+      kind: api
+      api:
+        endpoint: http://mock-business-customer-api-service:8080
+        enableMcpSessionForward: false
+      # stripMeta: true  # Strip forwarded MCP metadata.
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      tunnelRef: local
+      # tlsRef: private
+      authRef: private
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     # Expose filters use converted snake_case names, e.g. getIssuesList -> get_issues_list.
     # Omit expose to discover all tools from tools/list.
     - backendRef: file-transfer
-      openapiPath: ./openapi/file-transfer.yaml
+      openapiRef: file-transfer
     - backendRef: private
-      openapiPath: ./openapi/file-transfer-private.yaml
+      openapiRef: file-transfer-private

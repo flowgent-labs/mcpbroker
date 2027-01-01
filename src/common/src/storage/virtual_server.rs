@@ -32,7 +32,7 @@ pub struct VirtualServerRecord {
 impl VirtualServerRecord {
     pub fn manifest(&self) -> Result<Manifest> {
         let manifest = Manifest::from_stored(serde_json::from_str(&self.applied_manifest)?)?;
-        manifest.validate_resolved()?;
+        manifest.validate()?;
         Ok(manifest)
     }
 }
@@ -78,7 +78,7 @@ impl VirtualServerStore {
     pub async fn import(&self, manifests: &[Manifest]) -> Result<()> {
         let mut transaction = self.0.begin().await?;
         for manifest in manifests {
-            manifest.validate_resolved()?;
+            manifest.validate()?;
             let changed = sqlx::query(
                 "INSERT INTO vms_servers (name, applied_manifest, source, status, tags, updated_at, created_at)
                  VALUES ($1, $2, 'local', 'imported', $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -104,7 +104,7 @@ impl VirtualServerStore {
     }
 
     pub async fn reserve(&self, manifest: &Manifest, desired: Option<(&str, i64)>) -> Result<bool> {
-        manifest.validate_resolved()?;
+        manifest.validate()?;
         let document = serde_json::to_string(manifest)?;
         let tags = serde_json::to_string(&manifest.metadata.labels)?;
         let mut transaction = self.0.begin().await?;
@@ -185,6 +185,25 @@ impl VirtualServerStore {
         .bind(to).bind(endpoint).bind(name.as_bytes()).bind(from)
         .execute(&self.0).await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn finish_provision(&self, manifest: &Manifest, endpoint: &str) -> Result<bool> {
+        manifest.validate()?;
+        let name = &manifest.metadata.name;
+        let mut transaction = self.0.begin().await?;
+        let result = sqlx::query(
+            "UPDATE vms_servers SET status='ready', endpoint=$2, applied_manifest=$3,
+             applied_generation=COALESCE(desired_generation,applied_generation), updated_at=CURRENT_TIMESTAMP
+             WHERE name_key=$1 AND status='provisioning' AND source='online' AND applied_manifest IS NOT NULL",
+        )
+        .bind(name.as_bytes()).bind(endpoint).bind(serde_json::to_string(manifest)?)
+        .execute(&mut *transaction).await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        catalog::sync(&mut transaction, name, Some(manifest)).await?;
+        transaction.commit().await?;
+        Ok(true)
     }
 
     pub async fn remove(&self, name: &str) -> Result<()> {

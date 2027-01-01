@@ -66,7 +66,7 @@ pub struct TunnelTls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub psk_secret_env: String,
+    pub psk_secret_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ca_cert: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -101,7 +101,7 @@ impl RelayTunnel {
         if self.tls.mode == TunnelTlsMode::Psk {
             headers.insert(
                 FILE_TUNNEL_PSK_HEADER,
-                FilePsk::new(&secrets.resolve(&self.tls.psk_secret_env)?)?.header()?,
+                FilePsk::new(&secrets.resolve(&self.tls.psk_secret_ref)?)?.header()?,
             );
         }
         Ok(headers)
@@ -229,23 +229,18 @@ impl TunnelTls {
         use TunnelTlsMode::{Mtls, Psk, Tls};
 
         ensure!(
-            self.mode == Psk || self.psk_secret_env.is_empty(),
-            "pskSecretEnv requires PSK mode"
+            self.mode == Psk || self.psk_secret_ref.is_empty(),
+            "pskSecretRef requires PSK mode"
         );
         if self.mode == Psk {
             ensure!(
-                self.psk_secret_env.len() <= 128
-                    && self
-                        .psk_secret_env
-                        .bytes()
-                        .enumerate()
-                        .all(|(index, byte)| {
-                            byte.is_ascii_uppercase()
-                                || byte == b'_'
-                                || (index > 0 && byte.is_ascii_digit())
-                        })
-                    && !self.psk_secret_env.is_empty(),
-                "PSK mode requires pskSecretEnv naming a credential variable"
+                self.psk_secret_ref.len() <= 128
+                    && (is_credential_env(&self.psk_secret_ref)
+                        || self
+                            .psk_secret_ref
+                            .split('.')
+                            .all(|label| super::validate_name(label).is_ok())),
+                "PSK mode requires pskSecretRef naming a credential variable"
             );
         }
         ensure!(
@@ -254,7 +249,7 @@ impl TunnelTls {
             } else {
                 self.client_key_env.is_empty()
             },
-            "MTLS requires clientKeyEnv naming a credential environment variable"
+            "MTLS requires clientKey naming a credential environment variable"
         );
         for (name, path, required) in [
             ("ca_cert", &self.ca_cert, matches!(self.mode, Tls | Mtls)),
@@ -262,8 +257,10 @@ impl TunnelTls {
         ] {
             if required {
                 ensure!(
-                    !path.trim().is_empty() && !path.contains(['\0', '\n', '\r']),
-                    "{name} must be a certificate or key path in {:?} mode",
+                    !path.trim().is_empty()
+                        && (path.starts_with("-----BEGIN CERTIFICATE-----")
+                            || !path.contains(['\0', '\n', '\r'])),
+                    "{name} must be a certificate path or PEM document in {:?} mode",
                     self.mode
                 );
             } else {
@@ -297,7 +294,7 @@ mod tests {
             tls: TunnelTls {
                 mode: TunnelTlsMode::Psk,
                 verify: None,
-                psk_secret_env: "RELAY_PSK".into(),
+                psk_secret_ref: "RELAY_PSK".into(),
                 ca_cert: String::new(),
                 client_cert: String::new(),
                 client_key_env: String::new(),

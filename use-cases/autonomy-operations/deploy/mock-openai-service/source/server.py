@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -110,8 +111,14 @@ class E2EOpenAIModelAPIServer(BaseHTTPRequestHandler):
         finally:
             if self.exchange is not None:
                 self.exchange["durationMs"] = round((monotonic() - started) * 1000, 2)
+                payload = json.dumps(self.exchange)
                 with self.wire_lock:
-                    print(json.dumps(self.exchange, ensure_ascii=True), flush=True)
+                    # Keep each CRI log line well below the container log record limit.
+                    for offset in range(0, len(payload), 1500):
+                        line = {"event": "model_http", "offset": offset, "payload": payload[offset:offset + 1500],
+                                "last": offset + 1500 >= len(payload)}
+                        sys.stdout.write(json.dumps(line) + "\n")
+                        sys.stdout.flush()
 
     @staticmethod
     def text(content):

@@ -5,81 +5,88 @@ metadata:
   annotations:
     mcpbroker.io/description: Discover PostgreSQL tables, inspect column metadata, and read bounded result sets.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss:
+    - name: relay-bridge
+      mode: MTLS  # NONE | TLS | MTLS
+      verify: true
+      caCert: /run/certs/relay-ca.pem
+      clientCert: /run/certs/relay-client.pem
+      clientKey: RELAY_CLIENT_KEY
+    - name: postgres_platdev
+      mode: TLS
+      verify: true
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      # pskSecretRef: ""  # FILE relay only.
+      # serverName: ""  # Must match the target hostname.
+  auths:
+    - &postgres_auth
+      name: postgres_platdev
+      mode: password
+      username: mcp_reader
+      passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
+      # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
+    - name: postgres_platsit
+      <<: *postgres_auth
+      passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
+    - name: postgres_platuat
+      <<: *postgres_auth
+      passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
+    # - name: relay-bridge
+    #   oidc:
+    #     enabled: false
+    #     discoveryUrl: ""
+    #     clientId: ""
+    #     clientSecretRef: ""
+    #     scopes: ""
+    #   static: # Relay Bridge credentials.
+    #     tokenRef: UPSTREAM_TOKEN
+    #     header: Authorization  # Or Cookie.
   backends:
-    tlss:
-      relay-bridge:
-        mode: MTLS  # NONE | TLS | MTLS
-        certVerify: true
-        caCert: /run/certs/relay-ca.pem
-        clientCert: /run/certs/relay-client.pem
-        clientKeyEnv: RELAY_CLIENT_KEY
-      postgres_platdev:
-        mode: TLS
-        certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      postgres_platdev: &postgres_auth
-        mode: password
-        username: mcp_reader
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATDEV
-        # secretRef: DATABASE_PASSWORD  # Alternative to passwordRef.
-      postgres_platsit:
-        <<: *postgres_auth
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATSIT
-      postgres_platuat:
-        <<: *postgres_auth
-        passwordRef: POSTGRES_QUERY_PASSWORD_PLATUAT
-      # relay-bridge:
-        # oidc:
-        #   enabled: false
-        #   discoveryUrl: ""
-        #   clientId: ""
-        #   clientSecretEnv: ""
-        #   scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-    static_services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: CONNECT
-          endpoint: https://relay.example.com
-        tlsRef: relay-bridge
-        # authRef: relay-bridge
-      - &postgres_backend
-        name: &postgres_platdev postgres_platdev
-        kind: database
-        database: &postgres_backend_database
-          dialect: postgres
-        # schema: public  # Default PostgreSQL search schema.
-          endpoint: postgresql://postgres.platdev.internal:5432
-          database: operations
-        # host: db.example.com  # Alternative to endpoint.
-        # port: 5432  # Used with host.
-        # maxConnections: 8
-        # connectTimeout: 10s
-        # idleTimeout: 5m
-        tunnelRef: relay-bridge
-        tlsRef: postgres_platdev
-        authRef: postgres_platdev
-      - <<: *postgres_backend
-        name: &postgres_platsit postgres_platsit
-        authRef: postgres_platsit
-        database:
-          <<: *postgres_backend_database
-          endpoint: postgresql://postgres.platsit.internal:5432
-      - <<: *postgres_backend
-        name: &postgres_platuat postgres_platuat
-        authRef: postgres_platuat
-        database:
-          <<: *postgres_backend_database
-          endpoint: postgresql://postgres.platuat.internal:5432
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: CONNECT
+        endpoint: https://relay.example.com
+      tlsRef: relay-bridge
+      # authRef: relay-bridge
+    - &postgres_backend
+      name: &postgres_platdev postgres_platdev
+      kind: database
+      database: &postgres_backend_database
+        dialect: postgres
+      # schema: public  # Default PostgreSQL search schema.
+        endpoint: postgresql://postgres.platdev.internal:5432
+        database: operations
+      # host: db.example.com  # Alternative to endpoint.
+      # port: 5432  # Used with host.
+      # maxConnections: 8
+      # connectTimeout: 10s
+      # idleTimeout: 5m
+      tunnelRef: relay-bridge
+      tlsRef: postgres_platdev
+      authRef: postgres_platdev
+    - <<: *postgres_backend
+      name: &postgres_platsit postgres_platsit
+      database:
+        <<: *postgres_backend_database
+        endpoint: postgresql://postgres.platsit.internal:5432
+      authRef: postgres_platsit
+    - <<: *postgres_backend
+      name: &postgres_platuat postgres_platuat
+      database:
+        <<: *postgres_backend_database
+        endpoint: postgresql://postgres.platuat.internal:5432
+      authRef: postgres_platuat
+    # - name: upstream-api
+    #   kind: api
+    #   api:
+    #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   sqlAcls:
     - name: catalog_read
       expr: |
@@ -98,7 +105,7 @@ spec:
   virtualTools:
     - &postgres_tables
       name: postgres_list_tables_platdev
-      description: List tables and views visible to the configured read-only role in an approved schema.
+      description: List visible PostgreSQL tables and views in the selected platdev schema.
       annotations: &read_only
         readOnlyHint: true
       inputSchema:
@@ -151,7 +158,7 @@ spec:
             expr: '.rows'
     - &postgres_describe
       name: postgres_describe_table_platdev
-      description: Inspect column order, data types, nullability, and defaults for a visible table or view.
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platdev.
       annotations: *read_only
       inputSchema:
         type: object
@@ -178,7 +185,7 @@ spec:
         - *return_rows
     - &postgres_rows
       name: postgres_select_rows_platdev
-      description: Read rows from an approved table or view with column selection, filters, and sorted pagination.
+      description: Read selected columns from a PostgreSQL table or view in platdev with filters and sorted pagination.
       annotations: *read_only
       inputSchema:
         type: object
@@ -293,6 +300,7 @@ spec:
 
     - <<: *postgres_tables
       name: postgres_list_tables_platsit
+      description: List visible PostgreSQL tables and views in the selected platsit schema.
       pipeline:
         - *postgres_list_request
         - &catalog_platsit
@@ -303,12 +311,14 @@ spec:
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platsit
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platsit.
       pipeline:
         - *postgres_describe_request
         - *catalog_platsit
         - *return_rows
     - <<: *postgres_rows
       name: postgres_select_rows_platsit
+      description: Read selected columns from a PostgreSQL table or view in platsit with filters and sorted pagination.
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step
@@ -319,6 +329,7 @@ spec:
 
     - <<: *postgres_tables
       name: postgres_list_tables_platuat
+      description: List visible PostgreSQL tables and views in the selected platuat schema.
       pipeline:
         - *postgres_list_request
         - &catalog_platuat
@@ -329,12 +340,14 @@ spec:
         - *return_rows
     - <<: *postgres_describe
       name: postgres_describe_table_platuat
+      description: List column order, types, nullability, and defaults for a PostgreSQL table or view in platuat.
       pipeline:
         - *postgres_describe_request
         - *catalog_platuat
         - *return_rows
     - <<: *postgres_rows
       name: postgres_select_rows_platuat
+      description: Read selected columns from a PostgreSQL table or view in platuat with filters and sorted pagination.
       pipeline:
         - *postgres_row_request
         - <<: *postgres_rows_step

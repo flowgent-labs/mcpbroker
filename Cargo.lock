@@ -3149,10 +3149,12 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "tar",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tower-http 0.6.11",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3195,6 +3197,7 @@ dependencies = [
  "ipnet",
  "jsonschema",
  "jsonwebtoken",
+ "kube",
  "num-bigint 0.4.8",
  "opentelemetry 0.32.0",
  "opentelemetry-otlp",
@@ -3230,8 +3233,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "authguard-sdk-rust",
+ "axum",
  "chrono",
  "futures",
+ "k8s-openapi",
  "kube",
  "mcpbroker-common",
  "reqwest 0.12.28",
@@ -3263,7 +3268,6 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "ring",
- "rustls-native-certs",
  "rustls-pemfile",
  "serde",
  "serde_json",
@@ -3304,6 +3308,7 @@ dependencies = [
  "nix",
  "percent-encoding",
  "reqwest 0.12.28",
+ "ring",
  "rustls 0.23.49",
  "rustls-native-certs",
  "rustls-pemfile",

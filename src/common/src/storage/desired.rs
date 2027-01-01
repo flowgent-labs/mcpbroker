@@ -55,7 +55,7 @@ impl VirtualServerStore {
         generation: i64,
         previous_owner: Option<&str>,
     ) -> Result<bool> {
-        manifest.validate_resolved()?;
+        manifest.validate()?;
         let result = sqlx::query(
             "INSERT INTO vms_servers (
                  name, desired_owner, desired_generation, desired_manifest, tags, updated_at, created_at

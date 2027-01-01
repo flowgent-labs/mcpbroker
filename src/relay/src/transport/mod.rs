@@ -86,10 +86,10 @@ pub(super) fn file_key(
         return Ok(String::new());
     }
     if !config.psk_secret_ref.is_empty() {
-        for label in config.psk_secret_ref.split('.') {
-            mcpbroker_common::model::validate_name(label)?;
-        }
         let key = secrets.resolve(&config.psk_secret_ref).or_else(|_| {
+            for label in config.psk_secret_ref.split('.') {
+                mcpbroker_common::model::validate_name(label)?;
+            }
             std::fs::read_to_string(
                 std::path::Path::new("/var/run/secrets/mcpbroker")
                     .join(&config.psk_secret_ref)

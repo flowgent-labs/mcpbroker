@@ -1,0 +1,41 @@
+{
+  "prompt_pattern": "Check the Sonatype IQ release policy for the payments scan\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "get_scan_all_issues_recommends": "broker_get_scan_all_issues_recommends"
+  },
+  "steps": [
+    {
+      "id": "e2e-release-policy",
+      "tool": "get_scan_all_issues_recommends",
+      "arguments": {
+        "applicationPublicId": "payments",
+        "scanId": "settlement-scan"
+      },
+      "expect": [
+        {
+          "pattern": "release",
+          "message": "Missing expected result in sonatype-iq release-policy"
+        },
+        {
+          "pattern": "issueCount",
+          "message": "Missing expected result in sonatype-iq release-policy"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The payments release scan reported zero issues."
+  }
+}

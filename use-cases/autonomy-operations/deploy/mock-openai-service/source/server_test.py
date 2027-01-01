@@ -23,7 +23,8 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
     )
     glob_arguments = {"path": ".", "pattern": "{pom.xml,repair-request.md,src/**/*}", "limit": 100}
     tools = ["glob", "read", "write", "shell", "cloud_gcp_log_download", "webfetch",
-             "flink_k8s_flink_deployment_list", "flink_k8s_flink_deployment_apply", "warehouse_run_query"]
+             "flink_k8s_flink_deployment_list", "flink_k8s_flink_deployment_apply",
+             "flink_k8s_flink_deployment_logs", "warehouse_run_query"]
 
     def setUp(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), E2EOpenAIModelAPIServer)
@@ -119,10 +120,8 @@ class E2EOpenAIModelAPIServerTest(unittest.TestCase):
             ("flink_k8s_flink_deployment_apply", '{"exit_code":0,"stdout":"configured"}'),
             ("flink_k8s_flink_deployment_list", '[{"job_state":"RECONCILING"}]'),
             ("flink_k8s_flink_deployment_list", '[{"job_state":"FINISHED","lifecycle_state":"STABLE"}]'),
-            ("cloud_gcp_log_download", "https://broker.example/mcp/gcp-log-query?artifact=empty"),
-            ("webfetch", "[]"),
-            ("cloud_gcp_log_download", "https://broker.example/mcp/gcp-log-query?artifact=recovered"),
-            ("webfetch", '[{"textPayload":"VISIT_GROWTH_V2_STARTED"}]'),
+            ("flink_k8s_flink_deployment_logs", '{"exit_code":0,"stdout":""}'),
+            ("flink_k8s_flink_deployment_logs", '{"exit_code":0,"stdout":"VISIT_GROWTH_V2_STARTED"}'),
             ("warehouse_run_query", '[[1, 12, 9600], [2, 12, 12000]]'),
             ("warehouse_run_query", '[[0.25]]'),
         ]

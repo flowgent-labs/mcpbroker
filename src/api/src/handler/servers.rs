@@ -33,12 +33,18 @@ pub(crate) struct ServerSummary {
     virtual_tools: usize,
 }
 
-fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
+fn summary(
+    entry: VirtualServerRecord,
+    deploy: &mcpbroker_common::config::DeployConfig,
+) -> Result<ServerSummary> {
     let manifest = entry.manifest()?;
+    let endpoint = entry
+        .endpoint
+        .map(|endpoint| deploy.public_endpoint(&entry.name).unwrap_or(endpoint));
     Ok(ServerSummary {
         name: entry.name,
         description: manifest.description().into(),
-        deployment: manifest.spec.deployment,
+        deployment: deploy.mode,
         source: entry.source,
         management_origin: entry.management_owner.as_deref().map(|owner| {
             if owner == mcpbroker_common::model::resource::MIGRATION_OWNER {
@@ -52,7 +58,7 @@ fn summary(entry: VirtualServerRecord) -> Result<ServerSummary> {
         } else {
             entry.status
         },
-        endpoint: entry.endpoint,
+        endpoint,
         created_at: entry.created_at,
         updated_at: entry.updated_at,
         native_tools: manifest
@@ -83,7 +89,7 @@ pub(crate) async fn console_settings(State(app): State<ControlPlane>) -> Json<Va
     };
     Json(json!({
         "mode":if broker.allow_local_commands { "local" } else { "online" },
-        "oidc":broker.auth.oidc,"deploymentModes":broker.deploy.allowed_modes,
+        "oidc":broker.auth.oidc,"deploymentMode":broker.deploy.mode,
         "authguardRemote":remote,"authguardIntegration":integration.enabled,"authguardBrowserSession":integration.browser_session,"performance":{
             "read_timeout_seconds":server.broker.timeout.as_secs(),"write_timeout_seconds":server.broker.write_timeout.as_secs(),
             "idle_timeout_seconds":server.broker.idle_timeout.as_secs(),"max_concurrency":server.broker.max_in_flight_requests
@@ -95,7 +101,7 @@ pub(crate) async fn list(State(app): State<ControlPlane>) -> ApiResult<Json<Vec<
     let entries = app.store.list().await.map_err(ApiError::internal)?;
     let servers = entries
         .into_iter()
-        .map(summary)
+        .map(|entry| summary(entry, &app.config.broker.deploy))
         .collect::<Result<_>>()
         .map_err(ApiError::internal)?;
     Ok(Json(servers))
@@ -111,7 +117,9 @@ pub(crate) async fn details(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(ApiError::missing)?;
-    Ok(Json(summary(entry).map_err(ApiError::internal)?))
+    Ok(Json(
+        summary(entry, &app.config.broker.deploy).map_err(ApiError::internal)?,
+    ))
 }
 
 pub(crate) async fn preview(
@@ -120,7 +128,7 @@ pub(crate) async fn preview(
 ) -> ApiResult<Json<Manifest>> {
     let bytes = read(&app, request).await?;
     let request = serde_json::from_slice(&bytes).map_err(ApiError::bad)?;
-    let manifest = manifest::from_openapi(request).map_err(ApiError::bad)?;
+    let manifest = manifest::from_openapi(request, true).map_err(ApiError::bad)?;
     manifest::validate(&app.config, &manifest).map_err(ApiError::bad)?;
     Ok(Json(manifest))
 }
@@ -137,8 +145,8 @@ pub(crate) async fn create(
         .unwrap_or_default()
         .to_owned();
     let bytes = read(&app, request).await?;
-    let root = app.config.broker.manifests_dir.clone();
-    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes, &root))
+    let deploy = app.config.broker.deploy.clone();
+    let manifest = tokio::task::spawn_blocking(move || manifest::parse(&content, &bytes))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::bad)?;
@@ -161,7 +169,7 @@ pub(crate) async fn create(
     .map_err(ApiError::internal)??;
     Ok((
         StatusCode::CREATED,
-        Json(summary(entry).map_err(ApiError::internal)?),
+        Json(summary(entry, &deploy).map_err(ApiError::internal)?),
     ))
 }
 

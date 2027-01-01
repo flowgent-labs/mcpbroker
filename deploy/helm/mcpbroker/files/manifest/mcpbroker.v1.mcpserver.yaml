@@ -5,52 +5,66 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect a GET request echoed by HTTPBin and correlate it with a generated request ID.
 spec:
+  auths:
+    - name: default
+      oidc:
+        enabled: false
+        discoveryUrl: ""
+        clientId: ""
+        clientSecretRef:
+        scopes: ""
   backends:
-    auths:
-      default:
-        oidc:
-          enabled: false
-          discoveryUrl: ""
-          clientId: ""
-          clientSecretEnv:
-          scopes: ""
-    static_services:
-      - name: default
-        kind: api
-        api:
-          endpoint: https://httpbin.org
-          openapi:
-            openapi: 3.0.3
-            info:
-              title: HTTPBin API
-              version: 1.0.0
-            paths:
-              /uuid:
-                get:
-                  operationId: GetUuid
-                  summary: Generate a UUID through HTTPBin.
-                  responses:
-                    '200':
-                      description: Successful response
-              /get:
-                get:
-                  operationId: EchoGet
-                  summary: Inspect the query parameters and URL of a GET request.
-                  parameters:
-                    - name: request_id
-                      in: query
-                      schema:
-                        type: string
-                        description: Correlation ID for the request
-                    - name: tag
-                      in: query
-                      schema:
-                        type: string
-                        description: Label to echo in the response
-                  responses:
-                    '200':
-                      description: Successful response
-        authRef: default
+    - name: default
+      kind: api
+      api:
+        endpoint: https://httpbin.org
+        openapi:
+          openapi: 3.0.3
+          info:
+            title: HTTPBin API
+            version: 1.0.0
+          paths:
+            /uuid:
+              get:
+                operationId: GetUuid
+                summary: Generate a UUID through HTTPBin.
+                responses:
+                  '200':
+                    description: Successful response
+            /get:
+              get:
+                operationId: EchoGet
+                summary: Inspect the query parameters and URL of a GET request.
+                parameters:
+                  - name: request_id
+                    in: query
+                    schema:
+                      type: string
+                      description: Correlation ID for the request
+                  - name: tag
+                    in: query
+                    schema:
+                      type: string
+                      description: Label to echo in the response
+                responses:
+                  '200':
+                    description: Successful response
+      authRef: default
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
+    # - name: relay-bridge
+    #   kind: relay
+    #   tunnel:
+    #     type: FILE  # Or CONNECT for an HTTP tunnel.
+    #     endpoint: file:///var/run/mcpbroker/relay/file_q
+    #   tls:
+    #     mode: NONE
   nativeTools:
     - backendRef: default
   virtualTools:

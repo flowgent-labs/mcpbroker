@@ -1,0 +1,75 @@
+{
+  "prompt_pattern": "Inspect the federated Cloud SQL PostgreSQL columns, then sample the latest five events\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "gcp_pg_select_columns": "broker_gcp_pg_select_columns",
+    "gcp_pg_select_top": "broker_gcp_pg_select_top"
+  },
+  "steps": [
+    {
+      "id": "e2e-metadata",
+      "tool": "gcp_pg_select_columns",
+      "arguments": {
+        "project_id": "xxx-12345-platdev",
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "connection": "projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01",
+        "table_schema": "public",
+        "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
+        "limit": 100
+      },
+      "expect": [
+        {
+          "pattern": "EXTERNAL_QUERY",
+          "message": "Missing expected result in gcp-pg-query metadata"
+        },
+        {
+          "pattern": "e2e_autonomy_operations_gcp_diagnostics_events",
+          "message": "Missing expected result in gcp-pg-query metadata"
+        }
+      ]
+    },
+    {
+      "id": "e2e-rows",
+      "tool": "gcp_pg_select_top",
+      "arguments": {
+        "project_id": "xxx-12345-platdev",
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "connection": "projects/xxx-12345-platdev/locations/europe-west2/connections/etl-pg-dev-01",
+        "table_schema": "public",
+        "table_name": "e2e_autonomy_operations_gcp_diagnostics_events",
+        "columns": [
+          "version_id"
+        ],
+        "limit": 5
+      },
+      "expect": [
+        {
+          "pattern": "EXTERNAL_QUERY",
+          "message": "Missing expected result in gcp-pg-query rows"
+        },
+        {
+          "pattern": "e2e_autonomy_operations_gcp_diagnostics_events",
+          "message": "Missing expected result in gcp-pg-query rows"
+        },
+        {
+          "pattern": "LIMIT 5",
+          "message": "Missing expected result in gcp-pg-query rows"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The Cloud SQL fixture accepted the metadata query and bounded federated event sample."
+  }
+}

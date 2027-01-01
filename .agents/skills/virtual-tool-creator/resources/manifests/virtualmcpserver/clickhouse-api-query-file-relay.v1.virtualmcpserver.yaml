@@ -5,92 +5,93 @@ metadata:
   annotations:
     mcpbroker.io/description: Inspect ClickHouse table metadata and run bounded read-only queries through an approved MCP backend.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss:
+    - name: relay-bridge
+      mode: PSK # NONE | PSK | TLS | MTLS
+      # verify: true  # CONNECT certificate verification.
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
+      # verify: true
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      # pskSecretRef: ""  # FILE relay only.
+      # serverName: ""  # Must match the target hostname.
+  auths:
+    - name: relay-bridge
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Relay Bridge credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
+    - name: clickhouse-mcp_platdev
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
   backends:
-    tlss:
-      relay-bridge:
-        mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
-      # CONNECT requires a direct relay and an approved HTTPS origin.
-      # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      # clickhouse-mcp_platdev-tls:  # Target TLS for direct or CONNECT. FILE uses Relay Server settings.
-        # certVerify: true
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      relay-bridge:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      clickhouse-mcp_platdev:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      # warehouse-native:
-        #     mode: password
-        #     username: mcp_reader
-        #     passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV  # Credential reference.
-    static_services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: FILE # FILE | CONNECT
-          endpoint: file:///workspace/.cache
-        tlsRef: relay-bridge
-        authRef: relay-bridge
-      - &clickhouse_backend
-        name: &clickhouse_platdev clickhouse-mcp_platdev
-        kind: api
-        api:
-          # endpoint: https://clickhouse-mcp.platdev.internal/mcp  # Optional for FILE. Required for direct or CONNECT.
-          stripMeta: false
-        # method: GET  # Raw HTTP default.
-        # path: /healthz  # Raw HTTP default.
-        # openapiPath: ./openapi/service.yaml
-        # openapi:   # Inline OpenAPI document instead of openapiPath.
-        # enableMcpSessionForward: true
-      # Register this backend name and its target endpoint in the Relay Server.
-        tunnelRef: relay-bridge
-        # tlsRef: clickhouse-mcp_platdev-tls
-        authRef: clickhouse-mcp_platdev
-      - <<: *clickhouse_backend
-        name: &clickhouse_platsit clickhouse-mcp_platsit
-      - <<: *clickhouse_backend
-        name: &clickhouse_platuat clickhouse-mcp_platuat
-      # - name: warehouse-native
-      #   kind: database
-      #   database:
-      #     dialect: clickhouse
-      #     endpoint: tcps://clickhouse.platdev.internal:9440
-      #     database: operations
-      #     maxConnections: 8  # Connection pool limit.
-      #     connectTimeout: 10s
-      #     idleTimeout: 5m
-      #   tunnelRef: relay-bridge
-      #   authRef: warehouse-native
+    # CONNECT requires a direct relay and an approved HTTPS origin.
+    # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
+    # clickhouse-mcp_platdev-tls:  # Target TLS for direct or CONNECT. FILE uses Relay Server settings.
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tlsRef: relay-bridge
+      authRef: relay-bridge
+    - &clickhouse_backend
+      name: &clickhouse_platdev clickhouse-mcp_platdev
+      kind: api
+      api:
+        # endpoint: https://clickhouse-mcp.platdev.internal/mcp  # Optional for FILE. Required for direct or CONNECT.
+        stripMeta: false
+      # method: GET  # Raw HTTP default.
+      # path: /healthz  # Raw HTTP default.
+      # openapiRef: service
+      # openapi:   # Inline OpenAPI document instead of openapiRef.
+      # enableMcpSessionForward: true
+    # Register this backend name and its target endpoint in the Relay Server.
+      tunnelRef: relay-bridge
+      # tls:
+      authRef: clickhouse-mcp_platdev
+    - <<: *clickhouse_backend
+      name: &clickhouse_platsit clickhouse-mcp_platsit
+    - <<: *clickhouse_backend
+      name: &clickhouse_platuat clickhouse-mcp_platuat
+    # - name: warehouse-native
+    #   kind: database
+    #   database:
+    #     dialect: clickhouse
+    #     endpoint: tcps://clickhouse.platdev.internal:9440
+    #     database: operations
+    #     maxConnections: 8  # Connection pool limit.
+    #     connectTimeout: 10s
+    #     idleTimeout: 5m
+    #   tunnelRef: relay-bridge
+    # auth:
+    #       mode: password
+    #       username: mcp_reader
+    #       passwordRef: CLICKHOUSE_QUERY_PASSWORD_PLATDEV  # Credential reference.
+    # - name: command-exec
+    #   kind: command
+    #   tunnelRef: relay-bridge  # Run approved commands through a named relay.
   virtualTools:
     - &clickhouse_columns
       name: clickhouse_select_columns_platdev
-      description: List the columns, types, and defaults for a table in an approved ClickHouse database.
+      description: List column names, types, and defaults for a ClickHouse table in platdev via the MCP API.
       annotations: &read_only
         readOnlyHint: true
       inputSchema: &clickhouse_columns_schema
@@ -137,7 +138,7 @@ spec:
             expr: '.structuredContent // [.content[] | select(.type == "text") | .text]'
     - &clickhouse_group
       name: clickhouse_select_group_platdev
-      description: Count rows grouped by selected columns in an approved ClickHouse database.
+      description: Count matching ClickHouse rows by selected columns in platdev via the MCP API.
       annotations: *read_only
       inputSchema: &clickhouse_group_schema
         type: object
@@ -228,7 +229,7 @@ spec:
         - *result
     - &clickhouse_top
       name: clickhouse_select_top_platdev
-      description: Read matching rows from any approved ClickHouse table with bounded results and configurable ordering.
+      description: Read a limited set of filtered and sorted ClickHouse rows in platdev via the MCP API.
       annotations: *read_only
       inputSchema: &clickhouse_top_schema
         type: object
@@ -261,6 +262,7 @@ spec:
 
     - <<: *clickhouse_columns
       name: clickhouse_select_columns_platsit
+      description: List column names, types, and defaults for a ClickHouse table in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_columns_schema
         properties:
@@ -279,6 +281,7 @@ spec:
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platsit
+      description: Count matching ClickHouse rows by selected columns in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_group_schema
         properties:
@@ -290,6 +293,7 @@ spec:
         - *result
     - <<: *clickhouse_top
       name: clickhouse_select_top_platsit
+      description: Read a limited set of filtered and sorted ClickHouse rows in platsit via the MCP API.
       inputSchema:
         <<: *clickhouse_top_schema
         properties:
@@ -302,6 +306,7 @@ spec:
 
     - <<: *clickhouse_columns
       name: clickhouse_select_columns_platuat
+      description: List column names, types, and defaults for a ClickHouse table in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_columns_schema
         properties:
@@ -320,6 +325,7 @@ spec:
         - *result
     - <<: *clickhouse_group
       name: clickhouse_select_group_platuat
+      description: Count matching ClickHouse rows by selected columns in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_group_schema
         properties:
@@ -331,6 +337,7 @@ spec:
         - *result
     - <<: *clickhouse_top
       name: clickhouse_select_top_platuat
+      description: Read a limited set of filtered and sorted ClickHouse rows in platuat via the MCP API.
       inputSchema:
         <<: *clickhouse_top_schema
         properties:

@@ -1,0 +1,16 @@
+apiVersion: mcpbroker.io/v1
+kind: VirtualMCPServer
+metadata:
+  name: compose-file-relay
+spec:
+  tlss:
+    - name: relay-bridge
+      mode: PSK
+      pskSecretRef: relay-file-psk
+  backends:
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE
+        endpoint: file:///workspace/.cache
+      tlsRef: relay-bridge

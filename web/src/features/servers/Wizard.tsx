@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, Box, Check, Cloud, FileUp, Monitor } from 'lucide-react'
-import { modes, type Deployment, type Performance, type RequestApi, type Server, type Settings } from '../../core/api'
+import { modes, type Performance, type RequestApi, type Server, type Settings } from '../../core/api'
 import type { Locale } from '../../shared/contract'
 import { t } from '../../shared/i18n'
 
@@ -9,7 +9,7 @@ const performanceFields: Record<keyof Performance, string> = {
   read_timeout_seconds: 'Read timeout (s)', write_timeout_seconds: 'Write timeout (s)',
   idle_timeout_seconds: 'Idle timeout (s)', max_concurrency: 'Concurrency limit',
 }
-const icons = { host: Monitor, docker: Box, k8s_envoy: Cloud }
+const icons = { host: Monitor, docker: Box, kubernetes: Cloud }
 
 export default function Wizard({ locale, settings, request, onClose, onCreated }: {
   locale: Locale; settings: Settings; request: RequestApi; onClose: () => void; onCreated: (server: Server) => void
@@ -24,13 +24,14 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
   const [performance, setPerformance] = useState<Partial<Performance>>({})
   const [openapi, setOpenapi] = useState('')
   const [endpoint, setEndpoint] = useState('')
-  const [deployment, setDeployment] = useState<Deployment>(settings.deploymentModes[0] || 'host')
+  const deployment = modes[settings.deploymentMode]
+  const DeploymentIcon = icons[settings.deploymentMode]
   const [manifest, setManifest] = useState<Record<string, unknown> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const label = (text: string) => t(locale, text)
   const form = {
-    name, description, secretRef: secretRef || null, openapi, endpoint: endpoint || null, deployment, performance,
+    name, description, secretRef: secretRef || null, openapi, endpoint: endpoint || null, performance,
     auth: authMode === 'inherit' ? null : { oidc: { enabled: authMode === 'enabled', discovery_url: discovery, audience } },
   }
 
@@ -100,23 +101,17 @@ export default function Wizard({ locale, settings, request, onClose, onCreated }
         <label>{label('Upstream URL override')}<input type="url" placeholder="https://api.example.com" value={endpoint} onChange={event => setEndpoint(event.target.value)} /></label>
       </>}
       {step === 2 && <>
-        <div className="mode-cards">{Object.entries(modes).map(([value, mode]) => {
-          const key = value as Deployment
-          const Icon = icons[key]
-          const enabled = settings.deploymentModes.includes(key)
-          return <label className="mode-card" key={key} data-selected={deployment === key} data-disabled={!enabled}>
-            <input type="radio" name="deployment" value={key} checked={deployment === key} disabled={!enabled}
-              onChange={() => setDeployment(key)} /><Icon size={21} /><strong>{mode.label}</strong><small>{label(mode.description)}</small>
-          </label>
-        })}</div>
+        <div className="mode-card" data-selected="true">
+          <DeploymentIcon size={21} /><strong>{deployment.label}</strong><small>{label(deployment.description)}</small>
+        </div>
         {manifest && <details className="preview"><summary>{label('Review manifest')}</summary>
-          <pre>{JSON.stringify({ ...manifest, spec: { ...(manifest.spec as object), deployment } }, null, 2)}</pre>
+          <pre>{JSON.stringify(manifest, null, 2)}</pre>
         </details>}
       </>}
       {error && <p role="alert" className="notice">{error}</p>}
       <div className="wizard-actions">
         <button type="button" className="button" disabled={busy} onClick={() => step ? setStep(step - 1) : onClose()}>{label(step ? 'Back' : 'Cancel')}</button>
-        <button className="button primary" disabled={busy || (step === 2 && !settings.deploymentModes.includes(deployment))}>
+        <button className="button primary" disabled={busy}>
           {label(busy ? (step === 2 ? 'Creating workload…' : 'Loading…') : step === 2 ? 'Create' : step === 1 ? 'Preview manifest' : 'Next')}
           {!busy && step < 2 && <ArrowRight size={16} />}
         </button>

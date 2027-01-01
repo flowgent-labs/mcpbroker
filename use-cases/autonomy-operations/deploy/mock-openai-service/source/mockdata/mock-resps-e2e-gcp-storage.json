@@ -1,0 +1,58 @@
+{
+  "prompt_pattern": "Preview the deployed manifest and retrieve its Flink JAR from Cloud Storage\\.",
+  "warmup": {
+    "prompt_pattern": "Prepare the tool catalog",
+    "message": {
+      "role": "assistant",
+      "content": "Tool catalog ready."
+    },
+    "pending_message": {
+      "role": "assistant",
+      "content": "Waiting for the tool catalog."
+    }
+  },
+  "tool_names": {
+    "gcp_gs_cat": "broker_gcp_gs_cat",
+    "gcp_gs_download": "broker_gcp_gs_download"
+  },
+  "steps": [
+    {
+      "id": "e2e-preview",
+      "tool": "gcp_gs_cat",
+      "arguments": {
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "bucket": "xxx-etl-dev",
+        "objectPath": "jobs/deployed.json"
+      },
+      "expect": [
+        {
+          "pattern": "fixture",
+          "message": "Missing expected result in gcp-storage preview"
+        }
+      ]
+    },
+    {
+      "id": "e2e-download",
+      "tool": "gcp_gs_download",
+      "arguments": {
+        "account": "mcp-reader@xxx-12345-platdev.iam.gserviceaccount.com",
+        "bucket": "xxx-etl-dev",
+        "objectPath": "jobs/flink job.jar"
+      },
+      "expect": [
+        {
+          "pattern": "artifact=",
+          "message": "Missing expected result in gcp-storage download"
+        },
+        {
+          "pattern": "size_bytes",
+          "message": "Missing expected result in gcp-storage download"
+        }
+      ]
+    }
+  ],
+  "message": {
+    "role": "assistant",
+    "content": "The deployed manifest and a signed Flink JAR download are available."
+  }
+}

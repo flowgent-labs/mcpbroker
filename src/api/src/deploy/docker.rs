@@ -16,9 +16,12 @@ use bollard::{
     Docker,
 };
 
-use mcpbroker_common::{config::Config, model::Manifest};
+use mcpbroker_common::{config::Config, model::Manifest, route::vms::INVENTORY_TOKEN_ENV};
 
-use super::{ready, render, timeout, workload_name, BrokerDeployer, SecretMount};
+use super::{
+    artifact_credentials, inventory_token, read_inventory, ready, render, schema_files, timeout,
+    workload_dir, workload_name, BrokerDeployer, SecretMount, StartedBroker, BROKER_ARGS,
+};
 
 #[derive(Default)]
 pub struct DockerBrokerDeployer;
@@ -46,9 +49,9 @@ impl BrokerDeployer for DockerBrokerDeployer {
         manifest: &Manifest,
         config: &Config,
         secret: Option<&SecretMount>,
-    ) -> Result<String> {
+    ) -> Result<StartedBroker> {
         let docker = connect()?;
-        let settings = &config.broker.deploy;
+        let settings = &config.broker.deploy.docker;
         let name = workload_name(&manifest.metadata.name);
         let port = format!("{}/tcp", settings.container_port);
         match docker.inspect_container(&name, None).await {
@@ -61,24 +64,19 @@ impl BrokerDeployer for DockerBrokerDeployer {
                     .state
                     .is_some_and(|state| state.running == Some(true))
                 {
-                    return endpoint(&docker, &name, config, &port).await;
+                    return Ok(StartedBroker {
+                        endpoint: endpoint(&docker, &name, config, &port).await?,
+                        native_tools: None,
+                    });
                 }
                 remove(&docker, &name).await?;
             }
             Err(error) if missing(&error) => (),
             Err(error) => return Err(error.into()),
         }
-        let mut env = Vec::new();
-        for name in &settings.workload_env {
-            env.push(format!(
-                "{name}={}",
-                std::env::var(name)
-                    .with_context(|| format!("read workload environment variable {name}"))?
-            ));
-        }
         let network =
             settings
-                .docker_network
+                .network
                 .as_ref()
                 .map(|network| bollard::container::NetworkingConfig {
                     endpoints_config: HashMap::from([(
@@ -86,20 +84,20 @@ impl BrokerDeployer for DockerBrokerDeployer {
                         EndpointSettings::default(),
                     )]),
                 });
-        let bindings = if settings.docker_publish_ip.is_empty() {
+        let bindings = if settings.publish_ip.is_empty() {
             None
         } else {
             Some(HashMap::from([(
                 port.clone(),
                 Some(vec![PortBinding {
-                    host_ip: Some(settings.docker_publish_ip.clone()),
+                    host_ip: Some(settings.publish_ip.clone()),
                     host_port: Some(String::new()),
                 }]),
             )]))
         };
         let mounts = secret
             .map(|secret| {
-                let source = write_credentials(config, &name, &secret.contents)?;
+                let source = write_credentials(&name, &secret.contents)?;
                 Ok::<_, anyhow::Error>(vec![Mount {
                     typ: Some(MountTypeEnum::BIND),
                     source: Some(
@@ -120,27 +118,27 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 }])
             })
             .transpose()?;
+        let token = inventory_token(manifest);
+        let mut environment = artifact_credentials(config)?;
+        if let Some(token) = &token {
+            environment.push((INVENTORY_TOKEN_ENV.to_owned(), token.clone()));
+        }
         let container = ContainerConfig {
             image: Some(settings.image.clone()),
             entrypoint: Some(vec!["mcpbroker".into()]),
-            cmd: Some(
-                [
-                    "--config",
-                    "/tmp/mcpbroker-config.yaml",
-                    "broker",
-                    "--manifest",
-                    "/tmp/mcpbroker-manifest.yaml",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
+            cmd: Some(BROKER_ARGS.map(str::to_owned).to_vec()),
+            env: Some(
+                environment
+                    .into_iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect(),
             ),
-            env: Some(env),
             labels: Some(labels(&manifest.metadata.name)),
             exposed_ports: Some(HashMap::from([(port.clone(), HashMap::new())])),
             host_config: Some(HostConfig {
                 port_bindings: bindings,
                 mounts,
-                network_mode: settings.docker_network.clone(),
+                network_mode: settings.network.clone(),
                 ..HostConfig::default()
             }),
             networking_config: network,
@@ -162,13 +160,25 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 )
             })?;
         let start = async {
-            let (rendered, manifest) =
-                render(manifest, config, settings.container_port, false, None)?;
+            let assets = schema_files(manifest, config)?;
+            let public = config.broker.deploy.endpoint(&manifest.metadata.name);
+            let (rendered, manifest) = render(
+                manifest,
+                config,
+                settings.container_port,
+                false,
+                public.as_deref(),
+            )?;
             let mut archive = tar::Builder::new(Vec::new());
-            for (path, data) in [
-                ("mcpbroker-config.yaml", rendered),
-                ("mcpbroker-manifest.yaml", manifest),
-            ] {
+            let files = [
+                ("etc/mcpbroker-instance/config.yaml".to_string(), rendered),
+                ("etc/mcpbroker-instance/manifest.yaml".to_string(), manifest),
+            ];
+            for (path, data) in files.into_iter().chain(
+                assets
+                    .into_iter()
+                    .map(|(name, data)| (format!("etc/mcpbroker-instance/openapi/{name}"), data)),
+            ) {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(data.len() as u64);
                 header.set_mode(0o444);
@@ -180,14 +190,19 @@ impl BrokerDeployer for DockerBrokerDeployer {
                 .upload_to_container(
                     &name,
                     Some(UploadToContainerOptions {
-                        path: "/tmp",
+                        path: "/",
                         ..Default::default()
                     }),
                     archive.into(),
                 )
                 .await?;
             docker.start_container::<String>(&name, None).await?;
-            endpoint(&docker, &name, config, &port).await
+            let endpoint = endpoint(&docker, &name, config, &port).await?;
+            let native_tools = read_inventory(&endpoint, token.as_deref()).await?;
+            Ok(StartedBroker {
+                endpoint,
+                native_tools,
+            })
         }
         .await;
         if start.is_err() {
@@ -198,31 +213,27 @@ impl BrokerDeployer for DockerBrokerDeployer {
         start
     }
 
-    async fn stop(&self, name: &str, config: &Config) -> Result<()> {
+    async fn stop(&self, name: &str, _config: &Config) -> Result<()> {
         let docker = connect()?;
         let workload = workload_name(name);
         match docker.inspect_container(&workload, None).await {
             Ok(existing) => check_owner(existing.config.and_then(|config| config.labels), name)?,
-            Err(error) if missing(&error) => return remove_credentials(config, &workload),
+            Err(error) if missing(&error) => return remove_credentials(&workload),
             Err(error) => return Err(error.into()),
         }
         remove(&docker, &workload).await?;
-        remove_credentials(config, &workload)
+        remove_credentials(&workload)
     }
 }
 
-fn credentials_path(config: &Config, workload: &str) -> PathBuf {
-    config
-        .broker
-        .deploy
-        .state_dir
-        .join(workload)
+fn credentials_path(workload: &str) -> PathBuf {
+    workload_dir(workload)
         .join("secret")
         .join("credentials.env")
 }
 
-fn write_credentials(config: &Config, workload: &str, contents: &str) -> Result<PathBuf> {
-    let path = credentials_path(config, workload);
+fn write_credentials(workload: &str, contents: &str) -> Result<PathBuf> {
+    let path = credentials_path(workload);
     let dir = path
         .parent()
         .context("Docker credentials directory is missing")?;
@@ -244,8 +255,8 @@ fn write_credentials(config: &Config, workload: &str, contents: &str) -> Result<
     Ok(path.canonicalize()?)
 }
 
-fn remove_credentials(config: &Config, workload: &str) -> Result<()> {
-    match std::fs::remove_file(credentials_path(config, workload)) {
+fn remove_credentials(workload: &str) -> Result<()> {
+    match std::fs::remove_file(credentials_path(workload)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -270,10 +281,10 @@ fn connect() -> Result<Docker> {
 }
 
 async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> Result<String> {
-    let settings = &config.broker.deploy;
-    let authority = if settings.docker_publish_ip.is_empty() {
+    let settings = &config.broker.deploy.docker;
+    let authority = if settings.publish_ip.is_empty() {
         ensure!(
-            settings.docker_network.is_some(),
+            settings.network.is_some(),
             "Docker workload needs a network when publishing is disabled"
         );
         format!("{name}:{}", settings.container_port)
@@ -286,7 +297,7 @@ async fn endpoint(docker: &Docker, name: &str, config: &Config, port: &str) -> R
             .and_then(|bindings| bindings.into_iter().next())
             .and_then(|binding| binding.host_port)
             .context("Docker did not report a published broker port")?;
-        format!("{}:{port}", settings.docker_endpoint_host)
+        format!("{}:{port}", settings.endpoint_host)
     };
     let base = format!("http://{authority}");
     ready(&base, timeout(config)).await?;

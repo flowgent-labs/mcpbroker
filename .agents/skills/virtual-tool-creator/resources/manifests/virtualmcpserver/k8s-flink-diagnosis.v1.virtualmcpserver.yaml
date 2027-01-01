@@ -8,100 +8,106 @@ metadata:
   annotations:
     mcpbroker.io/description: Diagnose FlinkDeployments and run approved lifecycle operations.
 spec:
-  # secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  secretRef: workload-credentials  # Reusable Secrets entry in the console.
+  tlss:
+    - name: relay-bridge
+      mode: PSK # NONE | PSK | TLS | MTLS
+      # verify: true  # CONNECT certificate verification.
+      # caCert: ""
+      # clientCert: ""
+      # clientKey: ""
+      pskSecretRef: RELAY_PSK  # Key in the VMS dotenv file.
+    # - name: command-exec
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+    # - name: flink-lifecycle
+    #   mode: TLS  # NONE, TLS or MTLS for a direct target.
+    #   verify: true  # CONNECT certificate verification.
+    #   caCert: ""
+    #   clientCert: ""
+    #   clientKey: ""
+    #   pskSecretRef: ""  # FILE relay only.
+    #   serverName: ""  # Must match the target hostname.
+  auths:
+    - name: relay-bridge
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Relay Bridge credentials.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
+    - name: command-exec
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
+    - name: flink-lifecycle
+      oidc:
+        enabled: false
+        # discoveryUrl: ""
+        # clientId: ""
+        # clientSecretRef: ""
+        # scopes: ""
+      # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
+      #   tokenRef: UPSTREAM_TOKEN
+      #   header: Authorization  # Or Cookie.
   backends:
-    tlss:
-      relay-bridge:
-        mode: PSK # NONE | PSK | TLS | MTLS
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        pskSecretEnv: RELAY_PSK  # Key in the VMS dotenv file.
-      # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
-      # command-exec-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-      # flink-lifecycle-tls:
-        # mode: TLS  # NONE, TLS or MTLS for a direct target.
-        # certVerify: true  # CONNECT certificate verification.
-        # caCert: ""
-        # clientCert: ""
-        # clientKeyEnv: ""
-        # pskSecretEnv: ""  # FILE relay only.
-        # serverName: ""  # Must match the target hostname.
-    auths:
-      relay-bridge:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Relay Bridge credentials.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      command-exec:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      # endpoint: https://command.example.com/mcp  # CONNECT target.
-      # timeout: 30s
-      # fileMaxBytes: 1048576
-      # permissions:
-      #   prefixEnvs: [APP_]
-      #   allow: ['Bash(echo *)']
-      #   deny: ['Read(./.env)']
-      flink-lifecycle:
-        oidc:
-          enabled: false
-          # discoveryUrl: ""
-          # clientId: ""
-          # clientSecretEnv: ""
-          # scopes: ""
-        # static: # Target credentials for CONNECT. Configure FILE target credentials on the Relay Server.
-        #   tokenEnv: UPSTREAM_TOKEN
-        #   header: Authorization  # Or Cookie.
-      # endpoint: https://command.example.com/mcp  # CONNECT target.
-      # timeout: 30s
-      # fileMaxBytes: 1048576
-      # permissions:
-      #   prefixEnvs: [APP_]
-      #   allow: ['Bash(echo *)']
-      #   deny: ['Read(./.env)']
-    static_services:
-      - name: relay-bridge
-        kind: relay
-        tunnel:
-          type: FILE # FILE | CONNECT
-          endpoint: file:///workspace/.cache
-        tlsRef: relay-bridge
-        authRef: relay-bridge
-      - name: command-exec
-        kind: command
-      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
-        tunnelRef: relay-bridge
-      # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-        # tlsRef: command-exec-tls
-        authRef: command-exec
-      - name: flink-lifecycle
-        kind: command
-      # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
-        tunnelRef: relay-bridge
-      # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
-        # tlsRef: flink-lifecycle-tls
-        authRef: flink-lifecycle
+    # IMPORTANT: Authenticates the Relay Bridge itself. The upstream API or MCP server has its own credentials.
+    # endpoint: https://command.example.com/mcp  # CONNECT target.
+    # timeout: 30s
+    # fileMaxBytes: 1048576
+    #   prefixEnvs: [APP_]
+    #   allow: ['Bash(echo *)']
+    #   deny: ['Read(./.env)']
+    # endpoint: https://command.example.com/mcp  # CONNECT target.
+    # timeout: 30s
+    # fileMaxBytes: 1048576
+    #   prefixEnvs: [APP_]
+    #   allow: ['Bash(echo *)']
+    #   deny: ['Read(./.env)']
+    - name: relay-bridge
+      kind: relay
+      tunnel:
+        type: FILE # FILE | CONNECT
+        endpoint: file:///workspace/.cache
+      tlsRef: relay-bridge
+      authRef: relay-bridge
+    - name: command-exec
+      kind: command
+    # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
+    # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tlsRef: command-exec
+      authRef: command-exec
+    - name: flink-lifecycle
+      kind: command
+    # IMPORTANT: Built-in tunnel: local executes in the Broker process. Prefer direct-exec for a local command backend.
+      tunnelRef: relay-bridge
+    # IMPORTANT: Authenticates the actual upstream API or MCP server for CONNECT. With JSON-RPC relay, configure target credentials on the Relay Server. The bridge uses its own auth.
+      # tlsRef: flink-lifecycle
+      authRef: flink-lifecycle
+    # - name: upstream-api
+    #   kind: api
+    #   api:
+    #     endpoint: https://api.example.com/mcp  # HTTP or MCP upstream.
+    # - name: query-database
+    #   kind: database
+    #   database:
+    #     dialect: postgres
+    #     endpoint: postgresql://db.example.com/app  # Native database connection.
   virtualTools:
     - name: k8s_flink_deployment_list
       description: List application-mode FlinkDeployments and their job status in an approved namespace.
@@ -226,7 +232,7 @@ spec:
           spec:
             from: $result
     - name: k8s_flink_deployment_logs
-      description: Read recent logs from the configured Flink Kubernetes Operator Deployment.
+      description: Read recent logs from the Flink Operator or a named Flink application's JobManager.
       annotations: *id001
       inputSchema:
         type: object
@@ -244,6 +250,11 @@ spec:
             pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$
             enum: [&default_operator flink-kubernetes-operator]
             default: *default_operator
+          application:
+            type: string
+            maxLength: 63
+            pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+            description: FlinkDeployment name. Set namespace to the application's namespace when using this selector.
           lookback_minutes:
             type: integer
             minimum: 1
@@ -267,14 +278,18 @@ spec:
             default: true
         additionalProperties: false
       pipeline:
-        - id: deployment
+        - id: log_target
           kind: jq
           spec:
-            from: $input.deployment
+            from: $input
             vars: *id005
             expr: |
-              if type == "string" and length <= 253 and test($pattern)
-                then . else error("invalid Kubernetes resource name") end
+              if .application != null then
+                "--selector=app=\(.application),component=jobmanager"
+              else
+                .deployment | if type == "string" and length <= 253 and test($pattern)
+                  then "deployment/\(.)" else error("invalid Kubernetes resource name") end
+              end
         - id: log_window
           kind: jq
           spec:
@@ -301,7 +316,7 @@ spec:
                 - --request-timeout=15s
                 - --context={{.input.kube_context}}
                 - logs
-                - deployment/{{.deployment}}
+                - $log_target
                 - --since={{.log_window.since}}
                 - --since-time={{.log_window.since_time}}
                 - --tail={{.log_window.tail_lines}}
@@ -311,8 +326,8 @@ spec:
         - *id006
 
     - name: k8s_flink_deployment_apply
-      description: Apply one Base64-encoded application-mode FlinkDeployment manifest in an approved lifecycle namespace.
       enabled: false
+      description: Create or update one application-mode FlinkDeployment from a reviewed Base64 manifest in an approved lifecycle namespace.
       annotations: &mutating
         readOnlyHint: false
         destructiveHint: true
@@ -419,8 +434,8 @@ spec:
             from: $result
 
     - name: k8s_flink_deployment_delete
-      description: Request deletion of a named application-mode FlinkDeployment in an approved lifecycle namespace.
       enabled: false
+      description: Request deletion of a named FlinkDeployment in an approved lifecycle namespace.
       annotations: *mutating
       inputSchema:
         type: object

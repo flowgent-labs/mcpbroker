@@ -17,17 +17,17 @@ apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata: {name: bigquery-fixture}
 spec:
+  auths:
+    - name: warehouse
+      mode: anonymous
   backends:
-    auths:
-      warehouse: {mode: anonymous}
-    static_services:
-      - name: warehouse
-        kind: database
-        database:
-          dialect: bigquery
-          endpoint: http://127.0.0.1:1
-          database: fixture-project
-        authRef: warehouse
+    - name: warehouse
+      kind: database
+      database:
+        dialect: bigquery
+        endpoint: http://127.0.0.1:1
+        database: fixture-project
+      authRef: warehouse
   sqlAcls:
     - name: readonly
       expr: sql.verb == 'select' && sql.projections == ['id']

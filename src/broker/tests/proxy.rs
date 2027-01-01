@@ -81,23 +81,24 @@ async fn verify_clickhouse_proxy() {
     drop(socket);
     let mut config = Config::default();
     config.server.broker.bind = listen;
-    config.secrets = mcpbroker_common::config::Secrets::from_environment(
-        [
-            (
-                "FIXTURE_UPSTREAM_TOKEN".into(),
-                "fixture-gateway-token".into(),
-            ),
-            ("RELAY_PSK".into(), "fixture-only-key".into()),
-        ]
-        .into(),
-    );
-    let broker = tokio::task::spawn_local(mcpbroker_runtime::run(
+    config.broker.secret_dir = files.path().to_path_buf();
+    let reference = manifest
+        .spec
+        .secret_ref
+        .as_deref()
+        .expect("ClickHouse example must select a VMS secret");
+    std::fs::write(
+        config.broker.secret_path(reference).unwrap(),
+        "FIXTURE_UPSTREAM_TOKEN=fixture-gateway-token\nRELAY_PSK=fixture-only-key\n",
+    )
+    .unwrap();
+    let mut broker = tokio::task::spawn_local(mcpbroker_runtime::run(
         config,
         mcpbroker_runtime::BrokerSource::Manifest(file),
     ));
     let client = reqwest::Client::new();
     let health = format!("http://{listen}/healthz");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let readiness = tokio::time::timeout(Duration::from_secs(5), async {
         while !client
             .get(&health)
             .send()
@@ -106,9 +107,11 @@ async fn verify_clickhouse_proxy() {
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    })
-    .await
-    .unwrap();
+    });
+    tokio::select! {
+        result = &mut broker => panic!("proxy broker exited before becoming ready: {result:?}"),
+        result = readiness => result.expect("proxy broker did not become ready"),
+    }
     let endpoint = format!("http://{listen}/mcp");
     let request = |method: &'static str, params: Value| {
         client

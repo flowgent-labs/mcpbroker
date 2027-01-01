@@ -39,7 +39,7 @@ MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY carry their BCP 14 meanings only whe
 | Data plane | Each broker loads one manifest, exposes an MCP endpoint, and executes tools. |
 | Relay | A proxy and host server exchange requests, results, and artifact references over a pluggable transport. |
 
-Directory imports and the management API are two creation paths. A local broker can use SQLite and the manifest directory. The management API creates and reconciles managed workloads and can use OIDC at its ingress. Host, Docker, and K8S-Envoy select the workload runtime through `spec.deployment`, subject to `broker.deploy.allowed_modes`.
+Directory imports and the management API are two creation paths. A local broker can use SQLite and the manifest directory. The management API creates and reconciles managed workloads and can use OIDC at its ingress. The installation selects Host, Docker or Kubernetes through `broker.deploy.mode`.
 
 ### 2. Topology and runtime flow
 
@@ -73,7 +73,7 @@ The broker loads a manifest selected with `--manifest`, or a catalog resource se
 
 The endpoint serves JSON-RPC initialization, notifications, ping, `tools/list`, and `tools/call`. Each call is independent of session storage. POST responses use JSON. For an authorized client with an allowed origin, GET returns HTTP 405. Initialization supports MCP protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`.
 
-Each `spec.nativeTools` group binds an OpenAPI 2 or 3 document to a named HTTP backend. The document comes from the group's `openapiPath` or from the backend. When the array is omitted, Broker uses the schema on the backend named `default` if present. OpenAPI imports merge path-level and operation-level parameters and resolve internal references. Bundle external references before import. Operation IDs become ASCII snake_case names of 1–64 characters, and collisions fail the import. Exposure filters use the converted names. Hidden tools remain available to pipeline `call` steps.
+Each `spec.nativeTools` group binds an OpenAPI 2 or 3 document to a named HTTP backend. The document comes from the group's `openapiRef` or from the backend. When the array is omitted, Broker uses the schema on the backend named `default` if present. OpenAPI imports merge path-level and operation-level parameters and resolve internal references. Bundle external references before import. Operation IDs become ASCII snake_case names of 1–64 characters, and collisions fail the import. Exposure filters use the converted names. Hidden tools remain available to pipeline `call` steps.
 
 | Pipeline node | Behavior |
 | --- | --- |
@@ -87,7 +87,7 @@ Pipeline references read `$input`, prior outputs, or the current `forEach` item.
 
 #### 3.3 Relay and transport
 
-`RelayTransport` sends a request, polls deliveries, and completes a delivery with an optional response. With `relayer.transport.type: FILE`, the queue provider discovers workspaces and acknowledges durable JSON-RPC records. The `CONNECT` transport uses an HTTP listener for JSON-RPC and CONNECT. The roles share the same backend dispatcher. [Transport interfaces](../../src/relay/src/transport/mod.rs) · [Direct transport](../../src/relay/src/transport/direct.rs)
+`RelayTransport` sends a request, polls deliveries, and completes a delivery with an optional response. With `tunnel.type: FILE`, the queue provider discovers workspaces and acknowledges durable JSON-RPC records. The `CONNECT` transport uses an HTTP listener for JSON-RPC and CONNECT. The roles share the same backend dispatcher. [Transport interfaces](../../src/relay/src/transport/mod.rs) · [Direct transport](../../src/relay/src/transport/direct.rs)
 
 A Relay Server resolves one namespace from `relayer.backends` on each MCP hop. A `kind: relay` backend points to the next proxy, a `kind: upstream` backend points to the MCP service, and a `kind: command` backend selects host execution. Relay uses the `__` separator in `params.name`, following the prefix strategy in the Internet-Draft. Broker call and command steps can prepend hop namespaces through `via`. [Agent-Tool Proxy Modes §8.2](https://datatracker.ietf.org/doc/html/draft-gaikwad-agent-proxy-modes-00#section-8.2)
 
@@ -223,11 +223,11 @@ Settings-style permissions evaluate deny, ask, and allow rules in that order. Th
 | Verification scope | Registered case |
 | --- | --- |
 | Manifest contract | Checks the main configuration, application JSON Schema, representative manifests, and the CRD group, kind, and served/storage version. [Rust contract tests](../../src/common/tests/contracts.rs) |
-| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-operations/verifier/scenarios.json) |
-| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-operations/verifier/virtualmcpserver/s29_native_file_transfer.py) |
-| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-operations/verifier/otel/s30_broker_metrics.py) |
-| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-operations/verifier/otel/s32_grafana.py) |
-| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-operations/verifier/infra/s31_docker_lifecycle.py) |
+| Autonomy troubleshooting operations | Exercises the catalog, OpenAPI import, OIDC, aggregation, encrypted mailbox commands, signed artifacts, Flink write policy, and Kubernetes resource lifecycle. [Scenario catalog](../../use-cases/autonomy-operations/verifiers/scenarios.json) |
+| Native file transfer | Creates a Host broker through the API and verifies binary upload and download, signed link reuse, size limits, and opt-out for upstream session forwarding. [Scenario 29](../../use-cases/autonomy-operations/verifiers/deploy/s29_host_native_file_transfer.py) |
+| Broker observability | Verifies management health and readiness, Prometheus request and error counters, and the in-flight gauge. [Scenario 30](../../use-cases/autonomy-operations/verifiers/otel/s30_broker_metrics.py) |
+| Grafana overview | Registers two virtual servers and sends successful and failed tool calls through Relay. Verifies exact Prometheus counters and the dashboard time series through Playwright. [Scenario 32](../../use-cases/autonomy-operations/verifiers/otel/s32_grafana.py) |
+| Docker workload lifecycle | Creates a Docker-backed broker through the API, checks the container entry point and ownership labels, calls its tool, and verifies removal. [Scenario 31](../../use-cases/autonomy-operations/verifiers/deploy/s31_docker_lifecycle.py) |
 
 The GCP and Flink fixtures follow MCPFather's Cloud Logging and Flink examples. The Flink fixture enables writes for its mock executable and validates the namespace and resource kind of manifests sent to stdin.
 

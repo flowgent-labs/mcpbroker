@@ -313,24 +313,27 @@ apiVersion: mcpbroker.io/v1
 kind: VirtualMCPServer
 metadata: {name: command-test}
 spec:
+  tlss:
+    - name: relay-bridge
+      mode: NONE
   backends:
-    tlss:
-      relay-bridge: {mode: NONE}
-    static_services:
-      - {name: relay-bridge, kind: relay, tunnel: {type: FILE}, tlsRef: relay-bridge}
-      - name: command-local
-        kind: command
-        tunnelRef: local
-        permissions:
-          allow: ['Bash(echo *)']
-          deny: ['Bash(echo blocked)']
-      - name: command-remote
-        kind: command
-        tunnelRef: relay-bridge
-        permissions:
-          prefixEnvs: []
-          allow: ['Bash(echo *)']
-          deny: ['Bash(echo blocked)']
+    - name: relay-bridge
+      kind: relay
+      tunnel: {type: FILE}
+      tlsRef: relay-bridge
+    - name: command-local
+      kind: command
+      tunnelRef: local
+      permissions:
+        allow: ['Bash(echo *)']
+        deny: ['Bash(echo blocked)']
+    - name: command-remote
+      kind: command
+      tunnelRef: relay-bridge
+      permissions:
+        prefixEnvs: []
+        allow: ['Bash(echo *)']
+        deny: ['Bash(echo blocked)']
 "#,
         )
         .unwrap();

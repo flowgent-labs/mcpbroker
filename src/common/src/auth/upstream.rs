@@ -77,6 +77,9 @@ impl Credentials {
     async fn access_token(&self, client: &reqwest::Client) -> Result<Option<String>> {
         let cfg = &self.auth.oidc;
         if !cfg.enabled {
+            if let Some(token) = &self.auth.static_auth.token {
+                return Ok(Some(token.clone()));
+            }
             return self
                 .read_secret(
                     self.auth
@@ -174,7 +177,7 @@ mod tests {
             let backend: Backend = serde_json::from_value(json!({
                 "name": "fixture", "kind": "api",
                 "api": {"endpoint": "https://example.test"},
-                "auth": {"static": {"tokenEnv": "API_TOKEN", "header": header}},
+                "auth": {"static": {"tokenRef": "API_TOKEN", "header": header}},
             }))
             .unwrap();
             let secrets = Secrets::from_environment([("API_TOKEN".into(), value.into())].into());
@@ -184,7 +187,18 @@ mod tests {
             assert_eq!(headers[header], expected);
             assert!(headers[header].is_sensitive());
         }
-        for obsolete in ["token", "tokenFile", "cookieTokenRef", "cookieTokenFile"] {
+        for token in ["Basic fixture", "Bearer fixture"] {
+            let backend: Backend = serde_json::from_value(json!({
+                "name": "fixture", "kind": "api", "api": {"endpoint": "https://example.test"},
+                "auth": {"static": {"token": token}},
+            }))
+            .unwrap();
+            let credentials = Credentials::new(backend.http_auth().unwrap().clone());
+            let headers = credentials.headers(&reqwest::Client::new()).await.unwrap();
+            assert_eq!(headers["authorization"], token);
+            assert!(headers["authorization"].is_sensitive());
+        }
+        for obsolete in ["tokenEnv", "tokenFile", "cookieTokenRef", "cookieTokenFile"] {
             assert!(serde_json::from_value::<Backend>(json!({
                 "name": "fixture", "kind": "api", "api": {"endpoint": "https://example.test"},
                 "auth": {"static": {(obsolete): "fixture"}},

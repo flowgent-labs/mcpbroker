@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -9,7 +7,7 @@ use serde_json::{json, Value};
 pub struct NativeToolGroup {
     pub backend_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub openapi_path: Option<PathBuf>,
+    pub openapi_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expose: Option<NativeToolExpose>,
 }
